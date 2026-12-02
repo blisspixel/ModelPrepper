@@ -30,6 +30,23 @@ Publisher-original status needs evidence. A filename, repository name, or model-
 
 For scale, 40 billion two-byte parameters alone occupy about 80 GB before supporting files. A 500 GB budget cannot hold every frontier original. Mixture-of-experts storage follows all stored expert parameters, not just the number active during inference. Plans use actual file sizes, not parameter-count estimates, for admission.
 
+## Preparedness portfolio
+
+The owner's December 2026 target is a useful local reserve if models disappear from a publisher or host. Preserve a family as separately identified artifacts rather than one moving name:
+
+| Portfolio role | Retain | Evidence needed |
+| --- | --- | --- |
+| Archival original | Publisher release at original available precision, including large versions when capacity permits | Exact publisher commit, all required shards, original license/notice and supporting assets. Do not infer precision from the name. |
+| Practical local copy | Explicitly selected quantization or smaller release suitable for the operator's hardware | Exact derivative commit/files, conversion lineage, tokenizer/template/projector dependencies and a separately observed offline task. |
+| Selected behavioral derivative | Owner-selected abliterated, uncensored, fine-tuned or merged release | Exact derivative and base identities, attributed method and evaluation claims, rights and separate runtime evidence. Preserve the original independently. |
+| Independent recovery copy | Verified replica on a separate failure domain plus portable records | Rebuild and full verification with the original catalog and publisher unavailable. |
+
+This table is a selection requirement, not automatic portfolio support. One artifact may fill several roles, but distinct representations consume distinct bytes. The archival original can be valuable even if the current machine cannot load it. A practical copy needs measured hardware fit; a smaller file alone is insufficient. The first portfolio should cover general text, coding and reasoning, then add desired modalities as their dependency profiles qualify. Record capability regressions as well as gains. Never treat reduced refusal behavior as proof of improved reasoning, accuracy or task quality.
+
+Research leads include [Pliny's Hugging Face profile](https://huggingface.co/pliny-the-prompter), which links the requested `elder_plinius` account and GitHub identity, and the [OBLITERATUS model organization](https://huggingface.co/OBLITERATUS/models). Its recently published [Inkling derivative card](https://huggingface.co/OBLITERATUS/Inkling-2-Mini-OBLITERATED) is an example candidate, not a recommendation or approved plan. [OBLITERATUS source](https://github.com/elder-plinius/OBLITERATUS) describes an abliteration toolkit under AGPL-3.0. Retaining a published derivative does not require installing that toolkit or converting a model. Toolkit licensing and each model's licensing are separate. ModelPrepper does not execute the toolkit, model-card instructions or social posts.
+
+The X profile was inaccessible through the research browser on December 2, 2026. The linked primary repositories and model cards were readable. Social activity can nominate candidates but cannot establish provenance, takedown risk or a benchmark result. Capture the exact card/evaluation snapshot and commit before selection. A repository tagged GGUF may contain only quantized derivatives; a model-family label alone does not identify an archival original.
+
 ## Categories and filters
 
 Collections can target several independent dimensions:

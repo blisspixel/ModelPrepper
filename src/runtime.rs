@@ -129,7 +129,7 @@ impl RuntimeInventory {
     }
 }
 
-fn terminal_field(value: &str) -> String {
+pub(crate) fn terminal_field(value: &str) -> String {
     let mut text = String::new();
     for ch in value.chars() {
         if ch.is_control()

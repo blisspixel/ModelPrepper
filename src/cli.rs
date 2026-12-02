@@ -63,23 +63,35 @@ First run:
 #[derive(Debug, Parser)]
 #[command(
     version,
+    arg_required_else_help = false,
+    disable_help_flag = true,
     about = "Keep verified copies of open-weight models on your own disks.",
     after_help = AFTER_HELP,
     term_width = 80
 )]
 pub struct Cli {
     /// Indent JSON. Also used automatically when stdout is a terminal and JSON is selected.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     pub pretty: bool,
     /// Print JSON even when stdout is a terminal.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     pub json: bool,
     /// Suppress progress lines.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     pub quiet: bool,
     /// Colorize text verdicts. JSON is never colored.
-    #[arg(long, global = true, value_enum, default_value = "auto")]
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        value_enum,
+        default_value = "auto"
+    )]
     pub color: ColorMode,
+    /// Print help.
+    #[arg(short = 'h', long, global = true, action = clap::ArgAction::Help,
+        help_heading = "Global options", display_order = 1000)]
+    pub help: Option<bool>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -924,7 +936,7 @@ pub(crate) fn execute_with(
         }
         Command::Watches(WatchCommand::Watch { config, stage }) => {
             let report = crate::vault::run_watches(&located_config(&config)?, &stage)?;
-            show(&view, &report, true, |report| {
+            show(&view, &report, report.ok, |report| {
                 crate::present::render_watch(report, view.color, view.columns)
             })
         }

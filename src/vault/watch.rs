@@ -20,6 +20,8 @@ pub(crate) struct WatchIo<'a> {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct WatchReport {
     pub schema_version: u32,
+    /// False when any source or transfer failed. Proposals and budget pauses are normal.
+    pub ok: bool,
     pub status: &'static str,
     pub period_start: String,
     pub charged_bytes: u64,
@@ -247,9 +249,16 @@ fn entry(
 }
 
 fn report(period_start: String, charged_bytes: u64, entries: Vec<WatchEntry>) -> WatchReport {
+    let ok = entries.iter().all(|entry| {
+        matches!(
+            entry.action,
+            "fetched" | "unchanged" | "proposed" | "paused"
+        )
+    });
     WatchReport {
         schema_version: 1,
-        status: "watched",
+        ok,
+        status: if ok { "watched" } else { "watch_failed" },
         period_start,
         charged_bytes,
         transfer_authorized: false,

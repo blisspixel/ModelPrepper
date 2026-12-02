@@ -39,13 +39,25 @@ Publisher indexes such as NVIDIA's Hugging Face organization are useful discover
 
 ## PirateFace findings
 
-The site describes community magnets, source checksums, and recovery after upstream removal while complete peers remain available. Its HF-compatible drop-in endpoint and direct publishing of models never hosted on HF are marked as planned. Do not implement an endpoint substitution based on the illustrated examples alone. See its [FAQ](https://pirateface.co/).
+Rechecked December 2, 2026. The site documents peer downloads, retained source SHA-256 values and pinned-revision submissions. The [current guide](https://pirateface.co/how-it-works) now advertises a Python drop-in and CLI with Hugging Face fallback; the earlier statement that the drop-in is only planned is stale. Direct publishing without an original Hugging Face repository remains planned. We did not install or qualify that client. Treat its completed output like any external intake, not as a replacement trusted endpoint.
+
+The November 17 [CLI announcement](https://pirateface.co/articles/pirate-face-cli) also describes a locally synchronized magnet index for site-outage recovery. Its [provenance log](https://pirateface.co/provenance) describes hash-chained revision/checksum observations. Retaining a dated index and a separately trusted chain root are useful recovery patterns. Chain consistency alone cannot authenticate its original publisher or prevent a server from presenting a different complete history. The CLI article advertises direct submissions while the FAQ still calls models never hosted on Hugging Face planned; verify that capability before relying on it. These are research leads, not exercised integrations.
 
 A magnet is a locator, not a permanence guarantee. An infohash or torrent piece hash does not establish the original publisher's identity or replace whole-file checks against independently recorded source evidence. A creator-account badge also does not verify every tensor file. These are preservation design conclusions, not results from auditing PirateFace's implementation.
 
 Completed files from manual media or an external client can go through a saved publisher review, offline verification and copy adoption. Without independent upstream evidence, an explicit baseline import records local provenance. See the [headless Linux intake procedure](headless-linux.md#hand-off-completed-files). Native torrent support is a later, isolated Rust transport experiment. Do not make aria2, a torrent daemon, or a Python SDK a mandatory runtime dependency of the archive utility.
 
 Seeding is an explicit opt-in operation with independent upload limits, time windows, peer-network settings, and rights review. Downloading an artifact must not silently authorize indefinite upload. Tracker, DHT, and peer discovery require their own network/privacy design and fault tests.
+
+## December 2, 2026 source check
+
+Hugging Face remains the requested primary source. Its [download guide](https://huggingface.co/docs/huggingface_hub/guides/download) documents explicit revisions and selected files. Its March 10 [Storage Buckets announcement](https://huggingface.co/blog/storage-buckets) introduces mutable working-artifact storage, distinct from versioned published repositories. Buckets need a separate identity contract before becoming a preservation source.
+
+The [Xet release notes](https://github.com/huggingface/xet-core/releases/tag/v1.8.0) report an October 30 release with a fix for partial-file publication after write failure and another for reconstruction beyond known file size. These are upstream changes, not evidence that ModelPrepper's workspace or accounting gates pass. Keep the existing ranged HTTPS path and fault tests; adding Xet is not required for interoperability.
+
+A similarly named torrent project, [The Hugging Bay](https://github.com/syndicalt/thehuggingbay), documents an infohash, per-file SHA-256 manifest and upstream links. Its [API page](https://thehuggingbay.io/api) describes JSON listings and verification tiers. These can inform a later candidate or recovery adapter. Its [creator source](https://github.com/syndicalt/thehuggingbay/blob/main/bay-cli.mjs) uses Node and the external `hf` CLI for downloads, and its documented webseed shim follows `main`. Do not add that toolchain to the core or equate the webseed branch with an immutable commit. Independently pin publisher identity and compare every selected file. A listing's verification tier is third-party evidence, not local verification.
+
+The separate `huggingbay.xyz` site and its API were inaccessible through the research browser on this date. Do not treat similarly named domains as aliases without evidence. This was a documentation/source inspection, with no public torrent transfer, seeding, model download or service installation.
 
 ## Mirror admission and failover
 

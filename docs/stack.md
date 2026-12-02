@@ -46,6 +46,8 @@ The table describes future evaluation, not additional installed packages. Avoid 
 
 ## Dependency admission
 
+The December 2 dependency check found [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592) in `url` 2.5.8. The manifest now requires at least 2.5.9 and the lockfile selects that patched version. The existing HTTP trust policy still rejects blob URLs. The nested-origin operation is used for injected fixture origins; this dependency update does not establish production exploit reachability. No additional runtime package was introduced.
+
 Record purpose, license, maintenance status, supported targets, features, native libraries, and replacement cost for each dependency.
 
 Prefer a maintained library when it materially reduces protocol or integrity risk. Reject dependencies added only for minor convenience when the standard library is adequate.

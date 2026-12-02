@@ -1,6 +1,6 @@
 # Implementation status
 
-This records executable behavior and evidence through wave 40. It does not mark the preservation roadmap complete.
+This records executable behavior through wave 43 and the December 2026 operational preparation. It does not mark the preservation roadmap complete.
 
 ## Executable features
 
@@ -31,6 +31,8 @@ This records executable behavior and evidence through wave 40. It does not mark 
 No command executes repository code. No automatic scan, account service, telemetry, or conversion exists. `collection remove` deletes one stored list and does not delete an archived revision.
 
 An optional Omarchy presence chip in [plugins/omarchy-presence](../plugins/omarchy-presence/README.md) projects `status` into disk presence, free space, and historical custody rows. It is not installed, not published, and not part of the CLI. Local Omarchy manifest validation and Qt 6.12 `qmllint -W 0` passed for both components. Click, Escape, disable/re-enable, shell restart and removal still need an Omarchy session.
+
+`watch` now returns a failing process status for failed sources, partial inventories and failed fetches, while preserving per-source results. A proposal or budget pause remains a normal pass.
 
 ## Observed evidence
 

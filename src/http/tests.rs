@@ -288,3 +288,24 @@ fn expired_redirect_locations_are_refreshed_from_the_original_url_once() {
     );
     assert_no_credentials(&requests);
 }
+
+#[test]
+fn nested_blob_urls_are_rejected_without_recursive_origin_evaluation() {
+    // RUSTSEC-2026-0592: fixture origins also pass through this boundary.
+    let nested = format!("{}https://huggingface.co/", "blob:".repeat(10_000));
+    for candidate in [
+        nested.as_str(),
+        "blob:blob:https://huggingface.co/",
+        "blob:ws://hf.co/",
+    ] {
+        let parsed = Url::parse(candidate).unwrap();
+        assert_eq!(parsed.origin().ascii_serialization(), "null");
+        for fixture in [None, Some("http://127.0.0.1:123")] {
+            assert_eq!(
+                validate_url(&parsed, fixture).unwrap_err().code,
+                "untrusted_url"
+            );
+        }
+    }
+    validate_url(&Url::parse("https://huggingface.co/model").unwrap(), None).unwrap();
+}
