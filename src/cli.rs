@@ -64,6 +64,7 @@ First run:
 #[command(
     version,
     arg_required_else_help = false,
+    disable_help_flag = true,
     about = "Keep verified copies of open-weight models on your own disks.",
     after_help = AFTER_HELP,
     term_width = 80
@@ -87,6 +88,10 @@ pub struct Cli {
         default_value = "auto"
     )]
     pub color: ColorMode,
+    /// Print help.
+    #[arg(short = 'h', long, global = true, action = clap::ArgAction::Help,
+        help_heading = "Global options", display_order = 1000)]
+    pub help: Option<bool>,
     #[command(subcommand)]
     pub command: Command,
 }

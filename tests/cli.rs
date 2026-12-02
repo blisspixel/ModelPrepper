@@ -260,6 +260,7 @@ fn library_cli_has_the_same_errors_as_the_binary() {
     assert!(error.to_string().contains("config_write_failed"));
     let _: &dyn std::error::Error = &error;
     let cli = Cli {
+        help: None,
         pretty: false,
         json: false,
         quiet: false,
@@ -1029,6 +1030,12 @@ fn every_command_help_separates_global_options_after_local_options() {
             assert!(text[globals..].contains(flag), "{text}");
             assert!(!text[..globals].contains(flag), "{text}");
         }
+        let help = text.find("-h, --help").expect(&text);
+        assert!(help > text.find("--color").unwrap(), "{text}");
+        let mut short_args = path.to_vec();
+        short_args.push("-h".into());
+        let refs: Vec<_> = short_args.iter().map(String::as_str).collect();
+        assert_eq!(binary(&refs).stdout.as_slice(), text.as_bytes(), "{path:?}");
         for child in command.get_subcommands().filter(|c| c.get_name() != "help") {
             let mut child_path = path.to_vec();
             child_path.push(child.get_name().to_owned());
