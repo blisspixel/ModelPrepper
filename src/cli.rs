@@ -63,22 +63,29 @@ First run:
 #[derive(Debug, Parser)]
 #[command(
     version,
+    arg_required_else_help = false,
     about = "Keep verified copies of open-weight models on your own disks.",
     after_help = AFTER_HELP,
     term_width = 80
 )]
 pub struct Cli {
     /// Indent JSON. Also used automatically when stdout is a terminal and JSON is selected.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     pub pretty: bool,
     /// Print JSON even when stdout is a terminal.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     pub json: bool,
     /// Suppress progress lines.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     pub quiet: bool,
     /// Colorize text verdicts. JSON is never colored.
-    #[arg(long, global = true, value_enum, default_value = "auto")]
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        value_enum,
+        default_value = "auto"
+    )]
     pub color: ColorMode,
     #[command(subcommand)]
     pub command: Command,
