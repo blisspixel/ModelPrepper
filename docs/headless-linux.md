@@ -62,6 +62,29 @@ InaccessiblePaths=-/var/lib/modelprepper -/srv/model-data/vault -/srv/model-back
 
 The binding stops the service when the mount unit becomes inactive. The condition checks the source again before the client starts. Inspect the resulting unit with `systemctl cat` and verify it with `systemd-analyze verify` on the guest. Keep the client stopped while choosing its private management and peer settings. [systemd unit dependencies](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html) · [Service start conditions](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) · [findmnt source and mountpoint selection](https://man7.org/linux/man-pages/man8/findmnt.8.html)
 
+## Prepared system service profile
+
+The repository includes a reviewable [system service](../deploy/systemd/modelprepper-vault.service) and [weekly timer](../deploy/systemd/modelprepper-vault.timer) for the paths above. They are preparation artifacts; this work installs no VM service. The system service runs one `watch` pass as the dedicated `modelprepper` account, writes only the catalog/stage and vault paths, uses the journal, and has a twelve-hour execution timeout without automatic restart. It requires the data mount and checks its expected UUID before launching. Unlike a skipped condition, a failed pre-start UUID check fails the service. ModelPrepper still checks its own volume markers. See [systemd execution settings](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) and [mount dependencies](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html).
+
+When the VM is ready, the administrator must create the unprivileged account and intended directories, install the reviewed native executable at `/usr/local/bin/modelprepper`, substitute the recorded filesystem UUID, and review storage limits and watches. Initialize the vault explicitly as that account after the mount check. The template does not initialize a missing disk. Add any separately approved extra volume to both configuration and writable service paths. Do not run this system timer alongside the per-user timer from `schedule install`.
+
+Before installing, run `python3 scripts/check-service-units.py --binary <linux-binary>`. It verifies temporary copies with `systemd-analyze verify`, installs nothing, and starts nothing. On the actual guest, inspect the edited units, verify again, run one supervised pass, inspect `systemctl status modelprepper-vault.service` and `journalctl -u modelprepper-vault.service`, then explicitly enable the timer only after the mount/restart drill passes. A failed source or transfer now makes `watch` exit nonzero and keeps its per-source report. Proposals and budget pauses remain normal results. Timer activation does not create approvals, discover candidates or qualify unattended admission.
+
+## Optional container package
+
+The [development Dockerfile](../deploy/container/Dockerfile) builds the same locked native executable and puts it in a small Debian runtime with the project license. Rust exists only in the build stage; no Python, Node, torrent client, database server or inference runtime is installed in the final image. Docker is optional. No image is published and no multi-architecture container qualification is claimed. Builder and runtime images are pinned by digest. Review base updates explicitly and record the final image digest with validation evidence. Published images will need dependency notices and provenance under the release gate.
+
+Build from the repository root on a Linux Docker Engine:
+
+```sh
+docker build --file deploy/container/Dockerfile --tag modelprepper-local .
+python3 scripts/test-container.py --image modelprepper-local
+```
+
+The fixture uses tiny synthetic bytes, fresh temporary bind mounts, no network, a read-only root filesystem, no capabilities and the invoking user's UID/GID. Every CLI process is a new container. It exercises baseline import, replica, catalog backup and backup-only rebuild without the original state or primary mounted, then refuses a changed marker. Its directories share one underlying host filesystem. This is packaging/restart evidence, not an independent-media or offline-inference drill.
+
+For an operator command, bind the local catalog/stage filesystem at a fixed container path such as `/state`, and the identified data filesystem at a fixed path such as `/data`. Supply an explicit `--user <uid>:<gid>`, `--read-only`, `--cap-drop=ALL` and `--security-opt=no-new-privileges`. Use `--mount type=bind` with pre-existing source directories; do not create a missing disk path as a container side effect. Mount completed intake read-only and expose published copies read-only to consumers. Preserve container paths across restarts because the catalog binds configured absolute paths. Keep state off the image layer. Unsupported overlay or Desktop-shared filesystems remain refused. Container packaging does not broaden the filesystem policy. The host's mount UUID and non-writable bare mountpoint checks still apply before launch. Do not mount the Docker socket or make the container privileged.
+
 ## Budget the copy on both sides of the VM
 
 Record free bytes on the system, data and backup filesystems before intake, at peak staging, after publication, and after any separately authorized cleanup. Use the host storage administrator's measurement of backing-pool free capacity, thin provisioning and snapshot growth alongside the guest's `df`. Two guest disks sharing a physical HDD share its failure domain.

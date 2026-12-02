@@ -696,6 +696,7 @@ fn absent_optional_files_stay_out_of_the_copy_manifest_and_move() {
     fs::write(&config_path, toml::to_string(&config).unwrap()).unwrap();
     let listed = crate::cli::execute_in(
         crate::cli::Cli {
+            help: None,
             pretty: false,
             json: false,
             quiet: true,

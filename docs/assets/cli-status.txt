@@ -1,5 +1,5 @@
-ready  vault 8a876364
-  primary  mounted  tmpfs  6.6 GB (6.1 GiB) free
-  path  /tmp/modelprepper-demo-yp2uctiv/models
+ready  vault b9b52ea5
+  primary  mounted  ntfs  404.7 GB (376.9 GiB) free
+  path  \\?\C:\GitHub\ModelPrepper\.agents...p\modelprepper-demo-o7of5r12\models
   preserved  none yet
 next: modelprepper resolve --repo <org/model>

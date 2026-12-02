@@ -260,6 +260,7 @@ fn library_cli_has_the_same_errors_as_the_binary() {
     assert!(error.to_string().contains("config_write_failed"));
     let _: &dyn std::error::Error = &error;
     let cli = Cli {
+        help: None,
         pretty: false,
         json: false,
         quiet: false,
@@ -993,5 +994,67 @@ fn getting_started_offline_commands_use_shipped_examples() {
                 "wide {command} help line: {line}"
             );
         }
+    }
+}
+
+#[test]
+fn bare_invocation_reports_a_missing_command_without_embedding_help() {
+    for args in [vec![], vec!["--quiet"], vec!["--json"]] {
+        let output = binary(&args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "invalid_usage");
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(message.contains("requires a subcommand"), "{message}");
+        assert!(!message.contains("Keep verified copies"), "{message}");
+        assert!(!message.contains("First run:"), "{message}");
+    }
+}
+
+#[test]
+fn every_command_help_separates_global_options_after_local_options() {
+    use clap::CommandFactory;
+    fn check(command: &clap::Command, path: &[String]) {
+        let mut args = path.to_vec();
+        args.push("--help".into());
+        let refs: Vec<_> = args.iter().map(String::as_str).collect();
+        let output = binary(&refs);
+        assert!(output.status.success(), "{args:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        let globals = text.find("Global options:").expect(&text);
+        if let Some(options) = text.find("Options:") {
+            assert!(options < globals, "{text}");
+        }
+        for flag in ["--pretty", "--json", "--quiet", "--color"] {
+            assert!(text[globals..].contains(flag), "{text}");
+            assert!(!text[..globals].contains(flag), "{text}");
+        }
+        let help = text.find("-h, --help").expect(&text);
+        assert!(help > text.find("--color").unwrap(), "{text}");
+        let mut short_args = path.to_vec();
+        short_args.push("-h".into());
+        let refs: Vec<_> = short_args.iter().map(String::as_str).collect();
+        assert_eq!(binary(&refs).stdout.as_slice(), text.as_bytes(), "{path:?}");
+        for child in command.get_subcommands().filter(|c| c.get_name() != "help") {
+            let mut child_path = path.to_vec();
+            child_path.push(child.get_name().to_owned());
+            check(child, &child_path);
+        }
+    }
+    let mut command = Cli::command();
+    command.build();
+    check(&command, &[]);
+    for args in [
+        vec![
+            "--json", "--quiet", "--pretty", "--color", "never", "status", "--config", "x",
+        ],
+        vec![
+            "status", "--config", "x", "--json", "--quiet", "--pretty", "--color", "never",
+        ],
+    ] {
+        let cli = Cli::try_parse_from(std::iter::once("modelprepper").chain(args)).unwrap();
+        assert!(cli.json && cli.quiet && cli.pretty);
+        assert!(matches!(cli.color, ColorMode::Never));
     }
 }

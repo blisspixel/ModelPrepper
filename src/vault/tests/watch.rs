@@ -213,7 +213,7 @@ fn published(config: &crate::Config, revision: &str) -> PathBuf {
 
 fn assert_closed(report: &WatchReport) {
     assert_eq!(report.schema_version, 1);
-    assert_eq!(report.status, "watched");
+    assert!(matches!(report.status, "watched" | "watch_failed"));
     assert!(!report.transfer_authorized);
     assert_eq!(report.workspace_bytes, None);
 }
@@ -333,6 +333,9 @@ fn source_failures_stay_on_one_entry_and_an_unknown_code_aborts() {
     )
     .unwrap();
     assert_closed(&report);
+    assert!(!report.ok);
+    assert_eq!(report.status, "watch_failed");
+    assert_eq!(serde_json::to_value(&report).unwrap()["ok"], false);
     assert_eq!(report.entries.len(), cases.len());
     for (entry, (repo, _, action)) in report.entries.iter().zip(cases) {
         assert_eq!(entry.repo_id, repo);
@@ -393,6 +396,7 @@ fn an_incomplete_listing_is_not_saved_and_a_missing_grant_does_not_fetch() {
     )
     .unwrap();
     assert_closed(&proposed);
+    assert!(proposed.ok);
     assert_eq!(proposed.entries[0].action, "proposed");
     assert!(proposed.entries[0].plan_id.is_some());
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 0);
@@ -599,6 +603,7 @@ fn the_weekly_ceiling_pauses_until_the_next_week_and_a_full_ledger_does_not_fetc
         &io(&http, "http://127.0.0.1:1", NOW, None),
     )
     .unwrap();
+    assert!(paused.ok);
     assert_eq!(paused.entries[0].action, "paused");
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 0);
     assert!(!published(&config, REVISION).exists());
@@ -644,6 +649,7 @@ fn the_weekly_ceiling_pauses_until_the_next_week_and_a_full_ledger_does_not_fetc
         &io(&http, "http://127.0.0.1:1", NOW, None),
     )
     .unwrap();
+    assert!(paused.ok);
     assert_eq!(paused.entries[0].action, "paused");
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 0);
     assert!(charge_fits(1, 1, 2).unwrap());
@@ -695,6 +701,7 @@ fn an_interrupted_seal_resumes_without_a_second_charge_or_an_approval() {
         interrupted.entries[0].detail
     );
     assert_eq!(server.finish().len(), 5);
+    assert!(!interrupted.ok);
     assert_eq!(interrupted.entries[0].action, "fetch_failed");
     assert!(interrupted.entries[0].detail.contains("catalog"));
     assert_eq!(interrupted.charged_bytes, 0);
@@ -746,6 +753,7 @@ fn an_interrupted_seal_resumes_without_a_second_charge_or_an_approval() {
 fn text_names_each_action_and_keeps_approval_blocked() {
     let empty = WatchReport {
         schema_version: 1,
+        ok: true,
         status: "watched",
         period_start: WEEK.into(),
         charged_bytes: 0,
@@ -769,6 +777,8 @@ fn text_names_each_action_and_keeps_approval_blocked() {
     }
 
     let rich = WatchReport {
+        ok: false,
+        status: "watch_failed",
         entries: vec![
             WatchEntry {
                 repo_id: "example/model".into(),
@@ -790,6 +800,9 @@ fn text_names_each_action_and_keeps_approval_blocked() {
         ..empty
     };
     let text = crate::present::render_watch(&rich, true, 80);
+    assert!(text.contains("watch_failed"));
+    assert!(text.contains("removed"));
+    assert!(text.contains("\u{1b}[31m"));
     assert!(text.contains("2 entries"));
     assert!(text.contains("fetched"));
     assert!(text.contains("example/model"));
@@ -800,7 +813,8 @@ fn text_names_each_action_and_keeps_approval_blocked() {
     assert!(text.contains("still blocked"));
     let one = WatchReport {
         schema_version: 1,
-        status: "watched",
+        ok: false,
+        status: "watch_failed",
         period_start: WEEK.into(),
         charged_bytes: 0,
         transfer_authorized: false,
@@ -818,4 +832,41 @@ fn text_names_each_action_and_keeps_approval_blocked() {
     assert!(singular.contains("1 entry"));
     assert!(singular.contains("no plan"));
     assert!(!singular.contains("1 entries"));
+    let mut hostile = one;
+    hostile.entries[0].detail = "hidden\u{1b}[2J\nforged\u{202e}".into();
+    let text = crate::present::render_watch(&hostile, false, 80);
+    assert!(!text.contains('\u{1b}'));
+    assert!(!text.contains('\u{202e}'));
+    assert!(!text.lines().any(|line| line.starts_with("forged")));
+}
+
+#[test]
+fn watch_summary_flags_failures_and_unknown_actions_but_not_policy_deferral() {
+    for (action, ok) in [
+        ("fetched", true),
+        ("unchanged", true),
+        ("proposed", true),
+        ("paused", true),
+        ("source_missing", false),
+        ("access_failed", false),
+        ("partial", false),
+        ("fetch_failed", false),
+        ("future_action", false),
+    ] {
+        let value = report(
+            WEEK.into(),
+            0,
+            vec![entry(
+                "example/model".into(),
+                "main".into(),
+                None,
+                None,
+                action,
+                "detail".into(),
+            )],
+        );
+        assert_eq!(value.ok, ok, "{action}");
+        assert_eq!(value.status, if ok { "watched" } else { "watch_failed" });
+    }
+    assert!(report(WEEK.into(), 0, Vec::new()).ok);
 }

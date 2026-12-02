@@ -691,8 +691,8 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
         verdict(
             color,
             columns,
-            GREEN,
-            "watched",
+            if report.ok { GREEN } else { RED },
+            report.status,
             &format!("  {count} {}", if count == 1 { "entry" } else { "entries" }),
         ),
         field(
@@ -723,6 +723,16 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
                 entry.action,
                 &format!("{} @ {}  {plan}", entry.repo_id, short_id(revision)),
             ));
+            if !matches!(
+                entry.action,
+                "fetched" | "unchanged" | "proposed" | "paused"
+            ) {
+                lines.push(field(
+                    columns,
+                    "detail",
+                    &crate::runtime::terminal_field(&entry.detail),
+                ));
+            }
         }
     }
     lines.push(field(columns, "approval", "still blocked"));

@@ -1,0 +1,17 @@
+# Build context contains source and license only. No local vaults or credentials.
+**
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!LICENSE
+!.cargo/
+!.cargo/config.toml
+!crates/
+!crates/**
+!src/
+!src/**
+!resources/
+!resources/**
+!deploy/
+!deploy/container/
+!deploy/container/Dockerfile
