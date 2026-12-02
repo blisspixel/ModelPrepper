@@ -268,6 +268,20 @@ fn fetch_seals_one_granted_revision_and_does_not_claim_a_load() {
         None,
     )
     .unwrap();
+    let catalog = open_catalog(&config, false).unwrap();
+    let reserved: i64 = catalog
+        .db
+        .query_row(
+            "SELECT payload_bytes FROM period_charges WHERE plan_id=?1",
+            [&proposal.plan_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        u64::try_from(reserved).unwrap(),
+        proposal.review.payload_bytes
+    );
+    drop(catalog);
     let requests = server.finish();
     assert_eq!(requests.len(), order.len());
     for request in &requests {

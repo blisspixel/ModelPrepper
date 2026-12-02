@@ -43,10 +43,7 @@ pub struct WatchEntry {
 }
 
 pub fn run_watches(config: &Config, stage: &Path) -> Result<WatchReport> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0);
+    let now = unix_now();
     // An empty list does not open a socket and does not need a vault.
     if config.watches.is_empty() {
         return Ok(report(
@@ -85,14 +82,7 @@ pub(crate) fn run_with(
     let stage = seal::checked_stage(config, stage)?;
     let mut entries = Vec::with_capacity(config.watches.len());
     for watch in &config.watches {
-        entries.push(one_watch(
-            config,
-            &stage,
-            watch,
-            &mut resolve,
-            io,
-            &period_start,
-        )?);
+        entries.push(one_watch(config, &stage, watch, &mut resolve, io)?);
     }
     let charged = period_total(config, &period_start)?;
     Ok(report(period_start, charged, entries))
@@ -104,7 +94,6 @@ fn one_watch(
     watch: &crate::config::Watch,
     resolve: &mut impl FnMut(&str, &str) -> Result<Resolution>,
     io: &WatchIo<'_>,
-    period_start: &str,
 ) -> Result<WatchEntry> {
     let repo_id = watch.repo_id.clone();
     let requested = watch.revision.clone();
@@ -178,32 +167,17 @@ fn one_watch(
         }
         Err(error) => return Err(error),
     }
-    let payload = proposal.review.payload_bytes;
-    if !reserve_charge(
-        config,
-        period_start,
-        &plan_id,
-        payload,
-        config.transfer.max_transfer_bytes_per_period,
-    )? {
+    if let Err(error) = seal::fetch_in_period(config, &plan_id, stage, io) {
         return Ok(entry(
             repo_id,
             requested,
             Some(resolved_revision),
             Some(plan_id),
-            "paused",
-            "the utc-week transfer ceiling leaves no room for this revision".into(),
-        ));
-    }
-    if let Err(error) = seal::fetch_with(
-        config, &plan_id, stage, io.http, io.base, io.kernel, io.stop,
-    ) {
-        return Ok(entry(
-            repo_id,
-            requested,
-            Some(resolved_revision),
-            Some(plan_id),
-            "fetch_failed",
+            if error.code == "period_budget_exhausted" {
+                "paused"
+            } else {
+                "fetch_failed"
+            },
             error.message,
         ));
     }
@@ -304,7 +278,7 @@ fn ledger_total(db: &rusqlite::Connection, period_start: &str) -> Result<u64> {
     u64::try_from(total).map_err(|_| Error::new("size_overflow", "period charges exceed u64"))
 }
 
-fn reserve_charge(
+pub(super) fn reserve_charge(
     config: &Config,
     period_start: &str,
     plan_id: &str,
@@ -351,8 +325,15 @@ fn reserve_charge(
     Ok(true)
 }
 
+pub(super) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
 /// Monday of the UTC week containing `unix_secs`, as `YYYY-MM-DD`.
-fn week_start(unix_secs: i64) -> String {
+pub(super) fn week_start(unix_secs: i64) -> String {
     let days = unix_secs.div_euclid(86_400);
     // 1970-01-01 was a Thursday. Monday of that week is three days earlier.
     let since_monday = (days + 3).rem_euclid(7);
