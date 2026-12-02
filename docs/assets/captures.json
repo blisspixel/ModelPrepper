@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-02T11:54:18.800039+00:00",
+  "captured_at": "2026-12-02T12:17:30.936258+00:00",
   "platform": "Windows",
   "version": "modelprepper 0.1.0",
-  "source_digest": "40b76cf17ab6890d833d51a4b2f4af294f4021d7a0e8fe768bf02c67d4395dfe",
+  "source_digest": "4c0773cb93c2eb4524c9ed9387c5a7961a19658a8d13195a98425d1ae8f78c0b",
   "captures": [
     {
       "command": "modelprepper --help",
@@ -16,8 +16,8 @@
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "75df5df3fb25653489401c1afe2f5afbd7ded308609f3c39373cfa62f86743e1",
-      "image_sha256": "150dd64a8490deddab916d1adf9f3d03567ae09b762123a978042aadb2cde810"
+      "output_sha256": "7b8c0b5a6c7142fafa0d039b9c4f088126ba9cb6f658bd6a4a955f136a676517",
+      "image_sha256": "50621d829da614d12eca2b60b4bafab638650b006f6c19ac2c834fe9ddbedb62"
     }
   ]
 }

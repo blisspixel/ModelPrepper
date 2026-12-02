@@ -1,5 +1,5 @@
-ready  vault fb1c24bf
-  primary  mounted  ntfs  426.3 GB (397.0 GiB) free
-  path  \\?\C:\GitHub\ModelPrepper\.agents...p\modelprepper-demo-k3ho178r\models
+ready  vault 623bacdc
+  primary  mounted  ntfs  409.1 GB (381.0 GiB) free
+  path  \\?\C:\GitHub\ModelPrepper\.agents...p\modelprepper-demo-wtf03o23\models
   preserved  none yet
 next: modelprepper resolve --repo <org/model>

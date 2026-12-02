@@ -931,7 +931,7 @@ pub(crate) fn execute_with(
         }
         Command::Watches(WatchCommand::Watch { config, stage }) => {
             let report = crate::vault::run_watches(&located_config(&config)?, &stage)?;
-            show(&view, &report, true, |report| {
+            show(&view, &report, report.ok, |report| {
                 crate::present::render_watch(report, view.color, view.columns)
             })
         }

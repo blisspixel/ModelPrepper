@@ -1,0 +1,10 @@
+[Unit]
+Description=Run one ModelPrepper vault watch each week
+
+[Timer]
+OnCalendar=Mon *-*-* 00:05:00 UTC
+Persistent=true
+Unit=modelprepper-vault.service
+
+[Install]
+WantedBy=timers.target
