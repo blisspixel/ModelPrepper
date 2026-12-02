@@ -3,6 +3,7 @@
 //! inside a current grant and the configured UTC-week byte ceiling.
 use super::{grant, open_catalog, review, seal};
 use crate::{Config, Error, Result, hub::Resolution, transfer::KernelSocketBuffers};
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -178,9 +179,10 @@ fn one_watch(
         Err(error) => return Err(error),
     }
     let payload = proposal.review.payload_bytes;
-    let charged = period_total(config, period_start)?;
-    if !charge_fits(
-        charged,
+    if !reserve_charge(
+        config,
+        period_start,
+        &plan_id,
         payload,
         config.transfer.max_transfer_bytes_per_period,
     )? {
@@ -205,7 +207,6 @@ fn one_watch(
             error.message,
         ));
     }
-    record_charge(config, period_start, &plan_id, payload)?;
     Ok(entry(
         repo_id,
         requested,
@@ -289,8 +290,11 @@ fn charge_fits(charged: u64, payload: u64, ceiling: u64) -> Result<bool> {
 
 fn period_total(config: &Config, period_start: &str) -> Result<u64> {
     let catalog = open_catalog(config, false)?;
-    let total: i64 = catalog
-        .db
+    ledger_total(&catalog.db, period_start)
+}
+
+fn ledger_total(db: &rusqlite::Connection, period_start: &str) -> Result<u64> {
+    let total: i64 = db
         .query_row(
             "SELECT COALESCE(SUM(payload_bytes), 0) FROM period_charges WHERE period_start=?1",
             [period_start],
@@ -300,19 +304,51 @@ fn period_total(config: &Config, period_start: &str) -> Result<u64> {
     u64::try_from(total).map_err(|_| Error::new("size_overflow", "period charges exceed u64"))
 }
 
-fn record_charge(config: &Config, period_start: &str, plan_id: &str, payload: u64) -> Result<()> {
+fn reserve_charge(
+    config: &Config,
+    period_start: &str,
+    plan_id: &str,
+    payload: u64,
+    ceiling: u64,
+) -> Result<bool> {
     let bytes = i64::try_from(payload)
         .map_err(|_| Error::new("size_overflow", "payload does not fit in the period ledger"))?;
-    let catalog = open_catalog(config, false)?;
-    catalog
+    let mut catalog = open_catalog(config, false)?;
+    let transaction = catalog
         .db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(super::db)?;
+    let previous: Option<i64> = transaction
+        .query_row(
+            "SELECT payload_bytes FROM period_charges WHERE period_start=?1 AND plan_id=?2",
+            rusqlite::params![period_start, plan_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(super::db)?;
+    if previous.is_some_and(|previous| previous != bytes) {
+        return Err(Error::new(
+            "period_charge_changed",
+            "the reserved payload size changed",
+        ));
+    }
+    let additional = if previous.is_some() { 0 } else { payload };
+    if !charge_fits(
+        ledger_total(&transaction, period_start)?,
+        additional,
+        ceiling,
+    )? {
+        return Ok(false);
+    }
+    transaction
         .execute(
             "INSERT INTO period_charges (period_start, plan_id, payload_bytes) VALUES (?1,?2,?3)
              ON CONFLICT(period_start, plan_id) DO NOTHING",
             rusqlite::params![period_start, plan_id, bytes],
         )
         .map_err(super::db)?;
-    Ok(())
+    transaction.commit().map_err(super::db)?;
+    Ok(true)
 }
 
 /// Monday of the UTC week containing `unix_secs`, as `YYYY-MM-DD`.

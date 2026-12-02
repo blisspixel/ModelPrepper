@@ -606,6 +606,16 @@ fn the_weekly_ceiling_pauses_until_the_next_week_and_a_full_ledger_does_not_fetc
     assert!(paused.ok);
     assert_eq!(paused.entries[0].action, "paused");
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 0);
+    let existing = "ab".repeat(32);
+    let reserved = config.transfer.max_transfer_bytes_per_period - 1;
+    assert!(reserve_charge(&config, WEEK, &existing, reserved, reserved).unwrap());
+    assert!(!reserve_charge(&config, WEEK, &existing, reserved, reserved - 1).unwrap());
+    assert_eq!(
+        reserve_charge(&config, WEEK, &existing, 1, reserved)
+            .unwrap_err()
+            .code,
+        "period_charge_changed"
+    );
     assert!(!published(&config, REVISION).exists());
 
     let later = NOW + 7 * 86_400;
@@ -659,7 +669,7 @@ fn the_weekly_ceiling_pauses_until_the_next_week_and_a_full_ledger_does_not_fetc
         "size_overflow"
     );
     assert_eq!(
-        record_charge(&config, WEEK, &"ef".repeat(32), u64::MAX)
+        reserve_charge(&config, WEEK, &"ef".repeat(32), u64::MAX, u64::MAX)
             .unwrap_err()
             .code,
         "size_overflow"
@@ -704,7 +714,7 @@ fn an_interrupted_seal_resumes_without_a_second_charge_or_an_approval() {
     assert!(!interrupted.ok);
     assert_eq!(interrupted.entries[0].action, "fetch_failed");
     assert!(interrupted.entries[0].detail.contains("catalog"));
-    assert_eq!(interrupted.charged_bytes, 0);
+    assert!(interrupted.charged_bytes > 0);
     assert!(reserved(&config, &plan).is_file());
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 0);
     assert!(
@@ -721,7 +731,7 @@ fn an_interrupted_seal_resumes_without_a_second_charge_or_an_approval() {
     )
     .unwrap();
     assert_eq!(resumed.entries[0].action, "fetched");
-    assert!(resumed.charged_bytes > 0);
+    assert_eq!(resumed.charged_bytes, interrupted.charged_bytes);
     assert!(!reserved(&config, &plan).exists());
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
     assert_eq!(count(&config, "SELECT COUNT(*) FROM period_charges"), 1);
