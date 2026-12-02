@@ -6,7 +6,7 @@ Current progress is the wave table below. Waves 1 through 43 are on main. The jo
 
 ## December 2026 delivery plan
 
-The primary deployment target is a Linux VM with a large attached data disk. VM provisioning and live deployment are deferred until the owner supplies that machine. Keep the same native application usable on Windows, macOS and Linux. An optional container packages that application; it does not become a required runtime or a second implementation. Hugging Face is the first publisher adapter. External clients and other sources meet the same identity, rights and recovery contracts.
+The primary deployment target is a Linux VM with a large attached data disk. VM provisioning and live deployment are deferred until the owner supplies that machine. Keep the same native application usable on Windows, macOS and Linux. An optional container packages that application; it does not become a required runtime or a second implementation. Hugging Face is the first publisher adapter. The [preparedness portfolio](archive-policy.md#preparedness-portfolio) retains archival originals, practical local representations and owner-selected behavioral derivatives separately. External clients and other sources meet the same identity, rights and recovery contracts.
 
 | Wave | Deliverable | Exit evidence |
 | --- | --- | --- |
