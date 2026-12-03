@@ -2,6 +2,11 @@
 
 This file routes work to the canonical documents. It does not replace them.
 
+Do not credit AI tools as contributors or use AI tool identities as commit authors,
+committers or co-authors. This applies to commit messages and trailers, pull requests,
+issues, release notes and repository files. Product names may appear in technical
+references when they identify the product under discussion.
+
 ## Orientation
 
 Read [README](README.md) and [implementation status](docs/implementation-status.md) first, then [contracts](docs/contracts.md) and the matching gate in the [roadmap](docs/roadmap.md). The job on main is a verified copy of one model, a second copy, and a catalog rebuild with the hub unreachable. `decide` still cannot approve a transfer. `workspace_bytes` stays null. Do not describe an approval, a rank, a hub model search, a retired copy, a live installed timer, or a maintained collection as current behavior. A seal hash does not follow a directory symlink. Opening a catalog at schema 1 through 6 moves it to schema 7 and keeps the rows that schema stored. The schedule CI uses an injected host runner and does not enable a live timer.
