@@ -41,7 +41,7 @@ Still open: clean-machine setup, the ten-minute planning drill, published checks
 | budget | Compare pinned candidate sizes with the storage ceiling. Nothing is reserved or transferred. |
 | kit | Report a person-written slot list from saved evidence. Empty slots stay empty. One model counts once in the physical total. |
 | readiness | Read a local runtime recipe and report capability closure, rights, disk presence, and recorded readiness. Use `--runtime-root` for a separately retained runtime and `--evidence-log` for a retained drill log. |
-| fetch | Seal one granted revision. Approval stays blocked. |
+| fetch | Seal one granted revision. New payload requests share the weekly budget with watch. Approval stays blocked. |
 | catalog-backup | Save a private, consistent SQLite snapshot and its SHA-256. Retain config and payload separately. |
 | replica | Copy a sealed revision or verified local adoption onto another volume after a full hash. The backup retains the original provenance. No network. The failure domain stays unlabeled. A directory symlink is not followed. |
 | rebuild | Reconstruct custody and replica rows from on-volume bundles. A missing catalog is rebuilt from volume markers. A partial scan lists outstanding copies and exits nonzero. Approvals are not copied. |

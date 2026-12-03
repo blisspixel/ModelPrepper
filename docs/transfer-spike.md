@@ -76,3 +76,9 @@ BagIt, git-annex, Software Heritage, ORAS, restic, and Borg treat a URL as a loc
 | Opt-in live comparison | Not started. | One small public safetensors repository, outside CI. The fixture `fetch` is not that drill. |
 
 `workspace_bytes` stays null on plans, budgets, and kits. `fetch` performs one granted transfer and does not authorize it: `decide` still blocks, and `transfer_authorized` stays false. A grant can record measured bounds for one review and is dropped when those bounds, the volume, or the policy change. The current CLI can initialize a vault, inspect sources, and seal one granted revision from a fixture or a ranged HTTPS source.
+
+### Evidence required for a network ceiling
+
+The weekly ledger reserves selected payload bytes before an unfinished stage requests payload. Direct fetch and watch share that admission check. Catalog commits use WAL with full synchronization, as described in the [SQLite synchronous documentation](https://sqlite.org/pragma.html#pragma_synchronous). Keep spending reservations committed before a request and retain them on ambiguous termination.
+
+Define the next limit at an observable layer. A response body count can bound application reads. It cannot count TLS framing, headers, socket buffering or transport retransmissions. Qualify each limit under its own name. A bounded request fixture should include a redirect, a truncated body and its retry, an ignored range, and a short valid 206 response. Compare the requested range with the returned interval and total using [HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.7). A restart must neither forget spending already committed nor reuse an allowance for a different plan, volume or policy.

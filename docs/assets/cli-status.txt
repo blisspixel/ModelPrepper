@@ -1,5 +1,5 @@
-ready  vault 9a81b5eb
-  primary  mounted  ntfs  399.7 GB (372.3 GiB) free
-  path  \\?\C:\Users\nicks\AppData\Local\Temp\modelprepper-demo-xftzoykr\models
+ready  vault efae790c
+  primary  mounted  ntfs  398.4 GB (371.0 GiB) free
+  path  \\?\C:\Users\nicks\AppData\Local\Temp\modelprepper-demo-f39f79hr\models
   preserved  none yet
 next: modelprepper resolve --repo <org/model>

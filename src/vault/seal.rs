@@ -1,6 +1,6 @@
 //! Publish one granted revision. A directory rename without
 //! `modelprepper-bundle.json` is not a seal, and the review decision stays pending.
-use super::{adoption, check_path, grant, open_catalog, report, review};
+use super::{adoption, check_path, grant, open_catalog, report, review, watch};
 use crate::{
     Config, Error, Result,
     inventory::{Source, SourceFile, UpstreamHash},
@@ -147,6 +147,33 @@ pub(crate) fn fetch_with(
     kernel: KernelSocketBuffers,
     stop: Option<SealStop>,
 ) -> Result<Seal> {
+    fetch_in_period(
+        config,
+        plan_id,
+        stage,
+        &watch::WatchIo {
+            now: watch::unix_now(),
+            http,
+            base,
+            kernel,
+            stop,
+        },
+    )
+}
+
+pub(super) fn fetch_in_period(
+    config: &Config,
+    plan_id: &str,
+    stage: &Path,
+    io: &watch::WatchIo<'_>,
+) -> Result<Seal> {
+    let watch::WatchIo {
+        now,
+        http,
+        base,
+        kernel,
+        stop,
+    } = *io;
     let prepared = prepare(config, plan_id, kernel)?;
     if let Some(seal) = recover(&prepared, config)? {
         return Ok(seal);
@@ -159,6 +186,20 @@ pub(crate) fn fetch_with(
     } else {
         RevisionStage::create(&stage_path, &prepared.source, &files)?
     };
+    if !session.is_staged()?
+        && !watch::reserve_charge(
+            config,
+            &watch::week_start(i64::try_from(now).unwrap_or(i64::MAX)),
+            plan_id,
+            prepared.payload_bytes,
+            config.transfer.max_transfer_bytes_per_period,
+        )?
+    {
+        return Err(Error::new(
+            "period_budget_exhausted",
+            "the utc-week transfer ceiling leaves no room for this revision",
+        ));
+    }
     let allowance = files
         .iter()
         .map(|file| file.size_bytes)
