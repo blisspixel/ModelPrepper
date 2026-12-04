@@ -12,6 +12,12 @@ Local custody, portable data, and user control are central. The project rejects 
 
 **Experimental prototype.** The job that works is a verified copy of one model on a disk you control, and a second copy you can check after the publisher is gone.
 
+Start with a model folder you already have. Save a pinned source review, adopt the
+matching files, then verify a replica on another volume. If the original catalog
+is lost, rebuild from the backup bundle with the publisher unreachable. The
+[recovery drill](docs/validation-drills.md) explains what to verify before
+relying on the restored copy.
+
 What you can do now:
 
 - `config`, `init`, and `status` create a vault and show disk identity, the filesystem, and free space.
