@@ -533,6 +533,21 @@ fn interrupted_rename_and_catalog_retries_leave_one_custody_row() {
         .join(".modelprepper-adopt")
         .join(format!("{}.reservation.json", proposal.plan_id));
     assert!(reservation.is_file());
+    let prepared = prepare(&config, &proposal.plan_id, kernel()).unwrap();
+    let remaining = remaining_copy_bytes(&prepared.copy_root, &prepared.selected).unwrap();
+    assert_eq!(remaining, 0);
+    assert!(reservation_fits(prepared.min_free_bytes, remaining, prepared.min_free_bytes).is_ok());
+    let damaged = &prepared.selected[0];
+    let destination = crate::verify::local_path(&prepared.copy_root, &damaged.path);
+    fs::write(
+        destination,
+        vec![0; usize::try_from(damaged.size_bytes).unwrap()],
+    )
+    .unwrap();
+    assert_eq!(
+        remaining_copy_bytes(&prepared.copy_root, &prepared.selected).unwrap(),
+        damaged.size_bytes
+    );
     let sealed = seal_staged_with(&config, &proposal.plan_id, &session, kernel(), None).unwrap();
     assert!(sealed.path.join("modelprepper-bundle.json").is_file());
     assert_eq!(custody_count(&config), 1);

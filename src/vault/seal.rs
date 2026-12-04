@@ -394,7 +394,7 @@ fn copy_and_publish(
     }
     reservation_fits(
         prepared.available,
-        prepared.payload_bytes,
+        remaining_copy_bytes(&prepared.copy_root, &prepared.selected)?,
         prepared.min_free_bytes,
     )?;
     write_reservation(&prepared)?;
@@ -619,6 +619,20 @@ pub(super) fn write_staged_manifest(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(super::io)
+}
+
+fn remaining_copy_bytes(root: &Path, files: &[SourceFile]) -> Result<u64> {
+    let mut remaining = 0_u64;
+    for file in files {
+        crate::verify::metadata_nofollow(root, &file.path)?;
+        let destination = crate::verify::local_path(root, &file.path);
+        if adoption::matched_sha256(&destination, file)?.is_none() {
+            remaining = remaining.checked_add(file.size_bytes).ok_or_else(|| {
+                Error::new("size_overflow", "remaining publication bytes exceed u64")
+            })?;
+        }
+    }
+    Ok(remaining)
 }
 
 fn copy_verified(from: &Path, to: &Path, file: &SourceFile) -> Result<String> {
