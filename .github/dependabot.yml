@@ -1,0 +1,83 @@
+# Daily dependency updates. Minor and patch updates are grouped per
+# ecosystem; major updates open on their own.
+# rust-toolchain has no cooldown because cooldown is not applied to it
+# correctly yet (dependabot-core issue 16940).
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "cron"
+      cronjob: "22 3 * * *"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 2
+      semver-major-days: 5
+    groups:
+      github-actions-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+  - package-ecosystem: "cargo"
+    directories:
+      - "/"
+      - "/crates/volume-kind"
+    schedule:
+      interval: "cron"
+      cronjob: "23 3 * * *"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 2
+      semver-major-days: 5
+    groups:
+      cargo-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+  - package-ecosystem: "rust-toolchain"
+    directory: "/"
+    schedule:
+      interval: "cron"
+      cronjob: "24 3 * * *"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 10
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "cron"
+      cronjob: "25 3 * * *"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 2
+      semver-major-days: 5
+    groups:
+      npm-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+  - package-ecosystem: "docker"
+    directory: "/deploy/container"
+    schedule:
+      interval: "cron"
+      cronjob: "26 3 * * *"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 2
+      semver-major-days: 5
+    groups:
+      docker-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"

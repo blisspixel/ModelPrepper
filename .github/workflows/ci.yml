@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.15'
-      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+      - run: rustup toolchain install
       - name: Restore Cargo registry archives
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -106,7 +106,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26.13.1'
-      - run: rustup toolchain install 1.100.0 --profile minimal
+      - run: rustup toolchain install
       - run: rustup toolchain install nightly-2026-11-09 --profile minimal --component llvm-tools-preview
       - name: Restore coverage tools
         id: cache
@@ -133,7 +133,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install 1.100.0 --profile minimal
+      - run: rustup toolchain install
       - name: Restore dependencies tools
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
