@@ -23,6 +23,22 @@ The next engineering gates for automatic preservation are durable accounting bef
 
 ## Next implementation and qualification slices
 
+Run one slice at a time. Merge after the slice's checks pass, then verify CI on
+the resulting main commit before opening the next slice. Keep deployment
+observations in [validation drills](validation-drills.md) and track closure in
+[issue 107](https://github.com/blisspixel/ModelPrepper/issues/107).
+
+| Order | Slice | Exit evidence |
+| --- | --- | --- |
+| 1 | Account for publication retries | Landed in [PR 111](https://github.com/blisspixel/ModelPrepper/pull/111). Verified files reduce required copy space. Damaged files earn no credit. |
+| 2 | Measure workspace per volume | The [first logical snapshot](validation-drills.md#workspace-overlap) is recorded. Measure allocation and caller-visible space on shared and separate volumes, including checkpoint and publication scratch. |
+| 3 | Bound transfer attempts | Define a durable allowance for application reads across redirects and retries. Test interrupted attempts, process restart and UTC-week rollover. |
+| 4 | Bind operator approval | Enable only for an exact review, volume identity, policy and qualified limits. Test that changes invalidate approval before payload I/O. |
+| 5 | Qualify and package the release | Repeat clean setup and recovery on supported systems. Verify exact archive checksums, provenance and notices. Record independent-media and offline task results under #80 and #29. |
+
+Keep bounded discovery and alternate-source intake behind the transfer and release
+gates. The optional live Omarchy checks remain tracked independently in #19.
+
 1. **Transfer accounting first.** Specify one durable reservation keyed by the reviewed plan, target volume UUID and accounting period before opening a publisher connection. Track staged disk bytes separately from network bytes and process memory. Define which counters are charged on retries and redirects, how unfinished reservations reconcile after a crash, and what happens when a retry crosses a period boundary. Test concurrent admission against one cap and termination before the request, during a body read, and after durable publication. A retry must reuse its reservation or fail closed when its identity or bounds change.
 2. **Bind operator approval to measured limits.** Measure peak staging occupancy for the complete selected set, including coexistence with partial files and publication artifacts. Keep approval unavailable for an unknown bound. Review a tiny single-file case first, then a sharded case. Require a changed inventory, volume marker, policy or budget to invalidate approval before transfer. Treat a container filesystem and an attached VM disk as distinct qualification environments.
 3. **Bound discovery before adding ranking.** Start with an explicit Hugging Face query and per-run page, timeout and response-size ceilings. Save query parameters, retrieval time and candidate order. Treat an interrupted scan as partial and never infer removal from an absent candidate. Resolve shortlisted entries individually to immutable revisions, then review the complete inventory, rights and file identities. Keep publisher originals, practical quantizations and selected behavioral derivatives as separate entries with independently recorded lineage. Popularity and card claims can inform review. They cannot approve a transfer.

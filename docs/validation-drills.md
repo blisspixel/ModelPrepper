@@ -1,8 +1,30 @@
 # Validation drills
 
+## Workspace overlap
+
+On December 4, 2026, a Windows probe of the interrupted-publication fixture at
+`733eb69` counted logical file lengths just before the destination rename. The
+selected payload was 1,093 bytes. The stage retained 43,240 bytes, the
+destination held 3,188 bytes, and the reservation file held 267 bytes. The
+three areas coexisted at 46,695 logical bytes. The fixture passed and the
+temporary probe was removed.
+
+The snapshot excludes the main catalog and filesystem metadata. For the next
+measurement, sample both roots before staging, after checkpointing, before
+rename and after catalog commit. Record logical size, file allocation and
+caller-visible free space separately. On Windows,
+[FILE_STANDARD_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_standard_info)
+reports logical end of file and allocation as separate values.
+[GetDiskFreeSpaceEx](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexa)
+reports available space for the caller. Repeat with stage and destination on
+the same volume and on separate volumes. The observed snapshot leaves
+`workspace_bytes` unknown.
+
 Recorded October 1, 2026. These observations supplement automated coverage. They do not qualify production downloads, every filesystem, or hardware power-loss recovery.
 
 ## Abrupt transfer termination
+
+Recorded October 1, 2026. These observations supplement automated coverage. They do not qualify production downloads, every filesystem, or hardware power-loss recovery.
 
 The native Rust suite starts a separate worker process with an exclusively locked staging file and a synced checkpoint. The parent forcibly terminates it at two boundaries:
 
