@@ -30,7 +30,7 @@ cargo audit
 cargo deny check
 ```
 
-Line and branch coverage use a separate pinned nightly toolchain because cargo-llvm-cov branch instrumentation is currently unstable. Release code remains pinned to Rust 1.100.0.
+Line and branch coverage use a separate pinned nightly toolchain because cargo-llvm-cov branch instrumentation is currently unstable. Release code is pinned in rust-toolchain.toml.
 
 ```text
 cargo +nightly-2026-11-09 llvm-cov --locked --branch --json --output-path target/coverage.json --ignore-filename-regex 'tests[\\/]' --fail-under-lines 80
