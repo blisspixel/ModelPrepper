@@ -160,6 +160,9 @@ fn io<'a>(
         base,
         kernel: kernel(),
         stop,
+        segment_bytes: seal::FETCH_SEGMENT_BYTES,
+        max_segment_retries: 0,
+        retry_backoff: Duration::ZERO,
     }
 }
 
@@ -1073,5 +1076,67 @@ fn storage_ceiling_counts_existing_sealed_custody_and_pre_epoch_clock_fails_clos
         "{}",
         r2.entries[0].detail
     );
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
+}
+
+#[test]
+fn bounded_segments_and_in_run_retries_complete_within_one_watch_pass() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let http = closed();
+    let proposed = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    let plan = proposed.entries[0].plan_id.clone().unwrap();
+    grant(&config, &plan);
+
+    // Stage with 256-byte segments, injecting one truncated segment on the first file.
+    let seg_size = 256usize;
+    let mut script = Vec::new();
+    let mut injected = false;
+    for (_, body, _) in bodies() {
+        let mut offset = 0usize;
+        while offset < body.len() {
+            let end = (offset + seg_size).min(body.len());
+            let chunk = &body[offset..end];
+            let headers = format!(
+                "Content-Range: bytes {}-{}/{}\r\n",
+                offset,
+                end - 1,
+                body.len()
+            );
+            if !injected && chunk.len() > 10 {
+                injected = true;
+                let mut truncated = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    offset,
+                    end - 1,
+                    body.len(),
+                    chunk.len()
+                )
+                .into_bytes();
+                truncated.extend_from_slice(&chunk[..5]);
+                script.push(truncated);
+            }
+            script.push(response(206, &headers, chunk));
+            offset = end;
+        }
+    }
+    assert!(injected);
+    let server = Server::new(script);
+    let origin = server.origin.clone();
+    let live = crate::http::Http::fixture(&origin);
+    let mut watch_io = io(&live, &origin, NOW, None);
+    watch_io.segment_bytes = seg_size as u64;
+    watch_io.max_segment_retries = 2;
+    let done = run_with(&config, &stage, |_, _| Ok(resolution(REVISION)), &watch_io).unwrap();
+    server.finish();
+    assert!(done.ok);
+    assert_eq!(done.entries[0].action, "fetched");
+    assert!(!stage.join(&plan).exists());
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
 }

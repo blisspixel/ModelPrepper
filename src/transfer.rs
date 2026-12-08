@@ -70,7 +70,7 @@ pub fn stage_segment(
     )
 }
 
-fn prefix(file: &mut File, length: u64) -> Result<String> {
+fn prefix_hasher(file: &mut File, length: u64) -> Result<(String, Sha256)> {
     file.seek(SeekFrom::Start(0)).map_err(disk)?;
     let mut hash = Sha256::new();
     let mut buffer = [0; 64 * 1024];
@@ -87,7 +87,8 @@ fn prefix(file: &mut File, length: u64) -> Result<String> {
         hash.update(&buffer[..count]);
         left -= count as u64;
     }
-    Ok(crate::integrity::hex(&hash.finalize()))
+    let hex = crate::integrity::hex(&hash.clone().finalize());
+    Ok((hex, hash))
 }
 
 fn file_identity(source: &Source, expected: &SourceFile) -> Result<(String, String)> {
@@ -136,6 +137,15 @@ pub fn recover_stage(
     file: &mut File,
     checkpoint: &Checkpoint,
 ) -> Result<u64> {
+    recover_stage_with_hasher(source, expected, file, checkpoint).map(|(discarded, _)| discarded)
+}
+
+pub(crate) fn recover_stage_with_hasher(
+    source: &Source,
+    expected: &SourceFile,
+    file: &mut File,
+    checkpoint: &Checkpoint,
+) -> Result<(u64, Sha256)> {
     let (_, identity) = file_identity(source, expected)?;
     let length = file.metadata().map_err(disk)?.len();
     if checkpoint.schema_version != 1
@@ -148,7 +158,8 @@ pub fn recover_stage(
             "checkpoint identity or committed length is invalid",
         ));
     }
-    if prefix(file, checkpoint.bytes)? != checkpoint.prefix_sha256 {
+    let (actual, hasher) = prefix_hasher(file, checkpoint.bytes)?;
+    if actual != checkpoint.prefix_sha256 {
         return Err(Error::new(
             "invalid_checkpoint",
             "committed staging prefix changed",
@@ -162,7 +173,7 @@ pub fn recover_stage(
     }
     file.sync_all().map_err(disk)?;
     file.seek(SeekFrom::Start(checkpoint.bytes)).map_err(disk)?;
-    Ok(discarded)
+    Ok((discarded, hasher))
 }
 
 fn stage_with(
@@ -172,6 +183,37 @@ fn stage_with(
     expected: &SourceFile,
     file: &mut File,
     checkpoint: Option<&Checkpoint>,
+    max_new_bytes: u64,
+) -> Result<Segment> {
+    let offset = file.metadata().map_err(disk)?.len();
+    if offset > expected.size_bytes {
+        return Err(Error::new(
+            "invalid_checkpoint",
+            "staging file exceeds expected size",
+        ));
+    }
+    let (_, mut hasher) = prefix_hasher(file, offset)?;
+    stage_with_hasher(
+        http,
+        base,
+        source,
+        expected,
+        file,
+        checkpoint,
+        &mut hasher,
+        max_new_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_with_hasher(
+    http: &Http,
+    base: &str,
+    source: &Source,
+    expected: &SourceFile,
+    file: &mut File,
+    checkpoint: Option<&Checkpoint>,
+    hasher: &mut Sha256,
     max_new_bytes: u64,
 ) -> Result<Segment> {
     let (repo, identity) = file_identity(source, expected)?;
@@ -188,7 +230,7 @@ fn stage_with(
             "staging file exceeds expected size",
         ));
     }
-    let prior_hash = prefix(file, offset)?;
+    let prior_hash = crate::integrity::hex(&hasher.clone().finalize());
     if let Some(checkpoint) = checkpoint {
         if checkpoint.schema_version != 1
             || checkpoint.identity != identity
@@ -208,6 +250,7 @@ fn stage_with(
     }
     let remaining = expected.size_bytes - offset;
     let count = remaining.min(max_new_bytes);
+    let mut next_hasher = hasher.clone();
     if count > 0 {
         let end = offset + count - 1;
         let mut url = Url::parse(base).expect("fixed or fixture HTTP origin");
@@ -276,6 +319,7 @@ fn stage_with(
                     return Err(Error::new("size_mismatch", "segment body ended early"));
                 }
                 file.write_all(&buffer[..bytes]).map_err(disk)?;
+                next_hasher.update(&buffer[..bytes]);
                 left -= bytes as u64;
             }
             let mut extra = [0];
@@ -300,7 +344,7 @@ fn stage_with(
         file.sync_all().map_err(disk)?;
     }
     let length = offset + count;
-    let local = prefix(file, length)?;
+    let local = crate::integrity::hex(&next_hasher.clone().finalize());
     let verified = if length == expected.size_bytes {
         file.seek(SeekFrom::Start(0)).map_err(disk)?;
         match verify_reader(&mut *file, expected) {
@@ -315,6 +359,7 @@ fn stage_with(
     } else {
         None
     };
+    *hasher = next_hasher;
     Ok(Segment {
         checkpoint: Checkpoint {
             schema_version: 1,

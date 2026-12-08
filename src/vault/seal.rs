@@ -11,9 +11,16 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 pub(super) const BUNDLE_NAME: &str = "modelprepper-bundle.json";
+/// Bounded per-segment range size for ranged fetches (256 MiB).
+pub(super) const FETCH_SEGMENT_BYTES: u64 = 256 * 1024 * 1024;
+/// Bounded in-run retries per segment for transient body interruptions.
+pub(super) const DEFAULT_SEGMENT_RETRIES: usize = 3;
+/// Base backoff between transient in-run segment retries.
+pub(super) const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 
 pub(super) const BUNDLE_CAP: u64 = 1024 * 1024;
 const RESERVATION_CAP: u64 = 64 * 1024;
@@ -161,6 +168,13 @@ pub(crate) fn fetch_with(
             base,
             kernel,
             stop,
+            segment_bytes: FETCH_SEGMENT_BYTES,
+            max_segment_retries: DEFAULT_SEGMENT_RETRIES,
+            retry_backoff: if cfg!(test) {
+                Duration::ZERO
+            } else {
+                DEFAULT_RETRY_BACKOFF
+            },
         },
     )
 }
@@ -177,6 +191,9 @@ pub(super) fn fetch_in_period(
         base,
         kernel,
         stop,
+        segment_bytes,
+        max_segment_retries,
+        retry_backoff,
     } = *io;
     let prepared = prepare(config, plan_id, kernel)?;
     let stage_root = checked_stage(config, stage)?;
@@ -255,14 +272,19 @@ pub(super) fn fetch_in_period(
         }
         RevisionStage::create(&plan_stage, &prepared.source, &files)?
     };
-    let allowance = files
-        .iter()
-        .map(|file| file.size_bytes)
-        .max()
-        .unwrap_or(1)
+    let allowance = segment_bytes.max(1);
+    let planned_segments = files.iter().fold(0usize, |sum, file| {
+        let chunks =
+            usize::try_from(file.size_bytes.div_ceil(allowance).max(1)).unwrap_or(usize::MAX);
+        sum.saturating_add(chunks)
+    });
+    let retry_headroom = planned_segments.saturating_mul(max_segment_retries);
+    let cap = planned_segments
+        .saturating_add(retry_headroom)
+        .saturating_add(files.len().saturating_mul(2))
         .max(1);
-    let cap = files.len().saturating_mul(8).max(1);
     let mut steps = 0usize;
+    let mut consecutive_retries = 0usize;
     while !session.is_staged()? {
         if steps >= cap {
             return Err(Error::new(
@@ -271,9 +293,25 @@ pub(super) fn fetch_in_period(
             ));
         }
         steps += 1;
-        let segment = session.stage_next_with(http, base, allowance)?;
-        if segment.staged {
-            break;
+        match session.stage_next_with(http, base, allowance) {
+            Ok(segment) => {
+                consecutive_retries = 0;
+                if segment.staged {
+                    break;
+                }
+            }
+            Err(error)
+                if is_retryable_segment_error(&error)
+                    && consecutive_retries < max_segment_retries
+                    && steps < cap =>
+            {
+                consecutive_retries += 1;
+                if !retry_backoff.is_zero() {
+                    let shift = u32::try_from(consecutive_retries - 1).unwrap_or(4).min(4);
+                    std::thread::sleep(retry_backoff.saturating_mul(1u32 << shift));
+                }
+            }
+            Err(error) => return Err(error),
         }
     }
     let seal = copy_and_publish(config, plan_id, kernel, &session, stop)?;
@@ -1155,6 +1193,13 @@ pub(crate) fn checked_stage(config: &Config, stage: &Path) -> Result<PathBuf> {
         }
     }
     Ok(stage)
+}
+
+fn is_retryable_segment_error(error: &Error) -> bool {
+    matches!(
+        error.code,
+        "source_read_failed" | "size_mismatch" | "source_unreachable"
+    )
 }
 
 fn conflict() -> Error {

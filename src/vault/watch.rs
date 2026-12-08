@@ -6,7 +6,7 @@ use crate::{Config, Error, Result, hub::Resolution, transfer::KernelSocketBuffer
 use rusqlite::OptionalExtension;
 use serde::Serialize;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Injected clock and transfer client. Production measures the kernel once.
 pub(crate) struct WatchIo<'a> {
@@ -15,6 +15,9 @@ pub(crate) struct WatchIo<'a> {
     pub base: &'a str,
     pub kernel: KernelSocketBuffers,
     pub stop: Option<seal::SealStop>,
+    pub segment_bytes: u64,
+    pub max_segment_retries: usize,
+    pub retry_backoff: Duration,
 }
 
 /// One pass over the configured watches. This is not a scheduler.
@@ -64,6 +67,9 @@ pub fn run_watches(config: &Config, stage: &Path) -> Result<WatchReport> {
             base: "https://huggingface.co",
             kernel,
             stop: None,
+            segment_bytes: seal::FETCH_SEGMENT_BYTES,
+            max_segment_retries: seal::DEFAULT_SEGMENT_RETRIES,
+            retry_backoff: seal::DEFAULT_RETRY_BACKOFF,
         },
     )
 }
