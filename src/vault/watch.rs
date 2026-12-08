@@ -43,7 +43,7 @@ pub struct WatchEntry {
 }
 
 pub fn run_watches(config: &Config, stage: &Path) -> Result<WatchReport> {
-    let now = unix_now();
+    let now = unix_now()?;
     // An empty list does not open a socket and does not need a vault.
     if config.watches.is_empty() {
         return Ok(report(
@@ -278,6 +278,7 @@ fn ledger_total(db: &rusqlite::Connection, period_start: &str) -> Result<u64> {
     u64::try_from(total).map_err(|_| Error::new("size_overflow", "period charges exceed u64"))
 }
 
+#[cfg(test)]
 pub(super) fn reserve_charge(
     config: &Config,
     period_start: &str,
@@ -325,11 +326,74 @@ pub(super) fn reserve_charge(
     Ok(true)
 }
 
-pub(super) fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+/// Reserve `remaining_bytes` for `plan_id` in `period_start`.
+///
+/// Within the same UTC week, an already-recorded reservation covers retries as
+/// long as `remaining_bytes` did not grow past the recorded reservation.
+/// Across a week boundary (no row in `period_start` yet), only the uncommitted
+/// remaining payload is reserved against the new week's ceiling.
+pub(super) fn reserve_remaining_charge(
+    config: &Config,
+    period_start: &str,
+    plan_id: &str,
+    remaining_bytes: u64,
+    ceiling: u64,
+) -> Result<bool> {
+    let bytes = i64::try_from(remaining_bytes)
+        .map_err(|_| Error::new("size_overflow", "payload does not fit in the period ledger"))?;
+    let mut catalog = open_catalog(config, false)?;
+    let transaction = catalog
+        .db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(super::db)?;
+    let previous: Option<i64> = transaction
+        .query_row(
+            "SELECT payload_bytes FROM period_charges WHERE period_start=?1 AND plan_id=?2",
+            rusqlite::params![period_start, plan_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(super::db)?;
+    if let Some(prev) = previous {
+        if bytes > prev {
+            return Err(Error::new(
+                "period_charge_changed",
+                "the reserved payload size changed",
+            ));
+        }
+        return charge_fits(ledger_total(&transaction, period_start)?, 0, ceiling);
+    }
+    if !charge_fits(
+        ledger_total(&transaction, period_start)?,
+        remaining_bytes,
+        ceiling,
+    )? {
+        return Ok(false);
+    }
+    transaction
+        .execute(
+            "INSERT INTO period_charges (period_start, plan_id, payload_bytes) VALUES (?1,?2,?3)
+             ON CONFLICT(period_start, plan_id) DO NOTHING",
+            rusqlite::params![period_start, plan_id, bytes],
+        )
+        .map_err(super::db)?;
+    transaction.commit().map_err(super::db)?;
+    Ok(true)
+}
+
+pub(super) fn unix_now() -> Result<u64> {
+    unix_now_from(SystemTime::now())
+}
+
+pub(super) fn unix_now_from(now: SystemTime) -> Result<u64> {
+    now.duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0)
+        .map_err(|_| {
+            Error::new(
+                "invalid_clock",
+                "system clock is before 1970-01-01T00:00:00Z",
+            )
+        })
 }
 
 /// Monday of the UTC week containing `unix_secs`, as `YYYY-MM-DD`.

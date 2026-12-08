@@ -359,22 +359,25 @@ pub fn report(
     let mut physical: BTreeMap<String, u64> = BTreeMap::new();
     let mut complete = true;
     let mut conflict = false;
+    let mut overflow = false;
     for slot in &document.slots {
         let mut picks = Vec::new();
         let mut attributed = 0_u64;
         let mut slot_complete = true;
         for pick in &slot.picks {
-            let mut status = assess_pick(config, pick, evidence_for)?;
+            let (mut status, select_key) = assess_pick(config, pick, evidence_for)?;
             if !status.size_known {
                 slot_complete = false;
                 complete = false;
             } else if let Some(bytes) = status.required_bytes {
-                attributed = attributed.saturating_add(bytes);
-                let select_key = if status.representation == "selected-derivative" {
-                    pick.select.join("+")
-                } else {
-                    String::new()
-                };
+                match attributed.checked_add(bytes) {
+                    Some(sum) => attributed = sum,
+                    None => {
+                        overflow = true;
+                        slot_complete = false;
+                        complete = false;
+                    }
+                }
                 let key = format!(
                     "{}|{}|{}|{select_key}",
                     status.repo_id, status.revision, status.representation
@@ -411,7 +414,7 @@ pub fn report(
     let physical_required_bytes = physical
         .values()
         .try_fold(0_u64, |sum, size| sum.checked_add(*size));
-    if physical_required_bytes.is_none() {
+    if overflow || physical_required_bytes.is_none() {
         blockers.push("size_overflow".into());
         complete = false;
     }
@@ -483,26 +486,38 @@ fn empty_report(
     }
 }
 
+fn fallback_select_key(representation: &str, select: &[String]) -> String {
+    if representation == "selected-derivative" {
+        let mut sorted = select.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        sorted.join("+")
+    } else {
+        String::new()
+    }
+}
+
 fn assess_pick(
     config: &Config,
     pick: &RawPick,
     evidence_for: &dyn Fn(&str) -> EvidenceLoad,
-) -> Result<PickReport> {
+) -> Result<(PickReport, String)> {
+    let fallback_key = fallback_select_key(&pick.representation, &pick.select);
     if let Some(reason) = &pick.invalid {
-        return Ok(blank_pick(
-            pick,
-            vec![reason.clone(), "invalid_pick".into()],
+        return Ok((
+            blank_pick(pick, vec![reason.clone(), "invalid_pick".into()]),
+            fallback_key,
         ));
     }
     let Ok(repo_id) = normalize_repo(&pick.repo_id) else {
-        return Ok(blank_pick(pick, vec!["invalid_pick".into()]));
+        return Ok((blank_pick(pick, vec!["invalid_pick".into()]), fallback_key));
     };
     if pick.revision != "unpinned" && crate::validation::validate_hex(&pick.revision, 40).is_err() {
-        return Ok(blank_pick(pick, vec!["invalid_pick".into()]));
+        return Ok((blank_pick(pick, vec!["invalid_pick".into()]), fallback_key));
     }
     let representation = pick.representation.as_str();
     if !matches!(representation, "original" | "selected-derivative") {
-        return Ok(blank_pick(pick, vec!["invalid_pick".into()]));
+        return Ok((blank_pick(pick, vec!["invalid_pick".into()]), fallback_key));
     }
     let mut reasons = Vec::new();
     if pick.revision == "unpinned" {
@@ -512,26 +527,8 @@ fn assess_pick(
         reasons.push("no_saved_review".into());
         reasons.push("unknown_size".into());
         reasons.sort();
-        return Ok(PickReport {
-            repo_id,
-            revision: pick.revision.clone(),
-            representation: representation.into(),
-            note: pick.note.clone(),
-            layout: "unknown".into(),
-            license_id: "unknown".into(),
-            license_status: "unreviewed".into(),
-            required_bytes: None,
-            size_known: false,
-            verified_local: None,
-            reasons,
-        });
-    };
-    let loaded = match evidence_for(path) {
-        EvidenceLoad::Missing => {
-            reasons.push("no_saved_review".into());
-            reasons.push("unknown_size".into());
-            reasons.sort();
-            return Ok(PickReport {
+        return Ok((
+            PickReport {
                 repo_id,
                 revision: pick.revision.clone(),
                 representation: representation.into(),
@@ -543,13 +540,37 @@ fn assess_pick(
                 size_known: false,
                 verified_local: None,
                 reasons,
-            });
+            },
+            fallback_key,
+        ));
+    };
+    let loaded = match evidence_for(path) {
+        EvidenceLoad::Missing => {
+            reasons.push("no_saved_review".into());
+            reasons.push("unknown_size".into());
+            reasons.sort();
+            return Ok((
+                PickReport {
+                    repo_id,
+                    revision: pick.revision.clone(),
+                    representation: representation.into(),
+                    note: pick.note.clone(),
+                    layout: "unknown".into(),
+                    license_id: "unknown".into(),
+                    license_status: "unreviewed".into(),
+                    required_bytes: None,
+                    size_known: false,
+                    verified_local: None,
+                    reasons,
+                },
+                fallback_key,
+            ));
         }
         EvidenceLoad::Unreadable(message) => {
             reasons.push("no_saved_review".into());
             reasons.push(message);
             reasons.sort();
-            return Ok(blank_with(&repo_id, pick, None, reasons));
+            return Ok((blank_with(&repo_id, pick, None, reasons), fallback_key));
         }
         EvidenceLoad::Loaded(loaded) => loaded,
     };
@@ -557,11 +578,9 @@ fn assess_pick(
         reasons.push("unsupported_schema".into());
         reasons.push("unknown_size".into());
         reasons.sort();
-        return Ok(blank_with(
-            &repo_id,
-            pick,
-            Some(loaded.verified_local),
-            reasons,
+        return Ok((
+            blank_with(&repo_id, pick, Some(loaded.verified_local), reasons),
+            fallback_key,
         ));
     }
     if let Some(inventory) = &loaded.inventory {
@@ -569,22 +588,18 @@ fn assess_pick(
             reasons.push("evidence_repo_mismatch".into());
             reasons.push("unknown_size".into());
             reasons.sort();
-            return Ok(blank_with(
-                &repo_id,
-                pick,
-                Some(loaded.verified_local),
-                reasons,
+            return Ok((
+                blank_with(&repo_id, pick, Some(loaded.verified_local), reasons),
+                fallback_key,
             ));
         }
         if pick.revision != "unpinned" && inventory.source.resolved_revision != pick.revision {
             reasons.push("revision_mismatch".into());
             reasons.push("unknown_size".into());
             reasons.sort();
-            return Ok(blank_with(
-                &repo_id,
-                pick,
-                Some(loaded.verified_local),
-                reasons,
+            return Ok((
+                blank_with(&repo_id, pick, Some(loaded.verified_local), reasons),
+                fallback_key,
             ));
         }
         let profile_representation = if representation == "selected-derivative" {
@@ -601,29 +616,30 @@ fn assess_pick(
         }
         reasons.sort();
         reasons.dedup();
-        return Ok(PickReport {
-            repo_id,
-            revision: pick.revision.clone(),
-            representation: representation.into(),
-            note: pick.note.clone(),
-            layout: inventory.layout.clone(),
-            license_id: assessment.license_id,
-            license_status: assessment.license_status,
-            required_bytes: assessment.required_bytes,
-            size_known,
-            verified_local: Some(loaded.verified_local),
-            reasons,
-        });
+        return Ok((
+            PickReport {
+                repo_id,
+                revision: pick.revision.clone(),
+                representation: representation.into(),
+                note: pick.note.clone(),
+                layout: inventory.layout.clone(),
+                license_id: assessment.license_id,
+                license_status: assessment.license_status,
+                required_bytes: assessment.required_bytes,
+                size_known,
+                verified_local: Some(loaded.verified_local),
+                reasons,
+            },
+            assessment.selection_key,
+        ));
     }
     let Some(summary) = &loaded.summary else {
         reasons.push("no_saved_review".into());
         reasons.push("unknown_size".into());
         reasons.sort();
-        return Ok(blank_with(
-            &repo_id,
-            pick,
-            Some(loaded.verified_local),
-            reasons,
+        return Ok((
+            blank_with(&repo_id, pick, Some(loaded.verified_local), reasons),
+            fallback_key,
         ));
     };
     if summary.source_kind != "huggingface" {
@@ -658,19 +674,22 @@ fn assess_pick(
     }
     reasons.sort();
     reasons.dedup();
-    Ok(PickReport {
-        repo_id,
-        revision: pick.revision.clone(),
-        representation: representation.into(),
-        note: pick.note.clone(),
-        layout: summary.layout.clone(),
-        license_id: summary.license_id.clone(),
-        license_status: "unreviewed".into(),
-        required_bytes: summary.required_bytes,
-        size_known,
-        verified_local: Some(loaded.verified_local),
-        reasons,
-    })
+    Ok((
+        PickReport {
+            repo_id,
+            revision: pick.revision.clone(),
+            representation: representation.into(),
+            note: pick.note.clone(),
+            layout: summary.layout.clone(),
+            license_id: summary.license_id.clone(),
+            license_status: "unreviewed".into(),
+            required_bytes: summary.required_bytes,
+            size_known,
+            verified_local: Some(loaded.verified_local),
+            reasons,
+        },
+        fallback_key,
+    ))
 }
 
 fn blank_pick(pick: &RawPick, mut reasons: Vec<String>) -> PickReport {

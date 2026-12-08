@@ -43,7 +43,8 @@ Blockers are stable snake_case identifiers:
 | missing_required_role | A required model component category is absent. |
 | required_file_excluded | File policy excludes a component asserted required. |
 | missing_upstream_hash | Selected file lacks upstream content identity. |
-| revision_too_large | Payload exceeds the configured total storage ceiling. |
+| revision_too_large | Single revision payload exceeds the configured `storage.max_stored_bytes` ceiling. |
+| storage_ceiling_reached | Sealed custody on the destination volume plus this revision exceeds `storage.max_stored_bytes`. |
 | transfer_budget_exceeded | Payload exceeds the standalone period transfer allowance. |
 | insufficient_space | Payload plus minimum reserve exceeds the supplied free-space observation. |
 | ambiguous_gguf_selection | A multi-file GGUF inventory has no named selection. Candidates and sizes are reported. |
@@ -51,7 +52,7 @@ Blockers are stable snake_case identifiers:
 | unknown_gguf_selection | A named path is not a root weight or projector GGUF in the inventory. |
 | incomplete_gguf_set | A split named `-NNNNN-of-MMMMM.gguf` is missing a shard. That set is left out of the payload. |
 
-Byte arithmetic is checked for overflow. The current budget checks are standalone lower bounds. They do not account for existing archive occupancy, reservations, transfer history, or workspace. The single-file staging experiment caps its checkpoint database and rollback journal at 1 MiB each. A plaintext loopback fixture measured that request and response bytes for one refreshed segment exceed the allowance charged for that payload. That charge is not a bandwidth ceiling. The recorded connection figures are separate: 128 KiB ureq input, 128 KiB ureq output, 16 KiB rustls received plaintext, 64 KiB rustls outgoing buffer, and a 64 KiB application read. Kernel receive and send buffer sizes are sampled from one connected loopback socket. The OS may report different sizes on a later connection. `workspace_bytes` stays null until a bound also covers every selected file. A full GET of a file over 50 GB (50,000,000,000 bytes) is outside this path; payload transfer sends `Range` and does not send `Accept-Encoding`.
+Byte arithmetic is checked for overflow. The current offline `plan` and `budget` checks are standalone ceiling comparisons and do not inspect a disk or existing archive occupancy (`budget`'s `fits_with_reserve` reports whether ceiling headroom is at least `min_free_bytes`: `required_bytes + min_free_bytes <= max_stored_bytes`). At `watch` and `fetch` admission, existing sealed custody on the destination volume is summed with the revision payload against `storage.max_stored_bytes`, and disk free space is checked against `payload + min_free_bytes`. The single-file staging experiment caps its checkpoint database and rollback journal at 1 MiB each. A plaintext loopback fixture measured that request and response bytes for one refreshed segment exceed the allowance charged for that payload. That charge is not a bandwidth ceiling. The recorded connection figures are separate: 128 KiB ureq input, 128 KiB ureq output, 16 KiB rustls received plaintext, 64 KiB rustls outgoing buffer, and a 64 KiB application read. Kernel receive and send buffer sizes are sampled from one connected loopback socket. The OS may report different sizes on a later connection. `workspace_bytes` stays null until a bound also covers every selected file. A full GET of a file over 50 GB (50,000,000,000 bytes) is outside this path; payload transfer sends `Range` and does not send `Accept-Encoding`.
 
 ## Canonical preview identity
 

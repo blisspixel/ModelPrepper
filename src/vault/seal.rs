@@ -152,7 +152,7 @@ pub(crate) fn fetch_with(
         plan_id,
         stage,
         &watch::WatchIo {
-            now: watch::unix_now(),
+            now: watch::unix_now()?,
             http,
             base,
             kernel,
@@ -175,23 +175,31 @@ pub(super) fn fetch_in_period(
         stop,
     } = *io;
     let prepared = prepare(config, plan_id, kernel)?;
+    let stage_root = checked_stage(config, stage)?;
+    let plan_stage = stage_root.join(plan_id);
     if let Some(seal) = recover(&prepared, config)? {
+        remove_dir_if_present(&plan_stage)?;
         return Ok(seal);
     }
+    check_storage_ceiling(config, &prepared)?;
     check_bundle_paths(prepared.selected.iter().map(|file| file.path.as_str()))?;
-    let stage_path = checked_stage(config, stage)?;
+    if !stage_root.exists() {
+        fs::create_dir_all(&stage_root).map_err(super::io)?;
+    }
+    check_path(&plan_stage)?;
     let files = prepared.selected.clone();
-    let mut session = if stage_path.exists() {
-        RevisionStage::open(&stage_path, &prepared.source, &files)?
+    let mut session = if plan_stage.exists() {
+        RevisionStage::open(&plan_stage, &prepared.source, &files)?
     } else {
-        RevisionStage::create(&stage_path, &prepared.source, &files)?
+        RevisionStage::create(&plan_stage, &prepared.source, &files)?
     };
-    if !session.is_staged()?
-        && !watch::reserve_charge(
+    let remaining_bytes = session.remaining_bytes()?;
+    if remaining_bytes > 0
+        && !watch::reserve_remaining_charge(
             config,
             &watch::week_start(i64::try_from(now).unwrap_or(i64::MAX)),
             plan_id,
-            prepared.payload_bytes,
+            remaining_bytes,
             config.transfer.max_transfer_bytes_per_period,
         )?
     {
@@ -221,7 +229,10 @@ pub(super) fn fetch_in_period(
             break;
         }
     }
-    copy_and_publish(config, plan_id, kernel, &session, stop)
+    let seal = copy_and_publish(config, plan_id, kernel, &session, stop)?;
+    drop(session);
+    remove_dir_if_present(&plan_stage)?;
+    Ok(seal)
 }
 
 /// Seal a frozen set that is already staged. This does not open a socket.
@@ -882,6 +893,54 @@ fn remove_file_if_present(path: &Path) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(super::io(error)),
     }
+}
+
+fn remove_dir_if_present(path: &Path) -> Result<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(super::io(error)),
+    }
+}
+
+/// Enforce `storage.max_stored_bytes` as a vault total across sealed custody on
+/// the destination volume plus this revision's payload.
+fn check_storage_ceiling(config: &Config, prepared: &Prepared) -> Result<()> {
+    let catalog = open_catalog(config, false)?;
+    let mut stmt = catalog
+        .db
+        .prepare("SELECT plan_id, manifest FROM custody WHERE volume_label = ?1")
+        .map_err(super::db)?;
+    let rows = stmt
+        .query_map([&prepared.volume_label], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(super::db)?;
+    let mut stored = 0u64;
+    for row in rows {
+        let (plan_id, manifest) = row.map_err(super::db)?;
+        if plan_id == prepared.plan_id {
+            continue;
+        }
+        if let Some(bytes) = crate::collection::measured_total(&manifest) {
+            stored = stored.checked_add(bytes).ok_or_else(|| {
+                Error::new("size_overflow", "sealed custody total exceeds u64 capacity")
+            })?;
+        }
+    }
+    let projected = stored.checked_add(prepared.payload_bytes).ok_or_else(|| {
+        Error::new(
+            "size_overflow",
+            "sealed custody plus revision payload exceeds u64 capacity",
+        )
+    })?;
+    if projected > config.storage.max_stored_bytes {
+        return Err(Error::new(
+            "storage_ceiling_reached",
+            "sealed custody on this volume plus this revision exceeds storage.max_stored_bytes",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn checked_stage(config: &Config, stage: &Path) -> Result<PathBuf> {

@@ -209,16 +209,19 @@ fn row(config: &Config, candidate: &BudgetCandidate) -> Result<BudgetRow> {
         None if inventory.layout == "gguf-v1" || !candidate.select.is_empty() => "derivative",
         None => "original",
     };
-    let select_key = if representation == "derivative" {
-        candidate.select.join("+")
-    } else {
-        String::new()
-    };
-    let identity = format!(
-        "{}@{}:{representation}:{select_key}",
-        inventory.source.repo_id, inventory.source.resolved_revision
-    );
     if !inventory.complete {
+        let mut sorted = candidate.select.clone();
+        sorted.sort();
+        sorted.dedup();
+        let select_key = if representation == "derivative" {
+            sorted.join("+")
+        } else {
+            String::new()
+        };
+        let identity = format!(
+            "{}@{}:{representation}:{select_key}",
+            inventory.source.repo_id, inventory.source.resolved_revision
+        );
         let mut blockers = rights_blockers(config, inventory);
         blockers.push("incomplete_inventory".into());
         blockers.push("unknown_size".into());
@@ -238,6 +241,10 @@ fn row(config: &Config, candidate: &BudgetCandidate) -> Result<BudgetRow> {
         });
     }
     let assessment = assess_inventory(config, representation, inventory, &candidate.select)?;
+    let identity = format!(
+        "{}@{}:{representation}:{}",
+        inventory.source.repo_id, inventory.source.resolved_revision, assessment.selection_key
+    );
     let required = assessment.required_bytes;
     let mut blockers = assessment.blockers;
     let size_known = required.is_some();
@@ -326,6 +333,7 @@ pub(crate) struct Assessment {
     pub blockers: Vec<String>,
     pub license_id: String,
     pub license_status: String,
+    pub selection_key: String,
 }
 
 pub(crate) fn assess_inventory(
@@ -342,11 +350,19 @@ pub(crate) fn assess_inventory(
     }
     let mut blockers = rights_blockers(config, inventory);
     blockers.push("unsupported_layout".into());
+    let mut sorted = select.to_vec();
+    sorted.sort();
+    sorted.dedup();
     Ok(Assessment {
         required_bytes: Some(pinned_bytes(inventory)?),
         blockers,
         license_id: inventory.license.license_id.clone(),
         license_status: status_name(inventory.license.status),
+        selection_key: if representation == "derivative" {
+            sorted.join("+")
+        } else {
+            String::new()
+        },
     })
 }
 
@@ -361,6 +377,7 @@ fn original_bytes(config: &Config, inventory: &Inventory) -> Result<Assessment> 
         blockers: plan_blockers(&plan.blockers),
         license_id: inventory.license.license_id.clone(),
         license_status: status_name(inventory.license.status),
+        selection_key: String::new(),
     })
 }
 
@@ -391,6 +408,21 @@ fn derivative_bytes(
     } else {
         status_name(inventory.license.status)
     };
+    let selection_key = if unresolved {
+        let mut sorted = select.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        sorted.join("+")
+    } else {
+        let mut paths: Vec<&str> = plan
+            .selected_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        paths.join("+")
+    };
     Ok(Assessment {
         required_bytes: if unresolved {
             None
@@ -402,6 +434,7 @@ fn derivative_bytes(
             .license_id
             .unwrap_or_else(|| inventory.license.license_id.clone()),
         license_status,
+        selection_key,
     })
 }
 
@@ -778,5 +811,41 @@ mod tests {
                 .any(|blocker| blocker == "conflicting_candidate_size")
         );
         assert!(!report.combined_size_complete);
+    }
+
+    #[test]
+    fn split_gguf_select_spellings_deduplicate_to_one_physical_copy() {
+        let config = config_with(100_000_000_000, 1_000_000_000);
+        let mut gguf = safetensors("example/split-gguf", 0);
+        gguf.layout = "gguf-v1".into();
+        gguf.files = vec![
+            file("LICENSE", 11_358, Role::License),
+            file(
+                "model-Q8_0-00001-of-00002.gguf",
+                40_000_000_000,
+                Role::Weight,
+            ),
+            file(
+                "model-Q8_0-00002-of-00002.gguf",
+                30_000_000_000,
+                Role::Weight,
+            ),
+        ];
+        let report = report_json(
+            &config,
+            &request(serde_json::json!([
+                {"name": "part1", "representation": "derivative", "select": ["model-Q8_0-00001-of-00002.gguf"], "inventory": gguf},
+                {"name": "part2", "representation": "derivative", "select": ["model-Q8_0-00002-of-00002.gguf"], "inventory": gguf},
+                {"name": "both", "representation": "derivative", "select": ["model-Q8_0-00001-of-00002.gguf", "model-Q8_0-00002-of-00002.gguf"], "inventory": gguf},
+                {"name": "rev", "representation": "derivative", "select": ["model-Q8_0-00002-of-00002.gguf", "model-Q8_0-00001-of-00002.gguf"], "inventory": gguf},
+            ])),
+        )
+        .unwrap();
+        let expected = 70_000_011_358_u64;
+        assert_eq!(report.combined_required_bytes, expected);
+        for row in &report.rows {
+            assert_eq!(row.required_bytes, Some(expected));
+            assert_eq!(row.identity, report.rows[0].identity);
+        }
     }
 }
