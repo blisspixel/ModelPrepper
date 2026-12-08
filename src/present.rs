@@ -1461,11 +1461,16 @@ pub fn render_budget(report: &crate::budget::BudgetReport, color: bool, columns:
         } else {
             ""
         };
+        let headroom = match row.fits_with_reserve {
+            Some(true) => " ceiling-headroom>=reserve",
+            Some(false) => " ceiling-headroom<reserve",
+            None => "",
+        };
         lines.push(field(
             columns,
             &row.candidate,
             &format!(
-                "{}  {bytes}  remaining {remaining}  shortfall {shortfall}{ceiling}  {}",
+                "{}  {bytes}  remaining {remaining}  shortfall {shortfall}{ceiling}{headroom}  {}",
                 row.representation,
                 row.blockers.join(",")
             ),

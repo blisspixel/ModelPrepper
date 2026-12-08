@@ -136,16 +136,43 @@ impl RevisionStage {
 
     /// Every member checkpoint covers its file. The directory is still staging.
     pub fn is_staged(&self) -> Result<bool> {
+        Ok(self.remaining_bytes()? == 0)
+    }
+
+    /// Bytes already committed in member checkpoints across the frozen set.
+    pub fn committed_bytes(&self) -> Result<u64> {
+        let mut total = 0u64;
         for (file, member) in self.files.iter().zip(&self.members) {
             let bytes = member.checkpoint()?.bytes;
             if bytes > file.size_bytes {
                 return Err(invalid());
             }
-            if bytes != file.size_bytes {
-                return Ok(false);
-            }
+            total = total.checked_add(bytes).ok_or_else(|| {
+                Error::new(
+                    "size_overflow",
+                    "committed staged bytes exceed u64 capacity",
+                )
+            })?;
         }
-        Ok(true)
+        Ok(total)
+    }
+
+    /// Uncommitted payload bytes remaining to stage across the frozen set.
+    pub fn remaining_bytes(&self) -> Result<u64> {
+        let mut total = 0u64;
+        for (file, member) in self.files.iter().zip(&self.members) {
+            let bytes = member.checkpoint()?.bytes;
+            if bytes > file.size_bytes {
+                return Err(invalid());
+            }
+            total = total.checked_add(file.size_bytes - bytes).ok_or_else(|| {
+                Error::new(
+                    "size_overflow",
+                    "remaining staged bytes exceed u64 capacity",
+                )
+            })?;
+        }
+        Ok(total)
     }
 
     /// Stage the next incomplete member. A finished set makes no request.

@@ -212,9 +212,15 @@ fn render(plan: &SchedulePlan) -> Result<ScheduleReport> {
         "--stage".to_owned(),
         stage.clone(),
     ];
-    let (timezone, process_limit, files, enable, remove) = match plan.host {
+    let (timezone, calendar, process_limit, files, enable, remove) = match plan.host {
         Host::Systemd => systemd(&command, &working_directory, &unit_dir)?,
-        Host::Launchd => launchd(&command, &working_directory, &unit_dir, plan.uid)?,
+        Host::Launchd => launchd(
+            &command,
+            &working_directory,
+            &unit_dir,
+            plan.uid,
+            local_utc_offset_minutes()?,
+        )?,
         Host::TaskScheduler => task(&command, &working_directory, &unit_dir)?,
     };
     Ok(ScheduleReport {
@@ -226,7 +232,7 @@ fn render(plan: &SchedulePlan) -> Result<ScheduleReport> {
         stage,
         working_directory,
         timezone,
-        calendar: CALENDAR.to_owned(),
+        calendar,
         process_limit,
         preview: String::new(),
         files,
@@ -261,16 +267,86 @@ fn systemd(command: &[String], working_directory: &str, unit_dir: &Path) -> Resu
         words(&["systemctl", "--user", "disable", "--now", TIMER]),
         words(&["systemctl", "--user", "daemon-reload"]),
     ];
-    Ok(("UTC".to_owned(), "12h".to_owned(), files, enable, remove))
+    Ok((
+        "UTC".to_owned(),
+        CALENDAR.to_owned(),
+        "12h".to_owned(),
+        files,
+        enable,
+        remove,
+    ))
 }
 
-fn launchd(command: &[String], working_directory: &str, unit_dir: &Path, uid: u32) -> Result<Unit> {
+/// Convert Monday 02:05 UTC to `(weekday, hour, minute)` in local time for
+/// launchd `StartCalendarInterval`, where `weekday` is 0=Sunday..6=Saturday.
+/// Anchoring at 02:05 UTC keeps the trigger inside Monday UTC even across a
+/// +-1 hour daylight-saving shift.
+fn launchd_local_schedule(utc_offset_minutes: i32) -> (u8, u8, u8) {
+    const MONDAY_02_05_UTC_MINUTE: i32 = 1440 + 2 * 60 + 5;
+    const WEEK_MINUTES: i32 = 7 * 1440;
+    let local = (MONDAY_02_05_UTC_MINUTE + utc_offset_minutes).rem_euclid(WEEK_MINUTES);
+    let weekday = (local / 1440) as u8;
+    let rem = local % 1440;
+    let hour = (rem / 60) as u8;
+    let minute = (rem % 60) as u8;
+    (weekday, hour, minute)
+}
+
+fn weekday_name(weekday: u8) -> &'static str {
+    match weekday {
+        0 => "Sunday",
+        1 => "Monday",
+        2 => "Tuesday",
+        3 => "Wednesday",
+        4 => "Thursday",
+        5 => "Friday",
+        _ => "Saturday",
+    }
+}
+
+fn local_utc_offset_minutes() -> Result<i32> {
+    let conn = rusqlite::Connection::open_in_memory().map_err(|error| {
+        Error::new(
+            "invalid_clock",
+            format!("could not read local timezone offset: {error}"),
+        )
+    })?;
+    let seconds: i64 = conn
+        .query_row(
+            "SELECT CAST(strftime('%s', 'now', 'localtime') AS INTEGER) - CAST(strftime('%s', 'now') AS INTEGER)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| {
+            Error::new(
+                "invalid_clock",
+                format!("could not read local timezone offset: {error}"),
+            )
+        })?;
+    i32::try_from(seconds / 60)
+        .map_err(|_| Error::new("invalid_clock", "local timezone offset out of range"))
+}
+
+fn launchd(
+    command: &[String],
+    working_directory: &str,
+    unit_dir: &Path,
+    uid: u32,
+    utc_offset_minutes: i32,
+) -> Result<Unit> {
+    let (weekday, hour, minute) = launchd_local_schedule(utc_offset_minutes);
+    let calendar = format!(
+        "{} {:02}:{:02} (Monday 02:05 UTC)",
+        weekday_name(weekday),
+        hour,
+        minute
+    );
     let args = command
         .iter()
         .map(|arg| format!("    <string>{}</string>\n", xml_text(arg)))
         .collect::<String>();
     let body = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{LABEL}</string>\n  <key>ProgramArguments</key>\n  <array>\n{args}  </array>\n  <key>WorkingDirectory</key>\n  <string>{}</string>\n  <key>RunAtLoad</key>\n  <false/>\n  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Weekday</key>\n    <integer>1</integer>\n    <key>Hour</key>\n    <integer>0</integer>\n    <key>Minute</key>\n    <integer>5</integer>\n  </dict>\n</dict>\n</plist>\n<!-- This agent runs watch once. It does not approve a transfer. -->\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{LABEL}</string>\n  <key>ProgramArguments</key>\n  <array>\n{args}  </array>\n  <key>WorkingDirectory</key>\n  <string>{}</string>\n  <key>RunAtLoad</key>\n  <false/>\n  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Weekday</key>\n    <integer>{weekday}</integer>\n    <key>Hour</key>\n    <integer>{hour}</integer>\n    <key>Minute</key>\n    <integer>{minute}</integer>\n  </dict>\n</dict>\n</plist>\n<!-- This agent runs watch once. It does not approve a transfer. -->\n",
         xml_text(working_directory),
     );
     let plist_text = absolute_text(&unit_dir.join(PLIST))?;
@@ -279,7 +355,14 @@ fn launchd(command: &[String], working_directory: &str, unit_dir: &Path, uid: u3
     let files = vec![file(unit_dir, PLIST, body)];
     let enable = vec![words(&["launchctl", "bootstrap", &domain, &plist_text])];
     let remove = vec![words(&["launchctl", "bootout", &target])];
-    Ok(("local".to_owned(), "none".to_owned(), files, enable, remove))
+    Ok((
+        "local".to_owned(),
+        calendar,
+        "none".to_owned(),
+        files,
+        enable,
+        remove,
+    ))
 }
 
 fn task(command: &[String], working_directory: &str, unit_dir: &Path) -> Result<Unit> {
@@ -300,10 +383,18 @@ fn task(command: &[String], working_directory: &str, unit_dir: &Path) -> Result<
         "schtasks", "/Create", "/TN", TASK_NAME, "/XML", &xml_path, "/F",
     ])];
     let remove = vec![words(&["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])];
-    Ok(("UTC".to_owned(), "12h".to_owned(), files, enable, remove))
+    Ok((
+        "UTC".to_owned(),
+        CALENDAR.to_owned(),
+        "12h".to_owned(),
+        files,
+        enable,
+        remove,
+    ))
 }
 
 type Unit = (
+    String,
     String,
     String,
     Vec<ScheduleFile>,
@@ -599,7 +690,15 @@ mod tests {
         assert!(report.workspace_bytes.is_none());
         assert_eq!(report.command[1], "watch");
         assert!(!report.command.iter().any(|arg| arg == "decide"));
-        assert_eq!(report.calendar, "Monday 00:05");
+        if report.host == Host::Launchd {
+            assert!(
+                report.calendar.contains("(Monday 02:05 UTC)"),
+                "{}",
+                report.calendar
+            );
+        } else {
+            assert_eq!(report.calendar, "Monday 00:05");
+        }
         let joined = report
             .files
             .iter()
@@ -651,14 +750,36 @@ mod tests {
         assert_watch(&launchd);
         assert_eq!(launchd.timezone, "local");
         assert_eq!(launchd.process_limit, "none");
+        let (weekday, hour, minute) = launchd_local_schedule(local_utc_offset_minutes().unwrap());
         let plist = &launchd.files[0].body;
-        assert!(plist.contains("<integer>1</integer>"), "{plist}");
-        assert!(plist.contains("<integer>5</integer>"), "{plist}");
+        assert!(
+            plist.contains(&format!(
+                "<key>Weekday</key>\n    <integer>{weekday}</integer>"
+            )),
+            "{plist}"
+        );
+        assert!(
+            plist.contains(&format!("<key>Hour</key>\n    <integer>{hour}</integer>")),
+            "{plist}"
+        );
+        assert!(
+            plist.contains(&format!(
+                "<key>Minute</key>\n    <integer>{minute}</integer>"
+            )),
+            "{plist}"
+        );
         assert!(plist.contains("<false/>"), "{plist}");
         assert!(plist.contains("model prepper"), "{plist}");
         assert_eq!(launchd.enable[0][0], "launchctl");
         assert_eq!(launchd.enable[0][1], "bootstrap");
         assert_eq!(launchd.enable[0][2], "gui/501");
+
+        // Verify local Monday 02:05 UTC mapping stays inside Monday UTC across offsets.
+        assert_eq!(launchd_local_schedule(0), (1, 2, 5)); // UTC
+        assert_eq!(launchd_local_schedule(60), (1, 3, 5)); // Berlin winter (UTC+1)
+        assert_eq!(launchd_local_schedule(120), (1, 4, 5)); // Berlin summer (UTC+2)
+        assert_eq!(launchd_local_schedule(330), (1, 7, 35)); // India (UTC+5:30)
+        assert_eq!(launchd_local_schedule(-480), (0, 18, 5)); // Pacific (UTC-8)
 
         let marked = SchedulePlan {
             binary: host_path("/tmp/a&b<c"),

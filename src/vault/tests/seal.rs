@@ -302,9 +302,9 @@ fn fetch_seals_one_granted_revision_and_does_not_claim_a_load() {
     assert!(bundle.get("sealed_at").is_none());
     assert_eq!(bundle["provenance"], PROVENANCE_RANGED_HTTPS);
     assert_eq!(bundle["files"].as_array().unwrap().len(), 5);
-    assert!(stage.join("members/0003/payload.part").is_file());
+    assert!(!stage.join(&proposal.plan_id).exists());
     assert_eq!(
-        fs::read(stage.join("members/0003/payload.part")).unwrap(),
+        fs::read(seal.path.join("model.safetensors")).unwrap(),
         include_bytes!("../../../examples/readiness/model.safetensors")
     );
     assert_eq!(custody_count(&config), 1);
@@ -390,7 +390,9 @@ fn fetch_refuses_a_stage_inside_the_volume_and_an_ignored_range() {
     .unwrap();
     assert_eq!(error.code, "overlapping_vault_paths");
     assert!(!inside.exists());
-    let mut session = RevisionStage::create(&stage, &source(), &files()).unwrap();
+    fs::create_dir_all(&stage).unwrap();
+    let plan_stage = stage.join(&proposal.plan_id);
+    let mut session = RevisionStage::create(&plan_stage, &source(), &files()).unwrap();
     let server = Server::new(vec![response(
         206,
         &format!("Content-Range: bytes 0-0/{}\r\n", LICENSE.len()),
@@ -427,7 +429,8 @@ fn fetch_refuses_a_stage_inside_the_volume_and_an_ignored_range() {
 fn a_renamed_directory_without_a_bundle_is_not_a_seal() {
     let (_dir, config, stage) = setup();
     let proposal = granted(&config);
-    let session = stage_all(&stage, &files());
+    fs::create_dir_all(&stage).unwrap();
+    let session = stage_all(&stage.join(&proposal.plan_id), &files());
     let published = published(&config);
     fs::create_dir_all(&published).unwrap();
     for (index, (name, bytes, _)) in bodies().iter().enumerate() {
@@ -494,7 +497,8 @@ fn a_corrupt_part_and_an_incomplete_stage_do_not_seal() {
 fn a_changed_policy_drops_the_grant_before_custody() {
     let (_dir, config, stage) = setup();
     let proposal = granted(&config);
-    let session = stage_all(&stage, &files());
+    fs::create_dir_all(&stage).unwrap();
+    let session = stage_all(&stage.join(&proposal.plan_id), &files());
     let mut changed = config.clone();
     changed.transfer.max_transfer_bytes_per_period += 1;
     let error = seal_staged_with(&changed, &proposal.plan_id, &session, kernel(), None)
@@ -516,7 +520,8 @@ fn a_changed_policy_drops_the_grant_before_custody() {
 fn interrupted_rename_and_catalog_retries_leave_one_custody_row() {
     let (_dir, config, stage) = setup();
     let proposal = granted(&config);
-    let session = stage_all(&stage, &files());
+    fs::create_dir_all(&stage).unwrap();
+    let session = stage_all(&stage.join(&proposal.plan_id), &files());
     let error = seal_staged_with(
         &config,
         &proposal.plan_id,
@@ -555,7 +560,8 @@ fn interrupted_rename_and_catalog_retries_leave_one_custody_row() {
 
     let (_dir, config, stage) = setup();
     let proposal = granted(&config);
-    let session = stage_all(&stage, &files());
+    fs::create_dir_all(&stage).unwrap();
+    let session = stage_all(&stage.join(&proposal.plan_id), &files());
     let error = seal_staged_with(
         &config,
         &proposal.plan_id,
@@ -584,7 +590,8 @@ fn interrupted_rename_and_catalog_retries_leave_one_custody_row() {
 
     let (_dir, config, stage) = setup();
     let proposal = granted(&config);
-    let session = stage_all(&stage, &files());
+    fs::create_dir_all(&stage).unwrap();
+    let session = stage_all(&stage.join(&proposal.plan_id), &files());
     let error = seal_staged_with(
         &config,
         &proposal.plan_id,

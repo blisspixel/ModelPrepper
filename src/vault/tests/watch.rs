@@ -525,7 +525,9 @@ fn a_grant_fetches_once_keeps_the_older_revision_and_leaves_a_deleted_source() {
     assert_eq!(proposed_next.entries[0].action, "proposed");
     assert!(published(&config, REVISION).is_dir());
     grant(&config, &next_plan);
-    fs::remove_dir_all(&stage).unwrap();
+    // Stage is scoped per plan and removed after seal, so the second revision
+    // proceeds without manually deleting the stage directory.
+    assert!(!stage.join(&plan).exists());
     let server = Server::new(responses());
     let origin = server.origin.clone();
     let live = crate::http::Http::fixture(&origin);
@@ -879,4 +881,195 @@ fn watch_summary_flags_failures_and_unknown_actions_but_not_policy_deferral() {
         assert_eq!(value.status, if ok { "watched" } else { "watch_failed" });
     }
     assert!(report(WEEK.into(), 0, Vec::new()).ok);
+}
+
+#[test]
+fn two_watches_share_one_stage_root_and_clean_up_sealed_plan_stages() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model"), watch("example/two")];
+    let http = crate::http::Http::fixture("http://127.0.0.1:1");
+    let proposed = run_with(
+        &config,
+        &stage,
+        |repo, _| {
+            let mut res = resolution(REVISION);
+            res.inventory.source.repo_id = repo.into();
+            Ok(res)
+        },
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    let plan1 = proposed.entries[0].plan_id.clone().unwrap();
+    let plan2 = proposed.entries[1].plan_id.clone().unwrap();
+    grant(&config, &plan1);
+    grant(&config, &plan2);
+
+    let mut both_responses = responses();
+    both_responses.extend(responses());
+    let server = Server::new(both_responses);
+    let origin = server.origin.clone();
+    let live = crate::http::Http::fixture(&origin);
+    let fetched = run_with(
+        &config,
+        &stage,
+        |repo, _| {
+            let mut res = resolution(REVISION);
+            res.inventory.source.repo_id = repo.into();
+            Ok(res)
+        },
+        &io(&live, &origin, NOW, None),
+    )
+    .unwrap();
+    assert_eq!(server.finish().len(), 10);
+    assert!(fetched.ok);
+    assert_eq!(fetched.entries[0].action, "fetched");
+    assert_eq!(fetched.entries[1].action, "fetched");
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 2);
+    assert!(!stage.join(&plan1).exists());
+    assert!(!stage.join(&plan2).exists());
+}
+
+#[test]
+fn cross_monday_retry_reserves_only_remaining_uncommitted_payload() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let http = crate::http::Http::fixture("http://127.0.0.1:1");
+    let proposed = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    let plan_id = proposed.entries[0].plan_id.clone().unwrap();
+    grant(&config, &plan_id);
+
+    // Sunday 2026-11-08 23:00:00 UTC is still in week 2026-11-02.
+    let sunday_night = NOW + 11 * 3_600;
+    assert_eq!(week_start(sunday_night as i64), "2026-11-02");
+    // Serve first 3 files cleanly, then truncate the 4th file response.
+    let all_bodies = bodies();
+    let mut partial = responses();
+    let truncated_fourth = {
+        let len = all_bodies[3].1.len();
+        format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{len}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+            len - 1
+        )
+        .into_bytes()
+    };
+    partial[3] = truncated_fourth;
+    partial.truncate(4);
+    let server1 = Server::new(partial);
+    let origin1 = server1.origin.clone();
+    let live1 = crate::http::Http::fixture(&origin1);
+    let attempt1 = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&live1, &origin1, sunday_night, None),
+    )
+    .unwrap();
+    let _ = server1.finish();
+    assert_eq!(attempt1.entries[0].action, "fetch_failed");
+    assert!(
+        stage.join(&plan_id).exists(),
+        "unsealed stage must remain for resumption"
+    );
+
+    let full_payload: u64 = all_bodies.iter().map(|(_, b, _)| b.len() as u64).sum();
+    let remaining_expected: u64 = all_bodies[3..].iter().map(|(_, b, _)| b.len() as u64).sum();
+    assert_eq!(period_total(&config, "2026-11-02").unwrap(), full_payload);
+
+    // Retry Monday 2026-11-09 01:00:00 UTC (week 2026-11-09).
+    let monday_morning = sunday_night + 2 * 3_600;
+    assert_eq!(week_start(monday_morning as i64), "2026-11-09");
+    let server2 = Server::new(responses()[3..].to_vec());
+    let origin2 = server2.origin.clone();
+    let live2 = crate::http::Http::fixture(&origin2);
+    let attempt2 = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&live2, &origin2, monday_morning, None),
+    )
+    .unwrap();
+    assert_eq!(server2.finish().len(), 2);
+    assert_eq!(
+        attempt2.entries[0].action, "fetched",
+        "{}",
+        attempt2.entries[0].detail
+    );
+    assert_eq!(
+        period_total(&config, "2026-11-09").unwrap(),
+        remaining_expected
+    );
+    assert!(!stage.join(&plan_id).exists());
+}
+
+#[test]
+fn storage_ceiling_counts_existing_sealed_custody_and_pre_epoch_clock_fails_closed() {
+    // Pre-1970 clock fails closed instead of falling back to 0.
+    let pre_epoch = std::time::UNIX_EPOCH - std::time::Duration::from_secs(1);
+    assert_eq!(unix_now_from(pre_epoch).unwrap_err().code, "invalid_clock");
+
+    // Vault total storage.max_stored_bytes blocks a second revision when
+    // sealed custody + second revision exceeds the ceiling.
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let one_payload: u64 = bodies().iter().map(|(_, b, _)| b.len() as u64).sum();
+    config.storage.max_stored_bytes = one_payload + one_payload / 2;
+
+    let http = crate::http::Http::fixture("http://127.0.0.1:1");
+    let p1 = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap()
+    .entries[0]
+        .plan_id
+        .clone()
+        .unwrap();
+    grant(&config, &p1);
+    let s1 = Server::new(responses());
+    let o1 = s1.origin.clone();
+    let l1 = crate::http::Http::fixture(&o1);
+    let r1 = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&l1, &o1, NOW, None),
+    )
+    .unwrap();
+    assert_eq!(s1.finish().len(), 5);
+    assert_eq!(r1.entries[0].action, "fetched");
+
+    let p2 = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(NEXT)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap()
+    .entries[0]
+        .plan_id
+        .clone()
+        .unwrap();
+    grant(&config, &p2);
+    let r2 = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(NEXT)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_eq!(r2.entries[0].action, "fetch_failed");
+    assert!(
+        r2.entries[0].detail.contains("storage.max_stored_bytes"),
+        "{}",
+        r2.entries[0].detail
+    );
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
 }
