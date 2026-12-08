@@ -17,15 +17,19 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Streams without buffering a model in memory; always computes a local SHA-256.
+/// Streams without buffering a model in memory; always computes a local SHA-256
+/// and computes the Git blob SHA-1 only when the upstream identity is `git_sha1`.
 pub fn verify_reader(mut reader: impl Read, file: &SourceFile) -> Result<String> {
     let expected = file
         .upstream_hash
         .as_ref()
         .ok_or_else(|| Error::new("missing_hash", "upstream file identity is required"))?;
     let mut sha256 = Sha256::new();
-    let mut git = Sha1::new();
-    git.update(format!("blob {}\0", file.size_bytes).as_bytes());
+    let mut git = (expected.algorithm == HashAlgorithm::GitSha1).then(|| {
+        let mut hasher = Sha1::new();
+        hasher.update(format!("blob {}\0", file.size_bytes).as_bytes());
+        hasher
+    });
     let mut count = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
     loop {
@@ -42,7 +46,9 @@ pub fn verify_reader(mut reader: impl Read, file: &SourceFile) -> Result<String>
             return Err(Error::new("size_mismatch", "file exceeds expected length"));
         }
         sha256.update(&buffer[..length]);
-        git.update(&buffer[..length]);
+        if let Some(hasher) = git.as_mut() {
+            hasher.update(&buffer[..length]);
+        }
     }
     if count != file.size_bytes {
         return Err(Error::new("size_mismatch", "file is shorter than expected"));
@@ -50,7 +56,9 @@ pub fn verify_reader(mut reader: impl Read, file: &SourceFile) -> Result<String>
     let local = hex(&sha256.finalize());
     let identity = match expected.algorithm {
         HashAlgorithm::Sha256 => local.clone(),
-        HashAlgorithm::GitSha1 => hex(&git.finalize()),
+        HashAlgorithm::GitSha1 => hex(&git
+            .expect("git sha1 hasher initialized for git_sha1 identity")
+            .finalize()),
     };
     if identity != expected.value {
         return Err(Error::new(
@@ -61,22 +69,26 @@ pub fn verify_reader(mut reader: impl Read, file: &SourceFile) -> Result<String>
     Ok(local)
 }
 
-/// Raw SHA-256 and Git blob SHA-1 of exactly `size` bytes.
+/// Raw SHA-256 and optional Git blob SHA-1 of exactly `size` bytes.
 /// Reads at most 64 KiB at a time and reports each chunk so multi-gigabyte
 /// files stay at disk speed without being buffered whole.
 pub struct StreamedHash {
     pub sha256: String,
-    pub git_sha1: String,
+    pub git_sha1: Option<String>,
 }
 
 pub fn hash_exact(
     mut reader: impl Read,
     size: u64,
+    algorithm: HashAlgorithm,
     mut progress: impl FnMut(u64),
 ) -> Result<StreamedHash> {
     let mut sha256 = Sha256::new();
-    let mut git = Sha1::new();
-    git.update(format!("blob {size}\0").as_bytes());
+    let mut git = (algorithm == HashAlgorithm::GitSha1).then(|| {
+        let mut hasher = Sha1::new();
+        hasher.update(format!("blob {size}\0").as_bytes());
+        hasher
+    });
     let mut count = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
     while count < size {
@@ -89,7 +101,9 @@ pub fn hash_exact(
         }
         count += length as u64;
         sha256.update(&buffer[..length]);
-        git.update(&buffer[..length]);
+        if let Some(hasher) = git.as_mut() {
+            hasher.update(&buffer[..length]);
+        }
         progress(count);
     }
     let mut extra = [0_u8; 1];
@@ -102,6 +116,67 @@ pub fn hash_exact(
     progress(count);
     Ok(StreamedHash {
         sha256: hex(&sha256.finalize()),
-        git_sha1: hex(&git.finalize()),
+        git_sha1: git.map(|hasher| hex(&hasher.finalize())),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::{Role, UpstreamHash};
+
+    #[test]
+    fn hash_exact_omits_git_sha1_for_sha256_identity() {
+        let bytes = b"safetensors payload";
+        let sha_only = hash_exact(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            HashAlgorithm::Sha256,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(sha_only.sha256.len(), 64);
+        assert!(sha_only.git_sha1.is_none());
+
+        let with_git = hash_exact(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            HashAlgorithm::GitSha1,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(with_git.sha256, sha_only.sha256);
+        let git = with_git.git_sha1.expect("git_sha1 computed when requested");
+        assert_eq!(git.len(), 40);
+
+        let sha_file = SourceFile {
+            path: "model.safetensors".into(),
+            size_bytes: bytes.len() as u64,
+            upstream_hash: Some(UpstreamHash {
+                algorithm: HashAlgorithm::Sha256,
+                value: sha_only.sha256.clone(),
+            }),
+            role: Role::Weight,
+            required: true,
+        };
+        assert_eq!(
+            verify_reader(bytes.as_slice(), &sha_file).unwrap(),
+            sha_only.sha256
+        );
+
+        let git_file = SourceFile {
+            path: "config.json".into(),
+            size_bytes: bytes.len() as u64,
+            upstream_hash: Some(UpstreamHash {
+                algorithm: HashAlgorithm::GitSha1,
+                value: git,
+            }),
+            role: Role::Config,
+            required: true,
+        };
+        assert_eq!(
+            verify_reader(bytes.as_slice(), &git_file).unwrap(),
+            sha_only.sha256
+        );
+    }
 }

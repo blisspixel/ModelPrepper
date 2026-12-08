@@ -1195,7 +1195,13 @@ fn one_sealed_plan_is_hashed_and_custody_is_not_rewritten() {
     let plan = "ab".repeat(32);
     let other = "cd".repeat(32);
     let bytes = b"sealed weights";
-    let hashed = crate::integrity::hash_exact(&bytes[..], bytes.len() as u64, |_| {}).unwrap();
+    let hashed = crate::integrity::hash_exact(
+        &bytes[..],
+        bytes.len() as u64,
+        crate::inventory::HashAlgorithm::Sha256,
+        |_| {},
+    )
+    .unwrap();
     let revision = REVISION;
     let directory = config.volumes[0]
         .path
@@ -1272,7 +1278,13 @@ fn a_linked_ancestor_is_not_hashed() {
     fs::create_dir(&outside_dir).unwrap();
     let bytes = b"outside weights";
     fs::write(outside_dir.join("weights.bin"), bytes).unwrap();
-    let hashed = crate::integrity::hash_exact(&bytes[..], bytes.len() as u64, |_| {}).unwrap();
+    let hashed = crate::integrity::hash_exact(
+        &bytes[..],
+        bytes.len() as u64,
+        crate::inventory::HashAlgorithm::Sha256,
+        |_| {},
+    )
+    .unwrap();
     let directory = config.volumes[0]
         .path
         .join("preserved")

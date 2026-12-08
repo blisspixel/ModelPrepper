@@ -25,12 +25,12 @@ fn setup() -> (TempDir, Config) {
 }
 
 fn identity(bytes: &[u8], algorithm: HashAlgorithm) -> UpstreamHash {
-    let hashed = hash_exact(bytes, bytes.len() as u64, |_| {}).unwrap();
+    let hashed = hash_exact(bytes, bytes.len() as u64, algorithm, |_| {}).unwrap();
     UpstreamHash {
         algorithm,
         value: match algorithm {
             HashAlgorithm::Sha256 => hashed.sha256,
-            HashAlgorithm::GitSha1 => hashed.git_sha1,
+            HashAlgorithm::GitSha1 => hashed.git_sha1.unwrap(),
         },
     }
 }

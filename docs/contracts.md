@@ -18,7 +18,7 @@ Offline previews record catalog and volume paths as provided. Vault commands res
 
 Inventories record source endpoint, repository id/type, requested and resolved revisions, complete-list status, access flags, layout, license evidence, and file records.
 
-The initial resolved commit is exactly 40 lowercase hexadecimal characters. Upstream file hashes distinguish raw SHA-256 from Git blob SHA-1. Xet hashes are not silently reinterpreted as either algorithm.
+The initial resolved commit is exactly 40 lowercase hexadecimal characters. Upstream file hashes distinguish raw SHA-256 from Git blob SHA-1. Xet hashes are not silently reinterpreted as either algorithm. Before sealing, files with an LFS object are matched to their upstream SHA-256 identity, and files without an LFS object are matched to the publisher's Git blob id (Git blob SHA-1). Every sealed file is recorded in the custody manifest by its local SHA-256 and later verified by SHA-256.
 
 Each file has path, size, role, required flag, and optional upstream identity. Files must have unique portable paths, including case-insensitive collision and file-as-directory checks. Initial paths are ASCII and at most 240 bytes; Unicode and wider path support require a later explicit policy.
 

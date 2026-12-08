@@ -824,7 +824,13 @@ fn check_evidence_log(recipe: &Recipe, path: &Path) -> Result<EvidenceLog> {
     };
     let input =
         File::open(path).map_err(|error| Error::new("input_read_failed", error.to_string()))?;
-    let sha256 = hash_exact(input, metadata.len(), |_| {})?.sha256;
+    let sha256 = hash_exact(
+        input,
+        metadata.len(),
+        crate::inventory::HashAlgorithm::Sha256,
+        |_| {},
+    )?
+    .sha256;
     let status = if sha256 == observation.evidence_sha256 {
         "matched"
     } else {
@@ -923,6 +929,7 @@ fn inspect_retained(
         File::open(verify::local_path(root, &file.path))
             .map_err(|error| Error::new("input_read_failed", format!("{}: {error}", file.path)))?,
         declared,
+        crate::inventory::HashAlgorithm::Sha256,
         |_| {},
     )?;
     *hashed_files += 1;
