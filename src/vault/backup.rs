@@ -100,7 +100,12 @@ pub fn backup_catalog(config: &Config, output: &Path) -> Result<CatalogBackup> {
     snapshot.close().map_err(|(_, e)| db(e))?;
     temporary.as_file().sync_all().map_err(io)?;
     let size_bytes = temporary.as_file().metadata().map_err(io)?.len();
-    let hash = hash_exact(temporary.reopen().map_err(io)?, size_bytes, |_| {})?;
+    let hash = hash_exact(
+        temporary.reopen().map_err(io)?,
+        size_bytes,
+        crate::inventory::HashAlgorithm::Sha256,
+        |_| {},
+    )?;
     require_unused(&output)?;
     temporary.persist_noclobber(&output).map_err(|e| {
         if e.error.kind() == std::io::ErrorKind::AlreadyExists {

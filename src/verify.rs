@@ -148,12 +148,14 @@ pub(crate) fn file_status(
     let path = local_path(root, &file.path);
     let handle = File::open(&path)
         .map_err(|error| Error::new("input_read_failed", format!("{}: {error}", file.path)))?;
-    let streamed = hash_exact(handle, file.size_bytes, |done| {
+    let streamed = hash_exact(handle, file.size_bytes, expected.algorithm, |done| {
         progress(&file.path, done, file.size_bytes);
     })?;
     let actual = match expected.algorithm {
         HashAlgorithm::Sha256 => streamed.sha256,
-        HashAlgorithm::GitSha1 => streamed.git_sha1,
+        HashAlgorithm::GitSha1 => streamed
+            .git_sha1
+            .expect("git_sha1 computed for git_sha1 identity"),
     };
     Ok(if actual == expected.value {
         "match"
@@ -269,10 +271,10 @@ mod tests {
     }
 
     fn file(path: &str, bytes: &[u8], algorithm: HashAlgorithm, required: bool) -> SourceFile {
-        let streamed = hash_exact(bytes, bytes.len() as u64, |_| {}).unwrap();
+        let streamed = hash_exact(bytes, bytes.len() as u64, algorithm, |_| {}).unwrap();
         let value = match algorithm {
             HashAlgorithm::Sha256 => streamed.sha256,
-            HashAlgorithm::GitSha1 => streamed.git_sha1,
+            HashAlgorithm::GitSha1 => streamed.git_sha1.unwrap(),
         };
         SourceFile {
             path: path.into(),
@@ -394,7 +396,13 @@ mod tests {
             reads: &mut reads,
         };
         let mut seen = Vec::new();
-        let hashed = hash_exact(&mut reader, data.len() as u64, |done| seen.push(done)).unwrap();
+        let hashed = hash_exact(
+            &mut reader,
+            data.len() as u64,
+            HashAlgorithm::Sha256,
+            |done| seen.push(done),
+        )
+        .unwrap();
         assert!(reads.iter().all(|size| *size <= 64 * 1024));
         assert!(reads.len() >= 2);
         assert!(seen.len() >= 2);

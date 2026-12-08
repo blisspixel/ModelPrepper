@@ -501,6 +501,7 @@ pub fn import_baseline(
         let hashed = crate::integrity::hash_exact(
             File::open(&path).map_err(super::io)?,
             meta.len(),
+            crate::inventory::HashAlgorithm::Sha256,
             |_| {},
         )?;
         files.push(ManifestFile {
@@ -1062,6 +1063,7 @@ fn hash_file(root: &Path, file: &ManifestFile) -> Result<()> {
     let hashed = crate::integrity::hash_exact(
         File::open(&path).map_err(super::io)?,
         file.size_bytes,
+        crate::inventory::HashAlgorithm::Sha256,
         |_| {},
     )?;
     if hashed.sha256 != file.sha256 {

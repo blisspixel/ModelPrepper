@@ -171,7 +171,8 @@ pub(crate) fn adopt_stopping(
             return Err(mismatch());
         }
         let input = File::open(verify::local_path(&source, &item.path)).map_err(|_| mismatch())?;
-        let hashed = hash_exact(input, size, |_| {}).map_err(|_| mismatch())?;
+        let hashed =
+            hash_exact(input, size, HashAlgorithm::Sha256, |_| {}).map_err(|_| mismatch())?;
         if hashed.sha256 != item.sha256 {
             return Err(Error::new(
                 "evidence_mismatch",
@@ -425,10 +426,17 @@ pub(crate) fn matched_sha256(path: &Path, file: &SourceFile) -> Result<Option<St
             format!("{} has no upstream identity", file.path),
         )
     })?;
-    let hashed = hash_exact(File::open(path).map_err(io)?, file.size_bytes, |_| {})?;
+    let hashed = hash_exact(
+        File::open(path).map_err(io)?,
+        file.size_bytes,
+        expected.algorithm,
+        |_| {},
+    )?;
     let actual = match expected.algorithm {
         HashAlgorithm::Sha256 => hashed.sha256.clone(),
-        HashAlgorithm::GitSha1 => hashed.git_sha1.clone(),
+        HashAlgorithm::GitSha1 => hashed
+            .git_sha1
+            .expect("git_sha1 computed for git_sha1 identity"),
     };
     if actual != expected.value {
         return Ok(None);
