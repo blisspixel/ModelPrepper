@@ -1,0 +1,981 @@
+use super::*;
+use crate::fixture::{Server, response};
+use sha2::{Digest, Sha256, Sha512};
+use std::fs;
+use std::process::Command;
+use tempfile::TempDir;
+
+fn release_json(tag: &str, prerelease: bool, draft: bool) -> Vec<u8> {
+    serde_json::json!({
+        "tag_name": tag,
+        "html_url": format!("https://github.com/blisspixel/ModelPrepper/releases/tag/{tag}"),
+        "prerelease": prerelease,
+        "draft": draft
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex_lower(&Sha256::digest(bytes))
+}
+
+fn sha512_hex(bytes: &[u8]) -> String {
+    hex_lower(&Sha512::digest(bytes))
+}
+
+fn create_test_archive(dir: &Path, target: PlatformTarget, entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let staging = dir.join(format!("archive-src-{}", Uuid::new_v4()));
+    fs::create_dir_all(&staging).unwrap();
+    for (name, bytes) in entries {
+        fs::write(staging.join(name), bytes).unwrap();
+    }
+    let archive = dir.join(format!("archive-{}.{}", Uuid::new_v4(), target.archive_ext));
+    if target.archive_ext == "zip" {
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$src = [IO.Path]::GetFullPath($env:MP_SRC)
+$out = [IO.Path]::GetFullPath($env:MP_OUT)
+[IO.Compression.ZipFile]::CreateFromDirectory($src, $out)
+"#;
+        let output = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                script,
+            ])
+            .env("MP_SRC", &staging)
+            .env("MP_OUT", &archive)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "zip helper failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    } else {
+        let mut command = Command::new("tar");
+        command.arg("-czf").arg(&archive).arg("-C").arg(&staging);
+        for (name, _) in entries {
+            command.arg(name);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "tar helper failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    fs::read(&archive).unwrap()
+}
+
+fn canonical_tempdir() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    (dir, root)
+}
+
+fn ok_verify(_binary: &Path, _expected: &str) -> Result<()> {
+    Ok(())
+}
+
+#[test]
+fn already_current_and_check_only_do_not_download_or_mutate() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
+    fs::write(&installed, b"existing-binary").unwrap();
+
+    // Already current
+    let server = Server::new(vec![response(
+        200,
+        "",
+        &release_json("v0.2.0", false, false),
+    )]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.2.0");
+    let mut confirm = |_prompt: &str| panic!("already current should not prompt");
+    let report = run_update_with(
+        &UpdateOptions::default(),
+        "0.2.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap();
+    let requests = server.finish();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /repos/blisspixel/ModelPrepper/releases/latest "));
+    assert_eq!(report.status, "up_to_date");
+    assert!(!report.update_available);
+    assert!(!report.updated);
+    assert!(report.network_contact);
+    assert_eq!(fs::read(&installed).unwrap(), b"existing-binary");
+
+    // Update available with --check
+    let server = Server::new(vec![response(
+        200,
+        "",
+        &release_json("v0.3.0", false, false),
+    )]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.2.0");
+    let report = run_update_with(
+        &UpdateOptions {
+            check: true,
+            yes: false,
+            version: None,
+        },
+        "0.2.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap();
+    let requests = server.finish();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(report.status, "update_available");
+    assert!(report.update_available);
+    assert!(!report.updated);
+    assert_eq!(report.current_version, "0.2.0");
+    assert_eq!(report.target_version.as_deref(), Some("0.3.0"));
+    assert_eq!(
+        report.release_url.as_deref(),
+        Some("https://github.com/blisspixel/ModelPrepper/releases/tag/v0.3.0")
+    );
+    assert_eq!(fs::read(&installed).unwrap(), b"existing-binary");
+}
+
+#[test]
+fn verified_update_installs_binary_and_license_and_cleans_stale_backups() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let install_dir = root.join("bin");
+    fs::create_dir_all(&install_dir).unwrap();
+    let installed = install_dir.join(target.binary_name);
+    fs::write(&installed, b"old-binary").unwrap();
+    #[cfg(windows)]
+    let stale = {
+        let path = install_dir.join(".modelprepper-old-stale.exe");
+        fs::write(&path, b"stale").unwrap();
+        path
+    };
+
+    let archive = create_test_archive(
+        &root,
+        target,
+        &[
+            (target.binary_name, b"new-verified-binary"),
+            ("LICENSE", b"MIT License"),
+        ],
+    );
+    let digest = sha256_hex(&archive);
+    let digest512 = sha512_hex(&archive);
+    let asset = target.asset_name("v0.2.0");
+    let sums = format!("{digest}  {asset}\n");
+    let sums512 = format!("{digest512}  {asset}\n");
+
+    let server = Server::new(vec![
+        response(200, "", &release_json("v0.2.0", false, false)),
+        response(200, "", sums.as_bytes()),
+        response(200, "", sums512.as_bytes()),
+        response(200, "", &archive),
+    ]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    let mut prompted = false;
+    let mut confirm = |prompt: &str| {
+        prompted = true;
+        assert!(prompt.contains("0.1.0 -> 0.2.0"), "{prompt}");
+        assert!(prompt.contains(&asset), "{prompt}");
+        Ok(true)
+    };
+    let report = run_update_with(
+        &UpdateOptions::default(),
+        "0.1.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap();
+    let requests = server.finish();
+    assert_eq!(requests.len(), 4);
+    assert!(prompted);
+    assert_eq!(report.status, "updated");
+    assert!(report.updated);
+    assert_eq!(report.sha256.as_deref(), Some(digest.as_str()));
+    assert_eq!(report.sha512.as_deref(), Some(digest512.as_str()));
+    assert_eq!(fs::read(&installed).unwrap(), b"new-verified-binary");
+    assert_eq!(
+        fs::read(install_dir.join("modelprepper.LICENSE")).unwrap(),
+        b"MIT License"
+    );
+    #[cfg(windows)]
+    assert!(!stale.exists());
+}
+
+#[test]
+fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
+    fs::write(&installed, b"keep-me-intact").unwrap();
+
+    // Cancelled by confirmation
+    let server = Server::new(vec![response(
+        200,
+        "",
+        &release_json("v0.2.0", false, false),
+    )]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    let mut decline = |_prompt: &str| Ok(false);
+    let cancelled = run_update_with(
+        &UpdateOptions::default(),
+        "0.1.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut decline,
+        &ok_verify,
+    )
+    .unwrap();
+    server.finish();
+    assert_eq!(cancelled.status, "cancelled");
+    assert!(!cancelled.updated);
+    assert!(cancelled.update_available);
+    assert_eq!(fs::read(&installed).unwrap(), b"keep-me-intact");
+
+    // Failed SHA-256 verification (legacy tag without SHA512SUMS -> 404)
+    let archive = create_test_archive(
+        &root,
+        target,
+        &[(target.binary_name, b"tampered"), ("LICENSE", b"MIT")],
+    );
+    let asset = target.asset_name("v0.2.0");
+    let bad_sums = format!("{}  {asset}\n", "0".repeat(64));
+    let server = Server::new(vec![
+        response(200, "", &release_json("v0.2.0", false, false)),
+        response(200, "", bad_sums.as_bytes()),
+        response(404, "", b""),
+        response(200, "", &archive),
+    ]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    let mut accept = |_prompt: &str| Ok(true);
+    let error = run_update_with(
+        &UpdateOptions {
+            check: false,
+            yes: true,
+            version: None,
+        },
+        "0.1.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut accept,
+        &ok_verify,
+    )
+    .unwrap_err();
+    server.finish();
+    assert_eq!(error.code, "checksum_mismatch");
+    assert_eq!(fs::read(&installed).unwrap(), b"keep-me-intact");
+
+    // Failed SHA-512 verification when SHA512SUMS is published
+    let digest = sha256_hex(&archive);
+    let good_sums = format!("{digest}  {asset}\n");
+    let bad_sums512 = format!("{}  {asset}\n", "0".repeat(128));
+    let server = Server::new(vec![
+        response(200, "", &release_json("v0.2.0", false, false)),
+        response(200, "", good_sums.as_bytes()),
+        response(200, "", bad_sums512.as_bytes()),
+        response(200, "", &archive),
+    ]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    let error = run_update_with(
+        &UpdateOptions {
+            check: false,
+            yes: true,
+            version: None,
+        },
+        "0.1.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut accept,
+        &ok_verify,
+    )
+    .unwrap_err();
+    server.finish();
+    assert_eq!(error.code, "checksum_mismatch");
+    assert_eq!(fs::read(&installed).unwrap(), b"keep-me-intact");
+
+    // Failed binary --version verification
+    let server = Server::new(vec![
+        response(200, "", &release_json("v0.2.0", false, false)),
+        response(200, "", good_sums.as_bytes()),
+        response(404, "", b""),
+        response(200, "", &archive),
+    ]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    let fail_version = |_binary: &Path, _expected: &str| {
+        Err(Error::new(
+            "version_mismatch",
+            "extracted binary version does not match release tag",
+        ))
+    };
+    let error = run_update_with(
+        &UpdateOptions {
+            check: false,
+            yes: true,
+            version: None,
+        },
+        "0.1.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut accept,
+        &fail_version,
+    )
+    .unwrap_err();
+    server.finish();
+    assert_eq!(error.code, "version_mismatch");
+    assert_eq!(fs::read(&installed).unwrap(), b"keep-me-intact");
+
+    // Extra archive entry rejected
+    let extra_archive = create_test_archive(
+        &root,
+        target,
+        &[
+            (target.binary_name, b"bin"),
+            ("LICENSE", b"MIT"),
+            ("extra.txt", b"unexpected"),
+        ],
+    );
+    let extra_sums = format!("{}  {asset}\n", sha256_hex(&extra_archive));
+    let server = Server::new(vec![
+        response(200, "", &release_json("v0.2.0", false, false)),
+        response(200, "", extra_sums.as_bytes()),
+        response(404, "", b""),
+        response(200, "", &extra_archive),
+    ]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    let error = run_update_with(
+        &UpdateOptions {
+            check: false,
+            yes: true,
+            version: None,
+        },
+        "0.1.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut accept,
+        &ok_verify,
+    )
+    .unwrap_err();
+    server.finish();
+    assert_eq!(error.code, "archive_invalid");
+    assert_eq!(fs::read(&installed).unwrap(), b"keep-me-intact");
+}
+
+#[test]
+fn prerelease_and_preview_tags_stay_separate_from_latest() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
+    fs::write(&installed, b"current").unwrap();
+    let mut confirm = |_prompt: &str| Ok(true);
+
+    for (tag, pre, draft, expected_code) in [
+        ("v0.2.0-rc.1", true, false, "prerelease_rejected"),
+        ("v0.2.0-preview.1", false, false, "prerelease_rejected"),
+        ("v0.1.0", false, false, "prerelease_rejected"),
+        ("v0.2.0", false, true, "release_unavailable"),
+    ] {
+        let server = Server::new(vec![response(200, "", &release_json(tag, pre, draft))]);
+        let base = Url::parse(&server.origin).unwrap();
+        let http = ReleaseHttp::fixture(&server.origin, "0.0.9");
+        let error = run_update_with(
+            &UpdateOptions {
+                check: true,
+                yes: false,
+                version: None,
+            },
+            "0.0.9",
+            &installed,
+            target,
+            &base,
+            &base,
+            &http,
+            &mut confirm,
+            &ok_verify,
+        )
+        .unwrap_err();
+        server.finish();
+        assert_eq!(error.code, expected_code, "tag {tag}");
+    }
+
+    // Explicit --version allows inspecting a prerelease tag
+    let server = Server::new(vec![response(
+        200,
+        "",
+        &release_json("v0.2.0-rc.1", true, false),
+    )]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    let report = run_update_with(
+        &UpdateOptions {
+            check: true,
+            yes: false,
+            version: Some("v0.2.0-rc.1".into()),
+        },
+        "0.1.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap();
+    let requests = server.finish();
+    assert!(
+        requests[0].starts_with("GET /repos/blisspixel/ModelPrepper/releases/tags/v0.2.0-rc.1 ")
+    );
+    assert_eq!(report.status, "update_available");
+    assert!(report.prerelease);
+    assert!(report.update_available);
+}
+
+#[test]
+fn source_checkout_returns_rebuild_guidance_without_network() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"modelprepper\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let exe = root.join("target/release").join(target.binary_name);
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"dev-binary").unwrap();
+
+    let server = Server::new(vec![]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    let mut confirm = |_prompt: &str| panic!("source checkout must not prompt");
+    let report = run_update_with(
+        &UpdateOptions::default(),
+        "0.1.0",
+        &exe,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap();
+    server.finish();
+    assert_eq!(report.status, "source_checkout");
+    assert!(!report.network_contact);
+    assert!(!report.updated);
+    assert!(
+        report
+            .guidance
+            .as_deref()
+            .unwrap()
+            .contains("cargo build --locked --release")
+    );
+    assert_eq!(fs::read(&exe).unwrap(), b"dev-binary");
+}
+
+#[test]
+fn missing_stable_release_untrusted_redirect_and_parsers_fail_closed() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
+    fs::write(&installed, b"bin").unwrap();
+    let mut confirm = |_prompt: &str| Ok(true);
+
+    let server = Server::new(vec![response(404, "", b"{\"message\":\"Not Found\"}")]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    let error = run_update_with(
+        &UpdateOptions {
+            check: true,
+            yes: false,
+            version: None,
+        },
+        "0.1.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap_err();
+    server.finish();
+    assert_eq!(error.code, "no_stable_release");
+
+    // Untrusted redirect fails closed
+    let server = Server::new(vec![response(
+        302,
+        "Location: https://evil.example/release\r\n",
+        b"",
+    )]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    let error = run_update_with(
+        &UpdateOptions {
+            check: true,
+            yes: false,
+            version: None,
+        },
+        "0.1.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap_err();
+    server.finish();
+    assert_eq!(error.code, "untrusted_url");
+
+    // Semver and checksum parsing edge cases
+    assert!(
+        ReleaseVersion::parse_tag("v0.2.0-rc.1").unwrap()
+            < ReleaseVersion::parse_tag("v0.2.0").unwrap()
+    );
+    assert!(
+        ReleaseVersion::parse_tag("v0.2.0-alpha.2").unwrap()
+            < ReleaseVersion::parse_tag("v0.2.0-alpha.10").unwrap()
+    );
+    assert!(ReleaseVersion::parse_tag("0.2.0").is_err());
+    assert!(ReleaseVersion::parse_tag("v01.2.0").is_err());
+    assert!(ReleaseVersion::parse_tag("v0.2.0-").is_err());
+
+    let digest = "a".repeat(64);
+    assert_eq!(
+        parse_sha256sums(&format!("{digest}  file.zip\n"), "file.zip").unwrap(),
+        digest
+    );
+    assert_eq!(
+        parse_sha256sums(
+            &format!("{digest}  file.zip\n{digest}  file.zip\n"),
+            "file.zip"
+        )
+        .unwrap_err()
+        .code,
+        "checksums_invalid"
+    );
+    assert_eq!(
+        parse_sha256sums("BAD  file.zip\n", "file.zip")
+            .unwrap_err()
+            .code,
+        "checksums_invalid"
+    );
+    assert_eq!(
+        parse_sha256sums(&format!("{digest}  other.zip\n"), "file.zip")
+            .unwrap_err()
+            .code,
+        "checksums_invalid"
+    );
+}
+
+#[test]
+fn release_http_and_error_paths_and_text_renderer_are_covered() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
+    fs::write(&installed, b"orig").unwrap();
+    let mut accept = |_prompt: &str| Ok(true);
+
+    // Redirect to allowed origin succeeds and identity encoding is accepted.
+    let server = Server::new(vec![
+        response(302, "Location: /redirected\r\n", b""),
+        response(
+            200,
+            "Content-Encoding: identity\r\n",
+            &release_json("v0.2.0", false, false),
+        ),
+    ]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.2.0");
+    let up_to_date = run_update_with(
+        &UpdateOptions {
+            check: true,
+            yes: false,
+            version: None,
+        },
+        "0.2.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut accept,
+        &ok_verify,
+    )
+    .unwrap();
+    server.finish();
+    assert_eq!(up_to_date.status, "up_to_date");
+
+    // Redirect limit, missing Location, compressed encoding, HTTP 500, HTTP 404 tag,
+    // mismatched tag, invalid html_url, missing SHA256SUMS, missing asset.
+    let cases: Vec<(UpdateOptions, Vec<Vec<u8>>, &str)> = vec![
+        (
+            UpdateOptions {
+                check: true,
+                yes: false,
+                version: None,
+            },
+            (0..6)
+                .map(|i| response(302, &format!("Location: /r{i}\r\n"), b""))
+                .collect(),
+            "redirect_limit",
+        ),
+        (
+            UpdateOptions {
+                check: true,
+                yes: false,
+                version: None,
+            },
+            vec![response(302, "", b"")],
+            "invalid_redirect",
+        ),
+        (
+            UpdateOptions {
+                check: true,
+                yes: false,
+                version: None,
+            },
+            vec![response(200, "Content-Encoding: gzip\r\n", b"{}")],
+            "unexpected_encoding",
+        ),
+        (
+            UpdateOptions {
+                check: true,
+                yes: false,
+                version: None,
+            },
+            vec![response(500, "", b"error")],
+            "release_unavailable",
+        ),
+        (
+            UpdateOptions {
+                check: true,
+                yes: false,
+                version: Some("v0.9.0".into()),
+            },
+            vec![response(404, "", b"{}")],
+            "release_not_found",
+        ),
+        (
+            UpdateOptions {
+                check: true,
+                yes: false,
+                version: Some("v0.9.0".into()),
+            },
+            vec![response(200, "", &release_json("v0.8.0", false, false))],
+            "release_mismatch",
+        ),
+        (
+            UpdateOptions {
+                check: true,
+                yes: false,
+                version: None,
+            },
+            vec![response(
+                200,
+                "",
+                br#"{"tag_name":"v0.2.0","html_url":"https://evil.example/r","prerelease":false,"draft":false}"#,
+            )],
+            "release_invalid",
+        ),
+        (
+            UpdateOptions {
+                check: false,
+                yes: true,
+                version: None,
+            },
+            vec![
+                response(200, "", &release_json("v0.2.0", false, false)),
+                response(404, "", b""),
+            ],
+            "checksums_unavailable",
+        ),
+        (
+            UpdateOptions {
+                check: false,
+                yes: true,
+                version: None,
+            },
+            vec![
+                response(200, "", &release_json("v0.2.0", false, false)),
+                response(
+                    200,
+                    "",
+                    format!("{}  {}\n", "a".repeat(64), target.asset_name("v0.2.0")).as_bytes(),
+                ),
+                response(404, "", b""),
+                response(404, "", b""),
+            ],
+            "release_asset_unavailable",
+        ),
+        (
+            UpdateOptions {
+                check: false,
+                yes: true,
+                version: None,
+            },
+            vec![
+                response(200, "", &release_json("v0.2.0", false, false)),
+                response(
+                    200,
+                    "",
+                    format!("{}  {}\n", "a".repeat(64), target.asset_name("v0.2.0")).as_bytes(),
+                ),
+                response(500, "", b""),
+            ],
+            "checksums_unavailable",
+        ),
+    ];
+
+    for (opts, responses, expected_code) in cases {
+        let server = Server::new(responses);
+        let base = Url::parse(&server.origin).unwrap();
+        let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+        let err = run_update_with(
+            &opts,
+            "0.1.0",
+            &installed,
+            target,
+            &base,
+            &base,
+            &http,
+            &mut accept,
+            &ok_verify,
+        )
+        .unwrap_err();
+        server.finish();
+        assert_eq!(err.code, expected_code, "expected {expected_code}");
+    }
+
+    // Prerelease comparison branches and Cargo target-dir detection.
+    assert!(
+        ReleaseVersion::parse_tag("v1.0.0-1").unwrap()
+            < ReleaseVersion::parse_tag("v1.0.0-alpha").unwrap()
+    );
+    assert!(
+        ReleaseVersion::parse_tag("v1.0.0-alpha").unwrap()
+            > ReleaseVersion::parse_tag("v1.0.0-1").unwrap()
+    );
+    assert!(
+        ReleaseVersion::parse_tag("v1.0.0-alpha").unwrap()
+            < ReleaseVersion::parse_tag("v1.0.0-alpha.1").unwrap()
+    );
+    assert!(
+        ReleaseVersion::parse_tag("v1.0.0-alpha.1").unwrap()
+            > ReleaseVersion::parse_tag("v1.0.0-alpha").unwrap()
+    );
+    assert_eq!(
+        ReleaseVersion::parse_tag("v1.0.0-alpha.1").unwrap(),
+        ReleaseVersion::parse_tag("v1.0.0-alpha.1").unwrap()
+    );
+    let cargo_target = root.join("cargo-out");
+    fs::create_dir_all(cargo_target.join("release")).unwrap();
+    fs::write(cargo_target.join(".cargo-lock"), b"").unwrap();
+    assert!(is_source_checkout(
+        &cargo_target.join("release").join(target.binary_name)
+    ));
+    assert!(!is_source_checkout(&installed));
+
+    // Verify extracted binary error path.
+    assert_eq!(
+        verify_extracted_binary(&root.join("missing-binary"), "0.2.0")
+            .unwrap_err()
+            .code,
+        "version_mismatch"
+    );
+
+    // Text renderer covers all status tones and optional fields.
+    for status in [
+        "updated",
+        "up_to_date",
+        "update_available",
+        "source_checkout",
+        "cancelled",
+    ] {
+        let sample = UpdateReport {
+            schema_version: 1,
+            status,
+            current_version: "0.1.0".into(),
+            target_version: Some("0.2.0".into()),
+            target_tag: Some("v0.2.0".into()),
+            release_url: Some(
+                "https://github.com/blisspixel/ModelPrepper/releases/tag/v0.2.0".into(),
+            ),
+            asset_name: Some(target.asset_name("v0.2.0")),
+            sha256: Some("a".repeat(64)),
+            sha512: Some("b".repeat(128)),
+            update_available: status != "up_to_date",
+            updated: status == "updated",
+            prerelease: false,
+            network_contact: status != "source_checkout",
+            installed_path: Some(installed.clone()),
+            guidance: Some("guidance".into()),
+        };
+        let rendered = crate::present::render_update(&sample, false, 80);
+        assert!(rendered.contains(status), "{rendered}");
+        assert!(rendered.contains("0.1.0"), "{rendered}");
+    }
+
+    // URL policy, confirmation parser, version parser, and checksum edge cases.
+    for ok_url in [
+        "https://api.github.com/repos/blisspixel/ModelPrepper/releases/latest",
+        "https://github.com/blisspixel/ModelPrepper/releases/download/v0.2.0/SHA256SUMS",
+        "https://objects.githubusercontent.com/asset",
+        "https://release-assets.githubusercontent.com/asset",
+    ] {
+        assert!(validate_release_url(&Url::parse(ok_url).unwrap(), None).is_ok());
+    }
+    for bad_url in [
+        "http://api.github.com/repos",
+        "https://evil.example/repos",
+        "https://api.github.com:8443/repos",
+        "https://user@api.github.com/repos",
+        "https://user:pass@api.github.com/repos",
+        "https://api.github.com/repos#frag",
+    ] {
+        assert_eq!(
+            validate_release_url(&Url::parse(bad_url).unwrap(), None)
+                .unwrap_err()
+                .code,
+            "untrusted_url"
+        );
+    }
+    assert!(parse_confirmation("y\n"));
+    assert!(parse_confirmation(" YES "));
+    assert!(!parse_confirmation("n"));
+    assert!(!parse_confirmation(""));
+    assert!(ReleaseVersion::parse_tag("v1.2").is_err());
+    assert!(ReleaseVersion::parse_tag("v1.a.0").is_err());
+    assert!(ReleaseVersion::parse_tag("v999999999999999999999999.0.0").is_err());
+    assert!(ReleaseVersion::parse_tag("v1.0.0-bad!").is_err());
+    let d512 = "b".repeat(128);
+    assert_eq!(
+        parse_sha512sums(&format!("\nignored line\n{d512}  f.tar.gz\n"), "f.tar.gz").unwrap(),
+        d512
+    );
+    assert!(parse_sha512sums("short  f.tar.gz\n", "f.tar.gz").is_err());
+    assert!(!is_source_checkout(Path::new("")));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        // Real binary --version check passing and failing.
+        let good_script = root.join("good-bin.sh");
+        fs::write(&good_script, "#!/bin/sh\necho 'modelprepper 0.2.0'\n").unwrap();
+        fs::set_permissions(&good_script, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(verify_extracted_binary(&good_script, "0.2.0").is_ok());
+        assert_eq!(
+            verify_extracted_binary(&good_script, "0.3.0")
+                .unwrap_err()
+                .code,
+            "version_mismatch"
+        );
+
+        // Symlink executable and symlink ancestor are rejected.
+        let real_dir = root.join("real-bin");
+        fs::create_dir_all(&real_dir).unwrap();
+        let link_dir = root.join("link-bin");
+        symlink(&real_dir, &link_dir).unwrap();
+        assert_eq!(
+            validate_install_destination(&link_dir.join("modelprepper"))
+                .unwrap_err()
+                .code,
+            "symlink_rejected"
+        );
+        let target_file = real_dir.join("target");
+        fs::write(&target_file, b"x").unwrap();
+        let link_exe = real_dir.join("modelprepper");
+        symlink(&target_file, &link_exe).unwrap();
+        assert_eq!(
+            validate_install_destination(&link_exe).unwrap_err().code,
+            "symlink_rejected"
+        );
+
+        // Corrupt tar.gz and symlink tar entry are rejected.
+        let corrupt = root.join("corrupt.tar.gz");
+        fs::write(&corrupt, b"not a gzip archive").unwrap();
+        let out_corrupt = root.join("out-corrupt");
+        fs::create_dir_all(&out_corrupt).unwrap();
+        assert_eq!(
+            extract_tar_gz(&corrupt, &out_corrupt, "modelprepper")
+                .unwrap_err()
+                .code,
+            "archive_invalid"
+        );
+        let link_src = root.join("tar-link-src");
+        fs::create_dir_all(&link_src).unwrap();
+        fs::write(link_src.join("LICENSE"), b"MIT").unwrap();
+        symlink("LICENSE", link_src.join("modelprepper")).unwrap();
+        let link_tar = root.join("link.tar.gz");
+        let status = Command::new("tar")
+            .args(["-czf"])
+            .arg(&link_tar)
+            .arg("-C")
+            .arg(&link_src)
+            .args(["LICENSE", "modelprepper"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let out_link = root.join("out-link");
+        fs::create_dir_all(&out_link).unwrap();
+        assert_eq!(
+            extract_tar_gz(&link_tar, &out_link, "modelprepper")
+                .unwrap_err()
+                .code,
+            "archive_invalid"
+        );
+    }
+}

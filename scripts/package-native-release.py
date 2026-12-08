@@ -72,24 +72,30 @@ def package(binary, version, output):
                         info = tarfile.TarInfo(name_in_archive)
                         info.size, info.mode, info.mtime = len(contents), mode, 0
                         bundle.addfile(info, io.BytesIO(contents))
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    manifest = output / "SHA256SUMS"
-    entries = {}
-    if manifest.exists():
-        for line in manifest.read_text(encoding="ascii").splitlines():
-            match = re.fullmatch(
-                r"([0-9a-f]{64})  (modelprepper-v[0-9A-Za-z._-]+\.(?:zip|tar\.gz))",
-                line,
-            )
-            if not match or match[2] in entries:
-                raise ValueError("existing release checksum manifest is invalid")
-            entries[match[2]] = match[1]
-    entries[name] = digest
-    manifest.write_text(
-        "".join(f"{entries[n]}  {n}\n" for n in sorted(entries)),
-        encoding="ascii",
-        newline="\n",
-    )
+    archive_bytes = archive.read_bytes()
+    digest = hashlib.sha256(archive_bytes).hexdigest()
+    digest512 = hashlib.sha512(archive_bytes).hexdigest()
+    for manifest_name, hex_len, value in [
+        ("SHA256SUMS", 64, digest),
+        ("SHA512SUMS", 128, digest512),
+    ]:
+        manifest = output / manifest_name
+        entries = {}
+        if manifest.exists():
+            for line in manifest.read_text(encoding="ascii").splitlines():
+                match = re.fullmatch(
+                    rf"([0-9a-f]{{{hex_len}}})  (modelprepper-v[0-9A-Za-z._-]+\.(?:zip|tar\.gz))",
+                    line,
+                )
+                if not match or match[2] in entries:
+                    raise ValueError("existing release checksum manifest is invalid")
+                entries[match[2]] = match[1]
+        entries[name] = value
+        manifest.write_text(
+            "".join(f"{entries[n]}  {n}\n" for n in sorted(entries)),
+            encoding="ascii",
+            newline="\n",
+        )
     return archive, digest
 
 

@@ -14,9 +14,9 @@ The prototype locks eleven direct normal dependencies. Each now has an implement
 | --- | --- | --- |
 | clap | Native CLI parsing and help. | Derive, standard library, help, usage, error context. |
 | serde, serde_json, toml | Strict configuration and JSON contracts. | TOML parse/display; no alternate config framework. |
-| sha2 | Policy/preview identities and local file SHA-256. | SHA-256 implementation. |
+| sha2 | Policy/preview identities, local file SHA-256, and CNSA 2.0 archival SHA-512. | SHA-256 and SHA-512 implementations (FIPS 180-4). |
 | sha1 | Verify Git blob identities, including object headers. | Integrity compatibility, not new signatures or trust roots. |
-| ureq | Bounded blocking source HTTP. | Rust TLS; compression and automatic redirects disabled. |
+| ureq | Bounded blocking source HTTP. | Rust TLS (`ring` provider); compression and automatic redirects disabled. Hybrid PQ TLS (`X25519MLKEM768`, FIPS 203) is not enabled in `ring` and stays tracked until a clean cross-target Rust provider satisfies `deny.toml` and static-CRT build gates. |
 | url | Parse and constrain HTTP redirect origins. | Standard URL parser including its IDNA dependencies. |
 | rusqlite | Local persistent vault/volume catalog. | Bundled SQLite; default extras disabled. |
 | fs4 | Measure actual free bytes on matching volumes. | Default extras disabled; locking uses the Rust standard library. |

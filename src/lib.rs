@@ -20,6 +20,7 @@ mod readiness;
 mod runtime;
 mod schedule;
 pub mod transfer;
+pub mod update;
 pub mod validation;
 pub mod vault;
 pub(crate) mod verify;

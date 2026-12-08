@@ -92,6 +92,8 @@ pub(super) struct BundleFile {
     pub(super) size_bytes: u64,
     pub(super) sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sha512: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) upstream_hash: Option<UpstreamHash>,
 }
 
@@ -110,6 +112,7 @@ pub(crate) struct PublishedFile {
     pub path: String,
     pub size_bytes: u64,
     pub sha256: String,
+    pub sha512: Option<String>,
 }
 
 struct Prepared {
@@ -579,12 +582,12 @@ fn copy_and_publish(
     let mut hashes = Vec::with_capacity(prepared.selected.len());
     for (index, file) in prepared.selected.iter().enumerate() {
         crate::verify::metadata_nofollow(&prepared.copy_root, &file.path)?;
-        let sha = copy_verified(
+        let (sha256, sha512) = copy_verified(
             &stage.payload_path(index),
             &crate::verify::local_path(&prepared.copy_root, &file.path),
             file,
         )?;
-        hashes.push((file.path.clone(), file.size_bytes, sha));
+        hashes.push((file.path.clone(), file.size_bytes, sha256, sha512));
     }
     write_bundle(&prepared, &prepared.copy_root, &hashes)?;
     if stop == Some(SealStop::BeforeRename) {
@@ -622,7 +625,7 @@ fn finish_catalog(
     prepared: &Prepared,
     published: &Path,
     relative: &str,
-    hashes: &[(String, u64, String)],
+    hashes: &[(String, u64, String, String)],
 ) -> Result<()> {
     let manifest = adoption::manifest_from_tree(published, &prepared.selected)?;
     let fresh = hash_selected(published, &prepared.selected)?;
@@ -718,10 +721,10 @@ fn write_reservation(prepared: &Prepared) -> Result<()> {
 fn write_bundle(
     prepared: &Prepared,
     directory: &Path,
-    hashes: &[(String, u64, String)],
+    hashes: &[(String, u64, String, String)],
 ) -> Result<()> {
     let mut files = Vec::with_capacity(hashes.len());
-    for ((path, size, sha), file) in hashes.iter().zip(&prepared.selected) {
+    for ((path, size, sha256, sha512), file) in hashes.iter().zip(&prepared.selected) {
         let upstream_hash = file.upstream_hash.clone().ok_or_else(|| {
             Error::new(
                 "missing_hash",
@@ -731,7 +734,8 @@ fn write_bundle(
         files.push(BundleFile {
             path: path.clone(),
             size_bytes: *size,
-            sha256: sha.clone(),
+            sha256: sha256.clone(),
+            sha512: Some(sha512.clone()),
             upstream_hash: Some(upstream_hash),
         });
     }
@@ -816,13 +820,13 @@ fn remaining_copy_bytes(root: &Path, files: &[SourceFile]) -> Result<u64> {
     Ok(remaining)
 }
 
-fn copy_verified(from: &Path, to: &Path, file: &SourceFile) -> Result<String> {
+fn copy_verified(from: &Path, to: &Path, file: &SourceFile) -> Result<(String, String)> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent).map_err(super::io)?;
         adoption::sync_dir(parent)?;
     }
-    if let Some(sha) = adoption::matched_sha256(to, file)? {
-        return Ok(sha);
+    if let Some(digests) = adoption::matched_digests(to, file)? {
+        return Ok(digests);
     }
     if to.exists() {
         fs::remove_file(to).map_err(super::io)?;
@@ -876,26 +880,30 @@ fn copy_verified(from: &Path, to: &Path, file: &SourceFile) -> Result<String> {
     if let Some(parent) = to.parent() {
         adoption::sync_dir(parent)?;
     }
-    adoption::matched_sha256(to, file)?.ok_or_else(|| {
+    adoption::matched_digests(to, file)?.ok_or_else(|| {
         let _ = fs::remove_file(to);
         Error::new("hash_mismatch", format!("{} hash_mismatch", file.path))
     })
 }
 
-fn hash_selected(root: &Path, files: &[SourceFile]) -> Result<Vec<(String, u64, String)>> {
+fn hash_selected(root: &Path, files: &[SourceFile]) -> Result<Vec<(String, u64, String, String)>> {
     let mut hashes = Vec::with_capacity(files.len());
     for file in files {
         crate::verify::metadata_nofollow(root, &file.path)?;
         let path = crate::verify::local_path(root, &file.path);
-        let Some(sha) = adoption::matched_sha256(&path, file)? else {
+        let Some((sha256, sha512)) = adoption::matched_digests(&path, file)? else {
             return Err(conflict());
         };
-        hashes.push((file.path.clone(), file.size_bytes, sha));
+        hashes.push((file.path.clone(), file.size_bytes, sha256, sha512));
     }
     Ok(hashes)
 }
 
-fn bundle_agrees(path: &Path, prepared: &Prepared, hashes: &[(String, u64, String)]) -> Result<()> {
+fn bundle_agrees(
+    path: &Path,
+    prepared: &Prepared,
+    hashes: &[(String, u64, String, String)],
+) -> Result<()> {
     let Some(document) = read_bundle(path)? else {
         return Err(Error::new(
             "not_sealed",
@@ -913,8 +921,15 @@ fn bundle_agrees(path: &Path, prepared: &Prepared, hashes: &[(String, u64, Strin
     }
     let mut files = document.files;
     files.sort_by(|left, right| left.path.cmp(&right.path));
-    for (file, (path, size, sha)) in files.iter().zip(hashes) {
-        if file.path != *path || file.size_bytes != *size || file.sha256 != *sha {
+    for (file, (path, size, sha256, sha512)) in files.iter().zip(hashes) {
+        if file.path != *path
+            || file.size_bytes != *size
+            || file.sha256 != *sha256
+            || file
+                .sha512
+                .as_deref()
+                .is_some_and(|recorded| recorded != sha512)
+        {
             return Err(conflict());
         }
     }
@@ -949,7 +964,13 @@ pub(super) fn parse_published_bundle(bytes: &[u8]) -> Result<PublishedBundle> {
     }
     let mut files = Vec::with_capacity(document.files.len());
     for file in document.files {
-        if !safe_relative(&file.path) || !hex_len(&file.sha256, 64) {
+        if !safe_relative(&file.path)
+            || !hex_len(&file.sha256, 64)
+            || file
+                .sha512
+                .as_deref()
+                .is_some_and(|digest| !hex_len(digest, 128))
+        {
             return Err(Error::new(
                 "not_sealed",
                 "the bundle manifest is missing or unreadable",
@@ -959,6 +980,7 @@ pub(super) fn parse_published_bundle(bytes: &[u8]) -> Result<PublishedBundle> {
             path: file.path,
             size_bytes: file.size_bytes,
             sha256: file.sha256,
+            sha512: file.sha512,
         });
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));

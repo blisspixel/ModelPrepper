@@ -4,7 +4,7 @@ use crate::{
     inventory::{HashAlgorithm, SourceFile},
 };
 use sha1::Sha1;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::io::Read;
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -69,11 +69,13 @@ pub fn verify_reader(mut reader: impl Read, file: &SourceFile) -> Result<String>
     Ok(local)
 }
 
-/// Raw SHA-256 and optional Git blob SHA-1 of exactly `size` bytes.
+/// Raw SHA-256, SHA-512 (FIPS 180-4 / CNSA 2.0 archival integrity), and
+/// optional Git blob SHA-1 of exactly `size` bytes.
 /// Reads at most 64 KiB at a time and reports each chunk so multi-gigabyte
 /// files stay at disk speed without being buffered whole.
 pub struct StreamedHash {
     pub sha256: String,
+    pub sha512: String,
     pub git_sha1: Option<String>,
 }
 
@@ -84,6 +86,7 @@ pub fn hash_exact(
     mut progress: impl FnMut(u64),
 ) -> Result<StreamedHash> {
     let mut sha256 = Sha256::new();
+    let mut sha512 = Sha512::new();
     let mut git = (algorithm == HashAlgorithm::GitSha1).then(|| {
         let mut hasher = Sha1::new();
         hasher.update(format!("blob {size}\0").as_bytes());
@@ -101,6 +104,7 @@ pub fn hash_exact(
         }
         count += length as u64;
         sha256.update(&buffer[..length]);
+        sha512.update(&buffer[..length]);
         if let Some(hasher) = git.as_mut() {
             hasher.update(&buffer[..length]);
         }
@@ -116,6 +120,7 @@ pub fn hash_exact(
     progress(count);
     Ok(StreamedHash {
         sha256: hex(&sha256.finalize()),
+        sha512: hex(&sha512.finalize()),
         git_sha1: git.map(|hasher| hex(&hasher.finalize())),
     })
 }
@@ -136,6 +141,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sha_only.sha256.len(), 64);
+        assert_eq!(sha_only.sha512.len(), 128);
         assert!(sha_only.git_sha1.is_none());
 
         let with_git = hash_exact(

@@ -39,6 +39,7 @@ Still open: clean-machine setup, the ten-minute planning drill, published checks
 | config init/check | Create configuration exclusively and validate its schema, policies, and non-overlapping paths. |
 | init | Initialize bundled SQLite and adopt empty storage directories with stable disk identities. |
 | status | Inspect catalog, disk identities, the filesystem type, preserved copies, and actual free space without publisher access. |
+| update | Check GitHub Releases or install a verified native release archive only when invoked by the user. Source checkouts print Cargo rebuild guidance. |
 | resolve | Pin a public commit and verify license, configuration, tokenizer configuration, and index evidence. GGUF-only repos are labeled `gguf-v1`. |
 | propose / proposals / decide | Save exact source reviews, browse offline, and record rejection. Approval remains blocked. |
 | verify-local / adopt | Compare a local folder with a resolved commit, then copy or move the matched file set. Absent optional files are excluded. |
@@ -72,7 +73,7 @@ Build from source with the pinned Rust toolchain:
 
 Rust is required to build. The resulting executable needs no Rust, Python, Node, Docker, database installation, inference server, or GPU to run. Platform qualification is tracked in CI and the release plan; production binary releases are not available yet.
 
-PowerShell and shell installers are prepared for verified native releases and offline archives. A Windows preview tag is not a production release and is not what `latest` installs. See [installation](docs/installation.md) for the limits.
+PowerShell and shell installers are prepared for verified native releases and offline archives. Installed release binaries can also run `modelprepper update --check` or `modelprepper update` to verify and install a published release on demand, while source checkouts print Cargo rebuild guidance. A Windows preview tag is not a production release and is not what `latest` installs. See [installation](docs/installation.md) for the limits.
 
 Create a configuration and initialize an empty vault:
 
@@ -124,6 +125,12 @@ These images render actual output captured from the current release executable. 
 - Separate evidence for byte integrity, provenance, and actual offline loading.
 
 These are product requirements. [Current status](docs/implementation-status.md) distinguishes implemented behavior from planned work.
+
+## Cryptographic integrity and post-quantum readiness
+
+- **At-rest archival hashes:** Every newly sealed bundle (`modelprepper-bundle.json`) records both `SHA-256` and `SHA-512` (FIPS 180-4) in a single streaming pass. `SHA-256` preserves compatibility with Hugging Face LFS and existing tooling; `SHA-512` provides the CNSA 2.0 512-bit hash strength margin for long-term offline archives. Legacy bundles with `SHA-256` alone remain readable, and `rebuild` checks `SHA-512` whenever recorded. `git_sha1` is used only to match upstream Git blob identities on public repositories and is never used as a local custody seal digest.
+- **Release checksums and provenance:** Release packaging generates both `SHA256SUMS` and `SHA512SUMS` alongside GitHub build-provenance attestations. Offline archive checksum verification relies only on hash functions and uses no public-key cryptography. `modelprepper update` verifies `SHA256SUMS` and, when published, `SHA512SUMS`.
+- **Transport and signature boundaries:** Public Hugging Face and GitHub HTTPS requests use `ureq` with `rustls` (`ring` provider) and send no credentials or private user data; downloaded bytes are authenticated against pinned hashes rather than relying on transport confidentiality. Hybrid post-quantum TLS key exchange (`X25519MLKEM768`, FIPS 203) is not enabled in the current `ring` provider and is tracked for when a clean cross-target Rust provider satisfies [stack and dependency policy](docs/stack.md) and static-CRT build gates. Post-quantum signatures (FIPS 204 `ML-DSA` and FIPS 205 `SLH-DSA`) for release provenance and optional signed collections remain tracked for Sigstore and Rust ecosystem readiness.
 
 ## Documentation
 

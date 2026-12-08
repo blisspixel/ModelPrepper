@@ -413,6 +413,10 @@ fn copy_one(
 
 /// Hash check that never deletes. Publication uses this so a bad read cannot erase a sealed copy.
 pub(crate) fn matched_sha256(path: &Path, file: &SourceFile) -> Result<Option<String>> {
+    Ok(matched_digests(path, file)?.map(|(sha256, _)| sha256))
+}
+
+pub(crate) fn matched_digests(path: &Path, file: &SourceFile) -> Result<Option<(String, String)>> {
     if !path.exists() {
         return Ok(None);
     }
@@ -441,7 +445,7 @@ pub(crate) fn matched_sha256(path: &Path, file: &SourceFile) -> Result<Option<St
     if actual != expected.value {
         return Ok(None);
     }
-    Ok(Some(hashed.sha256))
+    Ok(Some((hashed.sha256, hashed.sha512)))
 }
 
 pub(crate) fn manifest_from_tree(root: &Path, files: &[SourceFile]) -> Result<String> {
