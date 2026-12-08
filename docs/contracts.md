@@ -6,7 +6,7 @@ This document distinguishes implemented contracts from future preservation opera
 
 The executable accepts the subset in [examples/config.toml](../examples/config.toml). Required top-level fields are schema_version, catalog_path, licenses, storage, transfer, approval, files, and volumes. watches defaults to an empty list.
 
-Nested structures reject unknown fields. Budgets must be positive. Parallel file count is bounded to 1 through 8. Volume labels and configured paths must be unique, and the default volume must exist.
+Nested structures reject unknown fields. Budgets must be positive. Parallel file count (`transfer.max_parallel_files`) is bounded to 1 through 8, kept in the schema as a reserved setting until parallel transfers exist, and excluded from the policy digest. Volume labels and configured paths must be unique, and the default volume must exist.
 
 Only manual approval, UTC weeks, MIT/Apache-2.0, public Hugging Face model sources, propose updates, `publisher-safetensors-v1`, and `selected-gguf-v1` are implemented. The default profile remains `publisher-safetensors-v1`. Discovery, automatic rules, repository code, and extended licenses remain unsupported. `include_repo_code` and `include_gguf` stay rejected. A GGUF preview names each file with `--select` under `selected-gguf-v1`. Do not add the future discovery/worries sections to a config passed to the current validator.
 
@@ -56,11 +56,11 @@ Byte arithmetic is checked for overflow. The current offline `plan` and `budget`
 
 ## Canonical preview identity
 
-Policy identity is SHA-256 of compact JSON serialized from the version-one Config structure in declaration order. Sort licenses, volumes by label, and normalized watches by repository id/revision first.
+Policy identity uses domain `modelprepper.policy.v2`: SHA-256 of compact JSON serialized over the fields that can affect a plan's selection, blockers, or destination (`schema_version`, sorted `licenses.allow`, `storage.default_volume` and that volume's `path`, `storage.max_stored_bytes`, `storage.min_free_bytes`, `transfer.max_transfer_bytes_per_period`, `transfer.period`, `approval.mode`, and `files.*`). `watches`, `catalog_path`, non-default `volumes`, and reserved `transfer.max_parallel_files` are excluded so adding a watch or backup volume does not drop existing grants or turn already-sealed revisions into fresh proposals.
 
 Preview identity hashes a compact JSON object whose declaration order is domain, policy_digest, source, inventory. The domain is modelprepper.offline-plan.v1. Normalize official repository URLs to ids, sort inventory files by path, and sort license evidence paths.
 
-Source identity and the complete file inventory, including exclusions and license assertions, are bound to the preview. File size, hash, required flag, evidence, configured placement, or policy changes alter identity. Current free-space observations are not identity. When `selected-gguf-v1` resolves a non-empty file set, identity also binds those sorted paths, so naming one shard of a complete set matches naming every shard. A named request that resolves no files binds the sorted request. An empty selection omits the field. An absent inventory `base` is omitted. The publisher-safetensors fixture id below stays in place.
+Source identity and the complete file inventory, including exclusions and license assertions, are bound to the preview. File size, hash, required flag, evidence, configured placement, or policy changes alter identity. Current free-space observations are not identity. When `selected-gguf-v1` resolves a non-empty file set, identity also binds those sorted paths, so naming one shard of a complete set matches naming every shard. A named request that resolves no files binds the sorted request. An empty selection omits the field. An absent inventory `base` is omitted.
 
 This format is a project-specific canonical encoding, not a claim of compliance with a separate JSON canonicalization standard. It is frozen by the regression vector below and tests of order invariance.
 
@@ -68,10 +68,10 @@ For the committed config and inventory fixtures:
 
 ```text
 policy_digest:
-3a30ff35811c93095815ea8a4a21fcda725b5c0f9201bf2d33d968d2145a60dc
+8910cab8a53ac6f8c51aa1eb85eabc03e04e8f49fb05895973c293339b1865c4
 
 plan_id:
-1cf5f58c1b7819a7f5104edbdf7de51168ca25ca37797e8e48e1f4a9a14d2795
+c9c449a02d66162046e74a462431920e0db1e90d3176aa282a15fe49d9b74216
 
 payload_bytes:
 5504

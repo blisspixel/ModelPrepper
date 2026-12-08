@@ -726,7 +726,8 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
             if !matches!(
                 entry.action,
                 "fetched" | "unchanged" | "proposed" | "paused"
-            ) {
+            ) || (entry.action == "proposed" && entry.detail.contains("grant was dropped"))
+            {
                 lines.push(field(
                     columns,
                     "detail",

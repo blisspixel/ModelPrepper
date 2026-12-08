@@ -161,7 +161,7 @@ fn one_watch(
     }
     match grant::current_grant_with(config, &plan_id, io.kernel) {
         Ok(_) => {}
-        Err(error) if error.code == "grant_not_recorded" || error.code == "grant_dropped" => {
+        Err(error) if error.code == "grant_not_recorded" => {
             return Ok(entry(
                 repo_id,
                 requested,
@@ -169,6 +169,16 @@ fn one_watch(
                 Some(plan_id),
                 "proposed",
                 "no current grant, so nothing was fetched".into(),
+            ));
+        }
+        Err(error) if error.code == "grant_dropped" => {
+            return Ok(entry(
+                repo_id,
+                requested,
+                Some(resolved_revision),
+                Some(plan_id),
+                "proposed",
+                error.message,
             ));
         }
         Err(error) => return Err(error),

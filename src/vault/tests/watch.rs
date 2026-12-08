@@ -131,11 +131,17 @@ fn inventory(revision: &str) -> Inventory {
 }
 
 fn resolution(revision: &str) -> Resolution {
+    resolution_for("example/model", revision)
+}
+
+fn resolution_for(repo: &str, revision: &str) -> Resolution {
+    let mut inv = inventory(revision);
+    inv.source.repo_id = repo.into();
     Resolution {
         schema_version: 1,
         mode: "resolved_inventory",
         transfer_authorized: false,
-        inventory: inventory(revision),
+        inventory: inv,
         evidence: vec![CapturedEvidence {
             path: "LICENSE".into(),
             sha256: digest(LICENSE),
@@ -1139,4 +1145,88 @@ fn bounded_segments_and_in_run_retries_complete_within_one_watch_pass() {
     assert_eq!(done.entries[0].action, "fetched");
     assert!(!stage.join(&plan).exists());
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
+}
+
+#[test]
+fn unrelated_config_edits_preserve_grants_and_sealed_status_while_policy_drop_is_reported() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let http = closed();
+    let proposed = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    let plan = proposed.entries[0].plan_id.clone().unwrap();
+    grant(&config, &plan);
+
+    // Adding a second watch and changing reserved max_parallel_files keeps the grant valid.
+    let mut expanded = config.clone();
+    expanded.watches.push(watch("example/other"));
+    expanded.transfer.max_parallel_files = 4;
+    let kept = super::super::grant::current_grant_with(&expanded, &plan, kernel()).unwrap();
+    assert_eq!(kept.plan_id, plan);
+
+    // Sealing with the original config, then running watch with the extra watch and
+    // max_parallel_files change still sees the sealed revision as unchanged.
+    let server = Server::new(responses());
+    let origin = server.origin.clone();
+    let live = crate::http::Http::fixture(&origin);
+    let fetched = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&live, &origin, NOW, None),
+    )
+    .unwrap();
+    server.finish();
+    assert_eq!(fetched.entries[0].action, "fetched");
+
+    let again = run_with(
+        &expanded,
+        &stage,
+        |repo, _| {
+            if repo == "example/model" {
+                Ok(resolution(REVISION))
+            } else {
+                Ok(resolution_for(repo, NEXT))
+            }
+        },
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_eq!(again.entries[0].action, "unchanged");
+    assert_eq!(again.entries[0].plan_id.as_deref(), Some(plan.as_str()));
+    assert_eq!(again.entries[1].action, "proposed");
+
+    // When a grant IS dropped (for example kernel buffer change), watch reports the drop reason.
+    let second_plan = again.entries[1].plan_id.clone().unwrap();
+    grant(&expanded, &second_plan);
+    let mut dropped_io = io(&http, "http://127.0.0.1:1", NOW, None);
+    dropped_io.kernel.receive_bytes += 1;
+    let dropped_report = run_with(
+        &expanded,
+        &stage,
+        |repo, _| {
+            if repo == "example/model" {
+                Ok(resolution(REVISION))
+            } else {
+                Ok(resolution_for(repo, NEXT))
+            }
+        },
+        &dropped_io,
+    )
+    .unwrap();
+    assert_eq!(dropped_report.entries[1].action, "proposed");
+    assert!(
+        dropped_report.entries[1]
+            .detail
+            .contains("grant was dropped"),
+        "{}",
+        dropped_report.entries[1].detail
+    );
+    let rendered = crate::present::render_watch(&dropped_report, false, 120);
+    assert!(rendered.contains("grant was dropped"), "{rendered}");
 }

@@ -235,19 +235,53 @@ impl Config {
         Ok(())
     }
 
-    /// Deterministic encoding for policy identity. Set-like lists ignore input order.
+    /// Deterministic encoding for policy identity (`modelprepper.policy.v2`).
+    /// Covers only fields that can change a plan's selection, blockers, or
+    /// destination. `watches`, `catalog_path`, non-default `volumes`, and
+    /// reserved `transfer.max_parallel_files` are excluded.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>> {
         self.validate()?;
-        let mut normalized = self.clone();
-        normalized.licenses.allow.sort();
-        normalized.volumes.sort_by(|a, b| a.label.cmp(&b.label));
-        for watch in &mut normalized.watches {
-            watch.repo_id = normalize_repo(&watch.repo_id)?;
+        #[derive(Serialize)]
+        struct PolicyProjection<'a> {
+            domain: &'static str,
+            schema_version: u32,
+            licenses_allow: Vec<&'a str>,
+            default_volume: &'a str,
+            default_volume_path: &'a Path,
+            max_stored_bytes: u64,
+            min_free_bytes: u64,
+            max_transfer_bytes_per_period: u64,
+            transfer_period: &'a str,
+            approval_mode: &'a str,
+            files: &'a FilePolicy,
         }
-        normalized
-            .watches
-            .sort_by(|a, b| (&a.repo_id, &a.revision).cmp(&(&b.repo_id, &b.revision)));
-        serde_json::to_vec(&normalized).map_err(|e| Error::new("invalid_config", e.to_string()))
+        let mut licenses_allow: Vec<&str> =
+            self.licenses.allow.iter().map(String::as_str).collect();
+        licenses_allow.sort_unstable();
+        let default_volume = self
+            .volumes
+            .iter()
+            .find(|v| v.label == self.storage.default_volume)
+            .ok_or_else(|| {
+                Error::new(
+                    "invalid_config",
+                    "default_volume must name a configured volume",
+                )
+            })?;
+        serde_json::to_vec(&PolicyProjection {
+            domain: "modelprepper.policy.v2",
+            schema_version: self.schema_version,
+            licenses_allow,
+            default_volume: &default_volume.label,
+            default_volume_path: &default_volume.path,
+            max_stored_bytes: self.storage.max_stored_bytes,
+            min_free_bytes: self.storage.min_free_bytes,
+            max_transfer_bytes_per_period: self.transfer.max_transfer_bytes_per_period,
+            transfer_period: &self.transfer.period,
+            approval_mode: &self.approval.mode,
+            files: &self.files,
+        })
+        .map_err(|e| Error::new("invalid_config", e.to_string()))
     }
 }
 
