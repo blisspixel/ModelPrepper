@@ -103,7 +103,7 @@ Resume checkpoints bind path, revision, expected size, hash identity, and verifi
 ## Publication and crash consistency
 
 1. Stage under the selected volume, on the same filesystem as its final directory.
-2. Verify required files and authoritative identity, computing local SHA-256 for every file.
+2. Verify required files and authoritative identity, computing local SHA-256 and SHA-512 (FIPS 180-4) in a single streaming pass for every file.
 3. Write a versioned manifest, flush payload and manifest, and record publishing intent.
 4. Rename the staged bundle into its unique final location; sync directory metadata where supported.
 5. Commit the seal and accounting in SQLite.
@@ -129,7 +129,7 @@ Repair creates an inspectable operation pinned to the original identity. Prefer 
 
 ## Optional ranker and MCP
 
-The ranker sees saved cards and user priorities, has no tools or credentials, and cannot change the approved file list or rights decision. Deterministic ranking remains available.
+The planned optional ranker will see saved cards and user priorities, hold no tools or credentials, and never change the approved file list or rights decision. Ranking is not implemented yet.
 
 MCP records queued jobs through the application layer. A foreground CLI or native scheduled worker owns long transfers. Ending a chat does not own or delete a job. Protocol-specific behavior belongs in [interfaces.md](interfaces.md).
 

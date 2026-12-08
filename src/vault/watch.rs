@@ -130,6 +130,12 @@ fn one_watch(
     let proposal = {
         let catalog = open_catalog(config, false)?;
         let current = super::report(&catalog, config)?;
+        if current.state != "ready" {
+            return Err(Error::new(
+                "vault_not_ready",
+                "finish vault initialization before running watches",
+            ));
+        }
         let volume = current
             .volumes
             .iter()

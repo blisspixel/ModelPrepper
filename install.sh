@@ -41,12 +41,18 @@ else
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/modelprepper-install.XXXXXX")
 candidate=
-cleanup() { [ -z "$candidate" ] || rm -f "$candidate"; rm -rf "$work"; }
+license_candidate=
+cleanup() {
+    [ -z "$candidate" ] || rm -f "$candidate"
+    [ -z "$license_candidate" ] || rm -f "$license_candidate"
+    rm -rf "$work"
+}
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 fetch() {
     if command -v curl >/dev/null 2>&1; then
         curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --tlsv1.2 --max-filesize 134217728 \
             --connect-timeout 10 --max-time 120 --retry 2 --output "$2" "$1"
     else
         fail 'curl is required for online installation; offline installation needs no network'
@@ -60,18 +66,28 @@ else
     if [ "$version" = latest ]; then
         fetch https://api.github.com/repos/blisspixel/ModelPrepper/releases/latest "$work/release.json" || \
             fail 'no stable release could be resolved; build from source or specify a published version'
+        if LC_ALL=C grep -Eq '"(draft|prerelease)"[[:space:]]*:[[:space:]]*true' "$work/release.json"; then
+            fail 'latest release is a prerelease or draft; specify an explicit --version'
+        fi
         version=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$work/release.json")
+        case "$version" in
+            *-*|v0.1.0|'') fail 'no stable release could be resolved; build from source or specify a published version' ;;
+        esac
     fi
 fi
-printf '%s\n' "$version" | LC_ALL=C grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$' || fail 'version must be a release tag such as v0.1.0'
+printf '%s\n' "$version" | LC_ALL=C grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$' || fail 'version must be a release tag such as v0.2.0'
 asset="modelprepper-$version-$target.tar.gz"
+staged_archive="$work/$asset"
 if [ -z "$archive" ]; then
     base="https://github.com/blisspixel/ModelPrepper/releases/download/$version"
     fetch "$base/SHA256SUMS" "$work/SHA256SUMS" || fail 'release checksums are unavailable'
     checksum=$(awk -v name="$asset" '$2==name { if(length($1)!=64 || $1 ~ /[^0-9a-f]/) exit 2; count++; hash=$1 } END { if(count!=1) exit 1; print hash }' "$work/SHA256SUMS") || fail 'release checksum entry is missing, invalid, or duplicated'
-    archive="$work/$asset"
-    fetch "$base/$asset" "$archive" || fail 'native release archive is unavailable for this platform'
+    fetch "$base/$asset" "$staged_archive" || fail 'native release archive is unavailable for this platform'
+else
+    [ -f "$archive" ] || fail 'archive does not exist'
+    cp -- "$archive" "$staged_archive"
 fi
+archive="$staged_archive"
 printf '%s\n' "$checksum" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || fail 'SHA-256 must be 64 lowercase hexadecimal characters'
 [ -f "$archive" ] || fail 'archive does not exist'
 [ "$(hash_file "$archive")" = "$checksum" ] || fail 'archive checksum mismatch; existing installation was retained'
@@ -98,21 +114,31 @@ done
 chmod 755 "$work/modelprepper"
 [ "$("$work/modelprepper" --version)" = "modelprepper ${version#v}" ] || fail 'binary version does not match release tag'
 case "$install_dir" in /*) ;; *) install_dir="$(pwd)/$install_dir" ;; esac
+while [ "$install_dir" != / ]; do
+    case "$install_dir" in
+        */) install_dir=${install_dir%/} ;;
+        *) break ;;
+    esac
+done
 case "/$install_dir/" in */../*|*/./*) fail 'install directory cannot contain dot segments' ;; esac
 walk=$install_dir
 while [ "$walk" != / ]; do
     [ ! -L "$walk" ] || fail 'install directory cannot have symlink ancestors'
     walk=$(dirname "$walk")
 done
-[ ! -L "$install_dir/modelprepper" ] || fail 'existing executable cannot be a symlink'
-[ ! -L "$install_dir/modelprepper.LICENSE" ] || fail 'existing license cannot be a symlink'
+[ ! -L "$install_dir/modelprepper" ] && [ ! -d "$install_dir/modelprepper" ] || fail 'existing executable cannot be a symlink or directory'
+[ ! -L "$install_dir/modelprepper.LICENSE" ] && [ ! -d "$install_dir/modelprepper.LICENSE" ] || fail 'existing license cannot be a symlink or directory'
 mkdir -p "$install_dir"
-cp "$work/LICENSE" "$install_dir/modelprepper.LICENSE"
+license_candidate=$(mktemp "$install_dir/.modelprepper-license.XXXXXX")
+cp "$work/LICENSE" "$license_candidate"
+chmod 644 "$license_candidate"
 candidate=$(mktemp "$install_dir/.modelprepper.XXXXXX")
 cp "$work/modelprepper" "$candidate"
 chmod 755 "$candidate"
 mv -f "$candidate" "$install_dir/modelprepper"
 candidate=
+mv -f "$license_candidate" "$install_dir/modelprepper.LICENSE"
+license_candidate=
 printf '%s\n' "Installed ModelPrepper ${version#v} at $install_dir/modelprepper"
 case ":${PATH:-}:" in *":$install_dir:"*) ;; *) printf '%s\n' "Add $install_dir to PATH, or run the executable by its full path." ;; esac
 printf '%s\n' 'Next: modelprepper config init --output config.local.toml --catalog catalog --volume models'

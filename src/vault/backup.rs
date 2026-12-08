@@ -73,6 +73,7 @@ pub fn backup_catalog(config: &Config, output: &Path) -> Result<CatalogBackup> {
     let mut snapshot =
         Connection::open_with_flags(temporary.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(db)?;
+    super::harden_sqlite(&snapshot)?;
     if Backup::new(&catalog.db, &mut snapshot)
         .map_err(db)?
         .step(-1)

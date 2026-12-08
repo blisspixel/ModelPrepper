@@ -71,7 +71,6 @@ First run:
   modelprepper config init --output c.toml --catalog catalog --volume models
   modelprepper init --config c.toml
   modelprepper resolve --repo <org/model>
-  modelprepper propose --config c.toml --repo <org/model> --revision <commit>
-  --json
+  modelprepper propose --config c.toml --repo <org/model> --revision <sha>
   modelprepper verify-local --config c.toml --plan <id> --path <dir>
   modelprepper adopt --config c.toml --plan <id> --path <dir> --copy

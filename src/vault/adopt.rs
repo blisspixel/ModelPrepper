@@ -191,6 +191,7 @@ pub(crate) fn adopt_stopping(
         return Ok(Outcome::Mismatch(verification));
     }
     let chosen = verify::selected_sources(&inventory, &verification)?;
+    super::seal::check_bundle_paths(chosen.iter().map(|file| file.path.as_str()))?;
     let excluded = verification.excluded.clone();
 
     if let Err(error) = {
@@ -421,7 +422,7 @@ pub(crate) fn matched_digests(path: &Path, file: &SourceFile) -> Result<Option<(
         return Ok(None);
     }
     let meta = fs::symlink_metadata(path).map_err(io)?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != file.size_bytes {
+    if super::is_link_or_reparse(&meta) || !meta.is_file() || meta.len() != file.size_bytes {
         return Ok(None);
     }
     let expected = file.upstream_hash.as_ref().ok_or_else(|| {
@@ -554,18 +555,13 @@ pub(crate) fn record_custody(catalog: &super::Catalog, record: &CustodyRecord<'_
 pub(crate) fn checked_source(config: &Config, source: &Path) -> Result<PathBuf> {
     let meta = fs::symlink_metadata(source)
         .map_err(|error| Error::new("path_not_found", format!("{}: {error}", source.display())))?;
-    let linked = meta.file_type().is_symlink();
-    #[cfg(windows)]
-    let linked = {
-        use std::os::windows::fs::MetadataExt;
-        linked || meta.file_attributes() & 0x400 != 0
-    };
-    if linked || !meta.is_dir() {
+    if super::is_link_or_reparse(&meta) || !meta.is_dir() {
         return Err(Error::new(
             "unsafe_path",
             "local source must be a real directory",
         ));
     }
+    check_path(source)?;
     let source = fs::canonicalize(source)
         .map_err(|error| Error::new("path_not_found", format!("{}: {error}", source.display())))?;
     check_path(&source)?;
@@ -636,15 +632,23 @@ fn write_journal(path: &Path, plan_id: &str, files: &[String]) -> Result<()> {
     }))
     .map_err(|error| Error::new("output_failed", error.to_string()))?;
     let temporary = path.with_extension("tmp");
+    check_path(&temporary)?;
+    match fs::remove_file(&temporary) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io(error)),
+    }
     let mut file = OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .open(&temporary)
         .map_err(io)?;
-    file.write_all(&body)
-        .and_then(|()| file.sync_all())
-        .map_err(io)?;
+    if let Err(error) = file.write_all(&body).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(io(error));
+    }
+    drop(file);
     fs::rename(&temporary, path).map_err(io)?;
     if let Some(parent) = path.parent() {
         sync_dir(parent)?;
@@ -702,7 +706,7 @@ pub(crate) fn relative_dir(repo: &str, revision: &str) -> String {
     format!("preserved/{repo}/{revision}")
 }
 
-fn partial_path(path: &Path) -> PathBuf {
+pub(crate) fn partial_path(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     path.with_file_name(format!("{name}.partial"))
 }

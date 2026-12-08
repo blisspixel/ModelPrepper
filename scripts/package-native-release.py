@@ -32,9 +32,12 @@ def native_target():
 
 def package(binary, version, output):
     if not re.fullmatch(
-        r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", version
+        r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+        r"(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+        r"(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?",
+        version,
     ):
-        raise ValueError("version must be a release tag such as v0.1.0")
+        raise ValueError("version must be a release tag such as v0.2.0")
     observed = subprocess.run(
         [str(binary.resolve()), "--version"], check=True, capture_output=True, text=True
     ).stdout.strip()

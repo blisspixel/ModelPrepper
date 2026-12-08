@@ -81,6 +81,12 @@ pub(crate) fn record_grant_with(
 ) -> Result<Grant> {
     let catalog = open_catalog(config, false)?;
     let proposal = review::load(&catalog, config, plan_id)?;
+    if proposal.decision != review::Decision::Pending {
+        return Err(Error::new(
+            "proposal_not_pending",
+            "grant requires a pending source review",
+        ));
+    }
     if !proposal.policy_current {
         return Err(Error::new(
             "stale_policy",
@@ -142,6 +148,13 @@ pub(crate) fn current_grant_with(
         }
         Err(error) => return Err(error),
     };
+    if proposal.decision != review::Decision::Pending {
+        return drop_grant_with(
+            &catalog,
+            plan_id,
+            "the grant was dropped because the review decision is no longer pending",
+        );
+    }
     if !proposal.policy_current {
         return drop_grant_with(
             &catalog,

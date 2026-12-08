@@ -130,6 +130,18 @@ impl Inventory {
         normalize_repo(&self.source.repo_id)?;
         validate_revision(&self.source.requested_revision)?;
         validate_hex(&self.source.resolved_revision, 40)?;
+        if self.license.license_id.len() > 128
+            || !self
+                .license
+                .license_id
+                .bytes()
+                .all(|byte| (0x20..0x7f).contains(&byte))
+        {
+            return Err(Error::new(
+                "invalid_inventory",
+                "license_id must be at most 128 printable ASCII characters",
+            ));
+        }
         unique_paths(self.files.iter().map(|file| file.path.as_str()))?;
         unique_paths(self.license.paths.iter().map(String::as_str))?;
         for file in &self.files {

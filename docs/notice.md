@@ -28,7 +28,7 @@ A checksum proves consistency with recorded bytes or source metadata. It does no
 
 ## User control
 
-Users choose what to preserve and which lawful priorities matter to them. Worry matches affect discovery ranking. They do not alter license evidence, access requirements, file identity, or capacity bounds.
+Users choose what to preserve and which lawful priorities matter to them. Planned worry matches will affect future discovery ranking only (ranking is not implemented yet). They do not alter license evidence, access requirements, file identity, or capacity bounds.
 
 Credentials stay out of manifests, shared collections, and logs. Shared exports carry data and provenance, not the originating user's permission to mutate a vault.
 

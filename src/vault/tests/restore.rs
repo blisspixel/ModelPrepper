@@ -1327,8 +1327,8 @@ fn a_linked_ancestor_is_not_hashed() {
 
 #[test]
 fn partial_is_a_valid_payload_extension_and_recorded_retries_need_no_second_copy() {
-    let (dir, mut config, _stage) = setup();
-    let incoming = dir.path().join("incoming");
+    let (_dir, mut config, stage) = setup();
+    let incoming = stage.parent().unwrap().join("incoming");
     fs::create_dir(&incoming).unwrap();
     for (name, bytes) in [("model.partial", "first"), ("model.txt", "second")] {
         fs::write(incoming.join(name), bytes).unwrap();
@@ -1441,8 +1441,8 @@ fn partial_rebuild_keeps_good_bundles_and_accounts_for_an_unconfirmed_copy() {
 
 #[test]
 fn bundle_name_in_a_repo_id_or_nested_payload_rebuilds_cleanly() {
-    let (dir, config, _) = setup();
-    let source = dir.path().join("source");
+    let (_dir, config, stage) = setup();
+    let source = stage.parent().unwrap().join("source");
     fs::create_dir_all(source.join("assets")).unwrap();
     fs::write(source.join("assets").join(BUNDLE_NAME), b"ordinary payload").unwrap();
     let original = import_baseline(
@@ -1462,8 +1462,8 @@ fn bundle_name_in_a_repo_id_or_nested_payload_rebuilds_cleanly() {
 
 #[test]
 fn baseline_refuses_root_manifest_aliases_before_copying_payload() {
-    let (dir, config, _) = setup();
-    let source = dir.path().join("incoming");
+    let (_dir, config, stage) = setup();
+    let source = stage.parent().unwrap().join("incoming");
     fs::create_dir(&source).unwrap();
     let alias = source.join("ModelPrepper-Bundle.JSON");
     fs::write(&alias, b"keep").unwrap();
@@ -1481,8 +1481,8 @@ fn baseline_refuses_root_manifest_aliases_before_copying_payload() {
 
 #[test]
 fn recovering_from_only_the_backup_needs_no_original_catalog_or_primary() {
-    let (dir, config, _stage) = setup();
-    let incoming = dir.path().join("incoming");
+    let (dir, config, stage) = setup();
+    let incoming = stage.parent().unwrap().join("incoming");
     fs::create_dir(&incoming).unwrap();
     fs::write(incoming.join("weights.bin"), b"tiny local baseline").unwrap();
     let original =
@@ -1541,8 +1541,8 @@ fn staging_requires_the_disk_that_was_present_before_hashing() {
 
 #[test]
 fn backup_verification_uses_the_recorded_copy_even_with_a_missing_primary() {
-    let (dir, config, _) = setup();
-    let incoming = dir.path().join("incoming");
+    let (dir, config, stage) = setup();
+    let incoming = stage.parent().unwrap().join("incoming");
     fs::create_dir(&incoming).unwrap();
     fs::write(incoming.join("part.bin"), b"first").unwrap();
     let primary = import_baseline(&config, &incoming, "local/demo", REVISION, "primary").unwrap();
@@ -1578,8 +1578,8 @@ fn backup_verification_uses_the_recorded_copy_even_with_a_missing_primary() {
 
 #[test]
 fn rebuild_recovers_the_backup_when_the_primary_preserved_root_is_damaged() {
-    let (dir, config, _) = setup();
-    let incoming = dir.path().join("incoming");
+    let (dir, config, stage) = setup();
+    let incoming = stage.parent().unwrap().join("incoming");
     fs::create_dir(&incoming).unwrap();
     fs::write(incoming.join("weights.bin"), b"retained").unwrap();
     let saved = import_baseline(&config, &incoming, "example/model", REVISION, "primary").unwrap();
@@ -1607,8 +1607,8 @@ fn rebuild_recovers_the_backup_when_the_primary_preserved_root_is_damaged() {
 
 #[test]
 fn rebuild_rejects_a_stale_baseline_id_after_catalog_loss() {
-    let (dir, config, _) = setup();
-    let incoming = dir.path().join("incoming");
+    let (_dir, config, stage) = setup();
+    let incoming = stage.parent().unwrap().join("incoming");
     fs::create_dir(&incoming).unwrap();
     fs::write(incoming.join("weights.bin"), b"original").unwrap();
     let saved = import_baseline(&config, &incoming, "example/model", REVISION, "primary").unwrap();
@@ -1645,8 +1645,8 @@ fn rebuild_rejects_a_stale_baseline_id_after_catalog_loss() {
 fn rebuild_keeps_a_readable_sibling_of_an_unreadable_directory() {
     use std::os::unix::fs::PermissionsExt;
 
-    let (dir, config, _) = setup();
-    let incoming = dir.path().join("incoming");
+    let (_dir, config, stage) = setup();
+    let incoming = stage.parent().unwrap().join("incoming");
     fs::create_dir(&incoming).unwrap();
     fs::write(incoming.join("weights.bin"), b"intact").unwrap();
     let saved = import_baseline(&config, &incoming, "example/model", REVISION, "primary").unwrap();
@@ -1671,4 +1671,108 @@ fn rebuild_keeps_a_readable_sibling_of_an_unreadable_directory() {
     }
     assert_eq!((report.custody_count, report.replica_count), (1, 0));
     assert!(verify_sealed(&config, &saved.plan_id).unwrap().matched);
+}
+
+#[test]
+fn round2_hardening_blocks_provenance_forgery_unsafe_paths_and_handles_legacy_sha512() {
+    let (_dir, config, stage) = setup();
+
+    // 1. Smuggling <16-hex>/modelprepper-bundle.json inside a local-baseline import is refused.
+    let incoming = stage.parent().unwrap().join("smuggle");
+    let nested_sel = incoming.join("0123456789abcdef");
+    fs::create_dir_all(&nested_sel).unwrap();
+    fs::write(incoming.join("weights.bin"), b"payload").unwrap();
+    fs::write(nested_sel.join(BUNDLE_NAME), b"{}").unwrap();
+    failure(
+        import_baseline(&config, &incoming, "local/smuggle", REVISION, "primary"),
+        "destination_conflict",
+    );
+
+    // 2. A legitimate 16-hex payload subdirectory inside a direct baseline does NOT trigger a
+    // false-positive unbundled_directories finding on rebuild, while an actual unbundled selection
+    // root under a revision directory without a direct bundle IS reported.
+    fs::remove_file(nested_sel.join(BUNDLE_NAME)).unwrap();
+    fs::write(nested_sel.join("shard.bin"), b"shard").unwrap();
+    let imported =
+        import_baseline(&config, &incoming, "local/smuggle", REVISION, "primary").unwrap();
+    let orphan_sel = config.volumes[0]
+        .path
+        .join("preserved/local/orphan")
+        .join(REVISION)
+        .join("fedcba9876543210");
+    fs::create_dir_all(&orphan_sel).unwrap();
+    fs::write(orphan_sel.join("part.bin"), b"orphan").unwrap();
+    delete_catalog(&config);
+    let rebuilt = rebuild(&config).unwrap();
+    assert_eq!(rebuilt.custody_count, 1);
+    assert!(
+        rebuilt
+            .unbundled_directories
+            .iter()
+            .any(|entry| entry.contains("fedcba9876543210")),
+        "{:?}",
+        rebuilt.unbundled_directories
+    );
+    assert!(
+        !rebuilt
+            .unbundled_directories
+            .iter()
+            .any(|entry| entry.contains("smuggle")),
+        "{:?}",
+        rebuilt.unbundled_directories
+    );
+    assert!(verify_sealed(&config, &imported.plan_id).unwrap().matched);
+    fs::remove_dir_all(config.volumes[0].path.join("preserved/local/orphan")).unwrap();
+
+    // 3. bundle_bytes_compatible handles symmetric legacy sha512 omission and rejects metadata drift.
+    let with_sha512 = serde_json::json!({
+        "schema_version": 1,
+        "bundle_id": "a".repeat(64),
+        "rights": {"license_id": "mit", "status": "matched"},
+        "files": [{"path": "w.bin", "size_bytes": 1, "sha256": "b".repeat(64), "sha512": "c".repeat(128)}]
+    });
+    let without_sha512 = serde_json::json!({
+        "schema_version": 1,
+        "bundle_id": "a".repeat(64),
+        "rights": {"license_id": "mit", "status": "matched"},
+        "files": [{"path": "w.bin", "size_bytes": 1, "sha256": "b".repeat(64)}]
+    });
+    let wrong_rights = serde_json::json!({
+        "schema_version": 1,
+        "bundle_id": "a".repeat(64),
+        "rights": {"license_id": "apache-2.0", "status": "matched"},
+        "files": [{"path": "w.bin", "size_bytes": 1, "sha256": "b".repeat(64)}]
+    });
+    let a = serde_json::to_vec(&with_sha512).unwrap();
+    let b = serde_json::to_vec(&without_sha512).unwrap();
+    let c = serde_json::to_vec(&wrong_rights).unwrap();
+    assert!(bundle_bytes_compatible(&a, &b));
+    assert!(bundle_bytes_compatible(&b, &a));
+    assert!(!bundle_bytes_compatible(&a, &c));
+    assert!(!bundle_bytes_compatible(b"not json", &a));
+
+    // 4. parse_published_bundle rejects Windows drive-prefix paths and reserved names.
+    for bad_path in ["C:/Windows/win.ini", "CON", "NUL", "a/../b"] {
+        let doc = serde_json::json!({
+            "schema_version": 1,
+            "bundle_id": "a".repeat(64),
+            "source": {
+                "endpoint": "https://huggingface.co",
+                "repo_type": "model",
+                "repo_id": "example/model",
+                "requested_revision": "main",
+                "resolved_revision": REVISION,
+            },
+            "profile": "publisher-safetensors-v1",
+            "rights": {"license_id": "mit", "status": "matched"},
+            "files": [{"path": bad_path, "size_bytes": 1, "sha256": "b".repeat(64)}],
+            "excluded": [],
+            "dependencies": [],
+            "provenance": PROVENANCE_LOCAL_BASELINE,
+        });
+        assert!(
+            seal::parse_published_bundle(&serde_json::to_vec(&doc).unwrap()).is_err(),
+            "bad path {bad_path} must be rejected"
+        );
+    }
 }

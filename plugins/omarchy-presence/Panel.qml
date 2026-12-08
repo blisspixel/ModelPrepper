@@ -75,6 +75,7 @@ Ui.Panel {
       return
     }
     if (!root.hostWidget) return
+    root.notice = ""
     if (action === "refresh" && root.hostWidget.requestRefresh) root.hostWidget.requestRefresh()
     else if (action === "inspect" && root.hostWidget.requestInspect) root.hostWidget.requestInspect()
     root.refreshView()
@@ -245,6 +246,7 @@ Ui.Panel {
 
         Text {
           width: parent.width
+          visible: root.view.preserved.length > 0
           text: root.view.preservedNote
           textFormat: Text.PlainText
           color: root.ink

@@ -56,7 +56,7 @@ First run:
   modelprepper config init --output c.toml --catalog catalog --volume models
   modelprepper init --config c.toml
   modelprepper resolve --repo <org/model>
-  modelprepper propose --config c.toml --repo <org/model> --revision <commit> --json
+  modelprepper propose --config c.toml --repo <org/model> --revision <sha>
   modelprepper verify-local --config c.toml --plan <id> --path <dir>
   modelprepper adopt --config c.toml --plan <id> --path <dir> --copy";
 
@@ -189,8 +189,8 @@ pub enum ReviewCommand {
     /// Browse saved source reviews offline.
     Proposals {
         /// Path to the vault configuration file.
-        #[arg(long)]
-        config: PathBuf,
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
         #[command(subcommand)]
         command: ProposalCommand,
     },
@@ -380,7 +380,7 @@ pub enum PreviewCommand {
         /// Observed free bytes, excluding unknown transfer workspace.
         #[arg(long)]
         available_bytes: u64,
-        /// GGUF path to keep. Repeat for each file. Requires profile selected-gguf-v1.
+        /// Relative GGUF path (root or subfolder) to keep. Repeat for each file. Requires profile selected-gguf-v1.
         #[arg(long = "select")]
         select: Vec<String>,
     },
@@ -532,7 +532,9 @@ pub enum CollectionAction {
 }
 
 #[derive(Debug, Subcommand)]
+#[command(term_width = 80)]
 pub enum ProposalCommand {
+    /// Page saved source reviews in ascending plan id order.
     List {
         /// Return reviews after this plan id.
         #[arg(long)]
@@ -541,6 +543,7 @@ pub enum ProposalCommand {
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
         limit: u32,
     },
+    /// Inspect one saved source review by exact plan id.
     Show {
         /// Exact plan id from proposals list.
         #[arg(long)]
@@ -549,6 +552,7 @@ pub enum ProposalCommand {
 }
 
 #[derive(Debug, Subcommand)]
+#[command(term_width = 80)]
 pub enum LocalCommand {
     /// List Ollama tags from manifests only. Never calls the daemon or changes blobs.
     List {
@@ -630,7 +634,9 @@ pub(crate) fn execute_with(
             })
         }
         Command::Review(ReviewCommand::Proposals { config, command }) => {
-            let config = located_config(&config)?;
+            let config_path = config
+                .ok_or_else(|| Error::new("invalid_usage", "proposals requires --config <file>"))?;
+            let config = located_config(&config_path)?;
             match command {
                 ProposalCommand::List { after, limit } => {
                     let page = crate::vault::proposals(&config, after.as_deref(), limit)?;
@@ -1182,7 +1188,20 @@ fn list_local(
 }
 
 fn load_kit_evidence(kit_dir: &Path, path: &str) -> crate::kit::EvidenceLoad {
-    let full = kit_dir.join(path);
+    if let Err(error) = crate::validation::validate_file_path(path) {
+        return crate::kit::EvidenceLoad::Unreadable(error.message);
+    }
+    match crate::verify::metadata_nofollow(kit_dir, path) {
+        Ok(Some(meta)) if meta.is_file() => {}
+        Ok(Some(_)) => {
+            return crate::kit::EvidenceLoad::Unreadable(
+                "evidence path must be a regular file".into(),
+            );
+        }
+        Ok(None) => return crate::kit::EvidenceLoad::Missing,
+        Err(error) => return crate::kit::EvidenceLoad::Unreadable(error.message),
+    }
+    let full = crate::verify::local_path(kit_dir, path);
     match read_text(&full) {
         Ok(text) => {
             crate::kit::EvidenceLoad::Loaded(Box::new(crate::kit::load_evidence_text(&text)))

@@ -16,7 +16,7 @@ Linux and macOS will use:
 curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh
 ```
 
-These follow the native bootstrap pattern used by [Codex CLI](https://github.com/openai/codex) and [Claude Code](https://code.claude.com/docs/en/setup). ModelPrepper selects a platform binary, resolves a stable release, verifies its archive SHA-256, validates archive contents, checks the executable version, and replaces an installation only after those checks succeed. No Rust, Python, Node, model server, or GPU is needed to install or run it.
+These follow the native bootstrap pattern used by [Codex CLI](https://github.com/openai/codex) and [Claude Code](https://code.claude.com/docs/en/setup). ModelPrepper selects a platform binary, resolves a stable release, verifies its archive SHA-256 against `SHA256SUMS` (`scripts/package-native-release.py` also publishes `SHA512SUMS`, and `modelprepper update` verifies both), validates archive contents, checks the executable version, and replaces an installation only after those checks succeed. No Rust, Python, Node, model server, or GPU is needed to install or run it.
 
 The bootstrap and checksums come from project-controlled GitHub hosting. Checksums detect mismatched bytes; they are not an independent signature or protection against compromise of that hosting account. For stricter custody, review and retain the script, pin its commit, and obtain trusted checksums separately. Signed release provenance is a separate release gate.
 
@@ -64,7 +64,7 @@ Linked installation ancestors or executable destinations are rejected. Checksum 
 
 ## Offline installation
 
-Keep the reviewed installer, platform archive, trusted SHA256SUMS, license, dependency notices, and provenance on independent media. Pass the archive's exact trusted digest:
+Keep the reviewed installer, platform archive, trusted `SHA256SUMS` (and `SHA512SUMS` for independent archival verification), license, dependency notices, and provenance on independent media. Pass the archive's exact trusted SHA-256 digest:
 
 ```powershell
 .\install.ps1 -Version v0.1.0 -ArchivePath .\modelprepper-v0.1.0-x86_64-pc-windows-msvc.zip -Sha256 YOUR_DIGEST -NoPath

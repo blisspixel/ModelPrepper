@@ -141,7 +141,7 @@ impl ReleaseVersion {
                 if !valid_prerelease(pre) {
                     return Err(Error::new(
                         "invalid_version",
-                        "version must be a release tag such as v0.1.0",
+                        "version must be a release tag such as v0.2.0",
                     ));
                 }
                 (core, Some(pre.to_owned()))
@@ -154,7 +154,7 @@ impl ReleaseVersion {
         else {
             return Err(Error::new(
                 "invalid_version",
-                "version must be a release tag such as v0.1.0",
+                "version must be a release tag such as v0.2.0",
             ));
         };
         Ok(Self {
@@ -169,7 +169,7 @@ impl ReleaseVersion {
         let bare = tag.strip_prefix('v').ok_or_else(|| {
             Error::new(
                 "invalid_version",
-                "version must be a release tag such as v0.1.0",
+                "version must be a release tag such as v0.2.0",
             )
         })?;
         Self::parse_bare(bare)
@@ -209,7 +209,7 @@ fn parse_numeric_part(part: &str) -> Result<u64> {
     {
         return Err(Error::new(
             "invalid_version",
-            "version must be a release tag such as v0.1.0",
+            "version must be a release tag such as v0.2.0",
         ));
     }
     part.parse::<u64>()
@@ -219,10 +219,14 @@ fn parse_numeric_part(part: &str) -> Result<u64> {
 fn valid_prerelease(pre: &str) -> bool {
     !pre.is_empty()
         && pre.split('.').all(|segment| {
-            !segment.is_empty()
+            let valid_chars = !segment.is_empty()
                 && segment
                     .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+            let leading_zero = segment.len() > 1
+                && segment.starts_with('0')
+                && segment.bytes().all(|byte| byte.is_ascii_digit());
+            valid_chars && !leading_zero
         })
 }
 
@@ -249,7 +253,7 @@ fn compare_prerelease(left: &str, right: &str) -> Ordering {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct GitHubRelease {
     tag_name: String,
     html_url: String,
@@ -317,13 +321,14 @@ impl ReleaseHttp {
                         "release endpoint exceeded redirect limit",
                     ));
                 }
-                let location = response
-                    .headers()
-                    .get("location")
-                    .and_then(|value| value.to_str().ok())
-                    .ok_or_else(|| {
-                        Error::new("invalid_redirect", "redirect has no valid Location header")
-                    })?;
+                let mut locations = response.headers().get_all("location").iter();
+                let location = match (locations.next(), locations.next()) {
+                    (Some(value), None) => value.to_str().ok(),
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    Error::new("invalid_redirect", "redirect has no valid Location header")
+                })?;
                 current = current
                     .join(location)
                     .map_err(|_| Error::new("invalid_redirect", "invalid redirect destination"))?;
@@ -332,8 +337,9 @@ impl ReleaseHttp {
             }
             if response
                 .headers()
-                .get("content-encoding")
-                .is_some_and(|value| !identity_encoding(value))
+                .get_all("content-encoding")
+                .iter()
+                .any(|value| !identity_encoding(value))
             {
                 return Err(Error::new(
                     "unexpected_encoding",
@@ -748,20 +754,38 @@ fn fetch_release(
             format!("GitHub releases API returned HTTP {status}"),
         ));
     }
-    let release: GitHubRelease = serde_json::from_slice(&bytes).map_err(|_| {
+    let mut release: GitHubRelease = serde_json::from_slice(&bytes).map_err(|_| {
         Error::new(
             "release_invalid",
             "GitHub release metadata could not be parsed",
         )
     })?;
-    let parsed_url = Url::parse(&release.html_url)
-        .map_err(|_| Error::new("release_invalid", "release notes URL is invalid"))?;
-    if parsed_url.scheme() != "https" || parsed_url.host_str() != Some("github.com") {
+    if release
+        .html_url
+        .bytes()
+        .any(|byte| byte < 0x20 || byte == 0x7f)
+    {
         return Err(Error::new(
             "release_invalid",
-            "release notes URL must point to https://github.com",
+            "release notes URL contains control characters",
         ));
     }
+    let parsed_url = Url::parse(&release.html_url)
+        .map_err(|_| Error::new("release_invalid", "release notes URL is invalid"))?;
+    let expected_prefix = format!("/{REPO_SLUG}/releases/");
+    if parsed_url.scheme() != "https"
+        || parsed_url.host_str() != Some("github.com")
+        || parsed_url.port().is_some()
+        || !parsed_url.username().is_empty()
+        || parsed_url.password().is_some()
+        || !parsed_url.path().starts_with(&expected_prefix)
+    {
+        return Err(Error::new(
+            "release_invalid",
+            "release notes URL must point to https://github.com/blisspixel/ModelPrepper/releases/",
+        ));
+    }
+    release.html_url = parsed_url.to_string();
     Ok(release)
 }
 
@@ -878,6 +902,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Path]::GetFullPath($env:MP_ARCHIVE)
 $out = [IO.Path]::GetFullPath($env:MP_OUT)
 $bin = $env:MP_BIN
+$limit = [int64]134217728
 $zip = [IO.Compression.ZipFile]::OpenRead($archive)
 try {
     $expected = (@('LICENSE', $bin) | Sort-Object) -join ','
@@ -885,21 +910,53 @@ try {
     if ($zip.Entries.Count -ne 2 -or ($names -join ',') -cne $expected) {
         throw "Archive must contain exactly $bin and LICENSE."
     }
+    $buffer = New-Object byte[] 65536
     foreach ($entry in $zip.Entries) {
         $kind = ($entry.ExternalAttributes -shr 16) -band 0xF000
         if ($kind -ne 0 -and $kind -ne 0x8000) {
             throw 'Archive entries must be regular files.'
         }
-        if ($entry.Length -gt 134217728) {
+        if ($entry.Length -gt $limit) {
             throw 'Archive entry exceeds the 128 MiB installer limit.'
         }
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $out $entry.FullName), $false)
+        $dest = Join-Path $out $entry.FullName
+        $inStream = $entry.Open()
+        $outStream = [IO.File]::Open($dest, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        $written = [int64]0
+        try {
+            while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $written += $read
+                if ($written -gt $limit) {
+                    throw 'Archive entry exceeds the 128 MiB installer limit.'
+                }
+                $outStream.Write($buffer, 0, $read)
+            }
+            $outStream.Flush($true)
+        } catch {
+            $outStream.Dispose()
+            $outStream = $null
+            if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }
+            throw
+        } finally {
+            if ($outStream) { $outStream.Dispose() }
+            $inStream.Dispose()
+        }
     }
 } finally {
     $zip.Dispose()
 }
 "#;
-    let output = Command::new("powershell")
+    let powershell = std::env::var_os("SystemRoot")
+        .map(|root| {
+            PathBuf::from(root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe")
+        })
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("powershell"));
+    let output = Command::new(powershell)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -927,8 +984,18 @@ try {
 }
 
 #[cfg(not(windows))]
+fn resolve_tool(candidates: &[&str], fallback: &str) -> PathBuf {
+    candidates
+        .iter()
+        .find(|path| Path::new(path).is_file())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(fallback))
+}
+
+#[cfg(not(windows))]
 fn extract_tar_gz(archive: &Path, output_dir: &Path, binary_name: &str) -> Result<()> {
-    let listed = Command::new("tar")
+    let tar = resolve_tool(&["/usr/bin/tar", "/bin/tar"], "tar");
+    let listed = Command::new(&tar)
         .arg("-tzf")
         .arg(archive)
         .output()
@@ -950,7 +1017,7 @@ fn extract_tar_gz(archive: &Path, output_dir: &Path, binary_name: &str) -> Resul
         ));
     }
 
-    let details = Command::new("tar")
+    let details = Command::new(&tar)
         .arg("-tvzf")
         .arg(archive)
         .output()
@@ -972,7 +1039,7 @@ fn extract_tar_gz(archive: &Path, output_dir: &Path, binary_name: &str) -> Resul
     }
 
     for entry in ["LICENSE", binary_name] {
-        let mut child = Command::new("tar")
+        let mut child = Command::new(&tar)
             .arg("-xOzf")
             .arg(archive)
             .arg(entry)
@@ -1051,38 +1118,32 @@ fn validate_install_destination(destination: &Path) -> Result<()> {
         if ancestor.as_os_str().is_empty() {
             continue;
         }
-        if let Ok(meta) = fs::symlink_metadata(ancestor)
-            && is_link_or_reparse(&meta)
-        {
-            return Err(Error::new(
-                "symlink_rejected",
-                "install directory cannot have symlink or reparse-point ancestors",
-            ));
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if crate::vault::is_link_or_reparse(&meta) => {
+                return Err(Error::new(
+                    "symlink_rejected",
+                    "install directory cannot have symlink or reparse-point ancestors",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::new("update_io_failed", error.to_string())),
         }
     }
     for path in [destination, &install_dir.join("modelprepper.LICENSE")] {
-        if let Ok(meta) = fs::symlink_metadata(path)
-            && is_link_or_reparse(&meta)
-        {
-            return Err(Error::new(
-                "symlink_rejected",
-                "existing executable or license cannot be a symlink or reparse point",
-            ));
+        match fs::symlink_metadata(path) {
+            Ok(meta) if crate::vault::is_link_or_reparse(&meta) => {
+                return Err(Error::new(
+                    "symlink_rejected",
+                    "existing executable or license cannot be a symlink or reparse point",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::new("update_io_failed", error.to_string())),
         }
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-}
-
-#[cfg(not(windows))]
-fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
-    meta.file_type().is_symlink()
 }
 
 fn install_verified_files(
@@ -1090,6 +1151,7 @@ fn install_verified_files(
     extracted_license: &Path,
     destination: &Path,
 ) -> Result<()> {
+    validate_install_destination(destination)?;
     let install_dir = destination.parent().ok_or_else(|| {
         Error::new(
             "update_io_failed",
@@ -1100,21 +1162,18 @@ fn install_verified_files(
     cleanup_stale_backups(install_dir);
 
     let license_tmp = install_dir.join(format!(".modelprepper-license-{}", Uuid::new_v4()));
-    copy_synced(extracted_license, &license_tmp)?;
-    let license_dest = install_dir.join("modelprepper.LICENSE");
-    if let Err(error) = replace_file(&license_tmp, &license_dest) {
+    if let Err(error) = copy_synced(extracted_license, &license_tmp) {
         let _ = fs::remove_file(&license_tmp);
         return Err(error);
     }
 
     let suffix = if cfg!(windows) { ".exe" } else { "" };
     let candidate = install_dir.join(format!(".modelprepper-update-{}{suffix}", Uuid::new_v4()));
-    if let Err(error) = copy_synced(extracted_bin, &candidate) {
+    if let Err(error) =
+        copy_synced(extracted_bin, &candidate).and_then(|()| set_executable_mode(&candidate))
+    {
         let _ = fs::remove_file(&candidate);
-        return Err(error);
-    }
-    if let Err(error) = set_executable_mode(&candidate) {
-        let _ = fs::remove_file(&candidate);
+        let _ = fs::remove_file(&license_tmp);
         return Err(error);
     }
 
@@ -1124,16 +1183,19 @@ fn install_verified_files(
             let backup = install_dir.join(format!(".modelprepper-old-{}.exe", Uuid::new_v4()));
             fs::rename(destination, &backup).map_err(|error| {
                 let _ = fs::remove_file(&candidate);
+                let _ = fs::remove_file(&license_tmp);
                 Error::new("update_io_failed", error.to_string())
             })?;
             if let Err(error) = fs::rename(&candidate, destination) {
                 let _ = fs::rename(&backup, destination);
                 let _ = fs::remove_file(&candidate);
+                let _ = fs::remove_file(&license_tmp);
                 return Err(Error::new("update_io_failed", error.to_string()));
             }
             let _ = fs::remove_file(&backup);
         } else if let Err(error) = fs::rename(&candidate, destination) {
             let _ = fs::remove_file(&candidate);
+            let _ = fs::remove_file(&license_tmp);
             return Err(Error::new("update_io_failed", error.to_string()));
         }
     }
@@ -1141,22 +1203,21 @@ fn install_verified_files(
     {
         if let Err(error) = fs::rename(&candidate, destination) {
             let _ = fs::remove_file(&candidate);
+            let _ = fs::remove_file(&license_tmp);
             return Err(Error::new("update_io_failed", error.to_string()));
         }
     }
-    Ok(())
-}
 
-fn replace_file(source: &Path, destination: &Path) -> Result<()> {
-    #[cfg(windows)]
-    {
-        if destination.exists() {
-            fs::remove_file(destination)
-                .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
-        }
+    let license_dest = install_dir.join("modelprepper.LICENSE");
+    if let Err(error) = fs::rename(&license_tmp, &license_dest) {
+        let _ = fs::remove_file(&license_tmp);
+        return Err(Error::new("update_io_failed", error.to_string()));
     }
-    fs::rename(source, destination)
-        .map_err(|error| Error::new("update_io_failed", error.to_string()))
+    #[cfg(unix)]
+    if let Ok(dir) = File::open(install_dir) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 fn copy_synced(source: &Path, destination: &Path) -> Result<()> {

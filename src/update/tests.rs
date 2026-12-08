@@ -837,20 +837,22 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
         "version_mismatch"
     );
 
-    // Text renderer covers all status tones and optional fields.
-    for status in [
-        "updated",
-        "up_to_date",
-        "update_available",
-        "source_checkout",
-        "cancelled",
+    // Text renderer covers all status tones, prerelease fields, and optional fields.
+    for (status, prerelease, tag) in [
+        ("updated", false, Some("v0.2.0")),
+        ("up_to_date", false, Some("v0.2.0")),
+        ("update_available", false, Some("v0.2.0")),
+        ("update_available", true, Some("v0.2.0-rc.1")),
+        ("update_available", true, None),
+        ("source_checkout", false, None),
+        ("cancelled", false, Some("v0.2.0")),
     ] {
         let sample = UpdateReport {
             schema_version: 1,
             status,
             current_version: "0.1.0".into(),
             target_version: Some("0.2.0".into()),
-            target_tag: Some("v0.2.0".into()),
+            target_tag: tag.map(str::to_owned),
             release_url: Some(
                 "https://github.com/blisspixel/ModelPrepper/releases/tag/v0.2.0".into(),
             ),
@@ -859,7 +861,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
             sha512: Some("b".repeat(128)),
             update_available: status != "up_to_date",
             updated: status == "updated",
-            prerelease: false,
+            prerelease,
             network_contact: status != "source_checkout",
             installed_path: Some(installed.clone()),
             guidance: Some("guidance".into()),
@@ -867,6 +869,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
         let rendered = crate::present::render_update(&sample, false, 80);
         assert!(rendered.contains(status), "{rendered}");
         assert!(rendered.contains("0.1.0"), "{rendered}");
+        assert!(rendered.contains("sha512"), "{rendered}");
     }
 
     // URL policy, confirmation parser, version parser, and checksum edge cases.
@@ -901,6 +904,60 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
     assert!(ReleaseVersion::parse_tag("v1.a.0").is_err());
     assert!(ReleaseVersion::parse_tag("v999999999999999999999999.0.0").is_err());
     assert!(ReleaseVersion::parse_tag("v1.0.0-bad!").is_err());
+    assert!(ReleaseVersion::parse_tag("v1.0.0-01").is_err());
+    assert!(ReleaseVersion::parse_tag("v1.0.0-rc.01").is_err());
+    assert!(ReleaseVersion::parse_tag("v1.0.0-0a").is_ok());
+
+    // Multi-header Content-Encoding bypass, duplicate Location, and malicious html_url fail closed.
+    let server = Server::new(vec![response(
+        200,
+        "Content-Encoding: identity\r\nContent-Encoding: gzip\r\n",
+        &release_json("v0.2.0", false, false),
+    )]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    assert_eq!(
+        fetch_release(&base, &http, None).unwrap_err().code,
+        "unexpected_encoding"
+    );
+    server.finish();
+
+    let server = Server::new(vec![response(302, "Location: /a\r\nLocation: /b\r\n", b"")]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    assert_eq!(
+        fetch_release(&base, &http, None).unwrap_err().code,
+        "invalid_redirect"
+    );
+    server.finish();
+
+    for bad_html in [
+        "http://github.com/blisspixel/ModelPrepper/releases/tag/v0.2.0",
+        "https://evil.example/blisspixel/ModelPrepper/releases/tag/v0.2.0",
+        "https://github.com/other/repo/releases/tag/v0.2.0",
+        "https://github.com/blisspixel/ModelPrepper/releases/tag/v0.2.0\x1b[31m",
+        "https://github.com:8443/blisspixel/ModelPrepper/releases/tag/v0.2.0",
+        "https://user@github.com/blisspixel/ModelPrepper/releases/tag/v0.2.0",
+        "https://user:pass@github.com/blisspixel/ModelPrepper/releases/tag/v0.2.0",
+    ] {
+        let body = serde_json::json!({
+            "tag_name": "v0.2.0",
+            "html_url": bad_html,
+            "prerelease": false,
+            "draft": false
+        })
+        .to_string()
+        .into_bytes();
+        let server = Server::new(vec![response(200, "", &body)]);
+        let base = Url::parse(&server.origin).unwrap();
+        let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+        assert_eq!(
+            fetch_release(&base, &http, None).unwrap_err().code,
+            "release_invalid",
+            "bad html_url {bad_html}"
+        );
+        server.finish();
+    }
     let d512 = "b".repeat(128);
     assert_eq!(
         parse_sha512sums(&format!("\nignored line\n{d512}  f.tar.gz\n"), "f.tar.gz").unwrap(),
@@ -976,6 +1033,10 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 .unwrap_err()
                 .code,
             "archive_invalid"
+        );
+        assert_eq!(
+            resolve_tool(&["/definitely/missing/tar"], "tar"),
+            PathBuf::from("tar")
         );
     }
 }

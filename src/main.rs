@@ -22,6 +22,7 @@ fn main() -> ExitCode {
         columns: terminal_columns(),
     };
     let pretty = cli.pretty || stdout_tty;
+    let err_pretty = cli.pretty || stderr_tty;
     let force_json = cli.json;
     let error_color = color_enabled(cli.color, stderr_tty);
     match execute_in(cli, view) {
@@ -36,7 +37,7 @@ fn main() -> ExitCode {
         Err(error) => {
             if force_json || !stderr_tty {
                 let value = serde_json::json!({"schema_version": 1, "error": error});
-                match write_json(io::stderr().lock(), &value, pretty) {
+                match write_json(io::stderr().lock(), &value, err_pretty) {
                     Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
                     _ => ExitCode::FAILURE,
                 }

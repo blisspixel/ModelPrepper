@@ -9,26 +9,37 @@ fn normalized(text: &str) -> String {
 pub fn matches(license: &str, text: &str) -> bool {
     match license {
         "apache-2.0" => {
+            let standard = normalized(APACHE);
             let input = normalized(text);
-            if input == normalized(APACHE) {
+            if input == standard {
                 return true;
+            }
+            // Replacing one <=160-char copyright line (up to 640 UTF-8 bytes) cannot reconcile vastly different lengths.
+            if input.len() < standard.len().saturating_sub(64) || input.len() > standard.len() + 640
+            {
+                return false;
             }
             // The appendix explicitly permits filling its copyright example.
             // Replacing one complete line must restore the entire standard text.
+            let mut candidates = 0usize;
             text.lines().any(|line| {
                 let Some(field) = line.trim().strip_prefix("Copyright ") else {
                     return false;
                 };
                 let bytes = field.as_bytes();
-                bytes.len() > 5
+                if !(bytes.len() > 5
                     && bytes[..4].iter().all(u8::is_ascii_digit)
                     && bytes[4] == b' '
-                    && field[5..].chars().count() <= 160
-                    && normalized(&text.replacen(
-                        line,
-                        "Copyright [yyyy] [name of copyright owner]",
-                        1,
-                    )) == normalized(APACHE)
+                    && field[5..].chars().count() <= 160)
+                {
+                    return false;
+                }
+                candidates += 1;
+                if candidates > 8 {
+                    return false;
+                }
+                normalized(&text.replacen(line, "Copyright [yyyy] [name of copyright owner]", 1))
+                    == standard
             })
         }
         "mit" => {
@@ -53,5 +64,29 @@ pub fn matches(license: &str, text: &str) -> bool {
             header_valid && normalized(&text[start..]) == normalized(standard)
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_repeated_copyright_input_fails_fast_without_dos() {
+        let payload = "Copyright 2026 a\n".repeat(10_000);
+        assert!(!matches("apache-2.0", &payload));
+        assert!(matches("apache-2.0", APACHE));
+        let filled = APACHE.replace(
+            "Copyright [yyyy] [name of copyright owner]",
+            "Copyright 2026 Example Org",
+        );
+        assert!(matches("apache-2.0", &filled));
+        // Over 8 candidate copyright lines inside an Apache-sized document fails cleanly.
+        let many_lines = format!(
+            "{}{}",
+            "Copyright 2026 Fake Org\n".repeat(10),
+            &APACHE[..APACHE.len() - 200]
+        );
+        assert!(!matches("apache-2.0", &many_lines));
     }
 }

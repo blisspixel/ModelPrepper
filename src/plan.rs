@@ -383,7 +383,7 @@ fn build_selected_gguf(
 fn admitted(file: &SourceFile) -> bool {
     let path = file.path.to_ascii_lowercase();
     let name = path.rsplit('/').next().unwrap_or_default();
-    let extension = name.rsplit('.').next().unwrap_or_default();
+    let extension = name.rsplit_once('.').map_or("", |(_, ext)| ext);
     if matches!(
         extension,
         "py" | "bin"
@@ -410,7 +410,7 @@ fn admitted(file: &SourceFile) -> bool {
         Role::Tokenizer => matches!(extension, "json" | "model" | "txt"),
         Role::Template => matches!(extension, "jinja" | "json"),
         Role::License | Role::Notice => {
-            name == "license" || name == "notice" || matches!(extension, "txt" | "md")
+            matches!(name, "license" | "notice" | "copying") || matches!(extension, "txt" | "md")
         }
         Role::Documentation => extension == "md",
         Role::Other | Role::Projector => false,
@@ -563,8 +563,9 @@ fn resolve_gguf_selection(inventory: &Inventory, requested: &[String]) -> Resolv
             .files
             .iter()
             .filter(|file| {
-                split_parts(&file.path)
-                    .is_some_and(|split| split.prefix == prefix && split.count == count)
+                is_gguf_candidate(file)
+                    && split_parts(&file.path)
+                        .is_some_and(|split| split.prefix == prefix && split.count == count)
             })
             .collect();
         let mut indexes: Vec<u32> = members
@@ -573,8 +574,9 @@ fn resolve_gguf_selection(inventory: &Inventory, requested: &[String]) -> Resolv
             .collect();
         indexes.sort_unstable();
         indexes.dedup();
-        let complete =
-            indexes.len() == count as usize && (1..=count).all(|index| indexes.contains(&index));
+        let complete = members.len() == count as usize
+            && indexes.len() == count as usize
+            && (1..=count).all(|index| indexes.contains(&index));
         if !complete {
             blockers.push(Blocker::IncompleteGgufSet);
             continue;
@@ -599,24 +601,33 @@ fn is_gguf_candidate(file: &SourceFile) -> bool {
 }
 
 /// License and notice bytes travel with a successful GGUF selection. The
-/// operator cannot name them with `--select`. A root `NOTICE` kept as `other`
-/// still counts. Nested paths and `..` do not.
+/// operator cannot name them with `--select`. Safe nested `Role::License` and
+/// `Role::Notice` paths verified by the resolver travel as well, while the
+/// `Role::Other` fallback stays root-only.
 fn is_carried_rights(file: &SourceFile) -> bool {
-    if file.path.starts_with('/') || file.path.split(['/', '\\']).any(|part| part == "..") {
+    if file.path.starts_with('/')
+        || file.path.contains('\\')
+        || file.path.split('/').any(|part| part == "..")
+    {
         return false;
     }
     if matches!(file.role, Role::License | Role::Notice) {
         return true;
     }
-    let name = file
-        .path
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(file.path.as_str())
-        .to_ascii_lowercase();
+    if file.path.contains('/') {
+        return false;
+    }
+    let name = file.path.to_ascii_lowercase();
     matches!(
         name.as_str(),
-        "license" | "license.txt" | "license.md" | "notice" | "notice.txt" | "notice.md"
+        "license"
+            | "license.txt"
+            | "license.md"
+            | "copying"
+            | "copying.txt"
+            | "notice"
+            | "notice.txt"
+            | "notice.md"
     )
 }
 
@@ -698,12 +709,12 @@ pub(crate) fn quantization_label(path: &str) -> String {
     if let Some(of) = lower_stem.rfind("-of-")
         && let Some(dash) = lower_stem[..of].rfind('-')
     {
-        let count_ok = lower_stem[of + 4..]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit());
-        let index_ok = lower_stem[dash + 1..of]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit());
+        let count_part = &lower_stem[of + 4..];
+        let index_part = &lower_stem[dash + 1..of];
+        let count_ok =
+            !count_part.is_empty() && count_part.bytes().all(|byte| byte.is_ascii_digit());
+        let index_ok =
+            !index_part.is_empty() && index_part.bytes().all(|byte| byte.is_ascii_digit());
         if count_ok && index_ok && dash > 0 {
             stem = &stem[..dash];
         }
@@ -715,7 +726,7 @@ fn find_quant(stem: &str) -> Option<String> {
     let lower = stem.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut best = None;
-    for start in 0..bytes.len() {
+    for (start, _) in lower.char_indices() {
         let Some(len) = quant_at(&lower[start..]) else {
             continue;
         };
@@ -1276,5 +1287,63 @@ mod tests {
         .unwrap();
         assert!(has(&q6, Blocker::IncompleteGgufSet));
         assert_eq!(q6.payload_bytes, 0);
+
+        // Nested Role::License is carried in selected-gguf-v1, root COPYING is admitted in
+        // publisher-safetensors-v1, and non-ASCII quantization names do not panic.
+        let nested_license_files = vec![
+            gguf("model-Q4_K_M.gguf", 40, Role::Weight),
+            SourceFile {
+                path: "vendor/COPYING.txt".into(),
+                size_bytes: 12,
+                upstream_hash: Some(UpstreamHash {
+                    algorithm: HashAlgorithm::Sha256,
+                    value: "ef".repeat(32),
+                }),
+                role: Role::License,
+                required: true,
+            },
+        ];
+        let mut nested_inv = inventory(nested_license_files, None);
+        nested_inv.license.paths = vec!["vendor/COPYING.txt".into()];
+        let carried = build_plan_selecting(
+            &config("selected-gguf-v1"),
+            &nested_inv,
+            u64::MAX,
+            &["model-Q4_K_M.gguf".into()],
+        )
+        .unwrap();
+        assert!(
+            carried
+                .selected_files
+                .iter()
+                .any(|file| file.path == "vendor/COPYING.txt")
+        );
+        assert!(admitted(&SourceFile {
+            path: "COPYING".into(),
+            size_bytes: 10,
+            upstream_hash: None,
+            role: Role::License,
+            required: true,
+        }));
+        assert_eq!(quantization_label("modèle-Q4_K_M.gguf"), "Q4_K_M");
+        for (path, role, expected) in [
+            ("/LICENSE", Role::License, false),
+            ("dir\\LICENSE", Role::License, false),
+            ("../LICENSE", Role::License, false),
+            ("nested/NOTICE", Role::Other, false),
+            ("COPYING", Role::Other, true),
+        ] {
+            assert_eq!(
+                is_carried_rights(&SourceFile {
+                    path: path.into(),
+                    size_bytes: 1,
+                    upstream_hash: None,
+                    role,
+                    required: false,
+                }),
+                expected,
+                "path {path}"
+            );
+        }
     }
 }
