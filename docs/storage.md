@@ -63,9 +63,9 @@ Use transactional reservations to prevent overcommitting final capacity. Reconci
 
 ## Transfer budget
 
-max_transfer_bytes_per_period counts accepted HTTP response body bytes, including retries and metadata fetches; it is not a promise about total wire overhead. A separate logical admission limit bounds planned new payload.
+The current implemented ledger (`period_charges`) bounds admitted payload bytes once per plan per UTC week touched; actual wire/response body bytes, retries, and metadata fetches are not yet charged by that ledger. Because the window is a Monday-anchored UTC calendar week, two plans started across the Sunday 23:59:59 / Monday 00:00:00 UTC boundary can each admit up to the weekly ceiling (`2C` across a seven-day span). The scheduled systemd and Task Scheduler timers also cap one run at 12 hours, so a single all-or-nothing file must finish within that window to commit a checkpoint.
 
-Reserve estimated remaining payload before starting. Runtime counting stops transfers at the cap, subject to a documented bounded buffer allowance. Persist counters/checkpoints and recover conservatively after a crash. Protocol overhead is excluded and must be stated.
+Target wire-byte accounting: `max_transfer_bytes_per_period` should reserve remaining unstaged payload before starting and record actual accepted HTTP response body bytes (including retries) per attempt so wire overhead stays observable. Protocol overhead is excluded and must be stated.
 
 The default period is a UTC calendar week. Configuration specifies the boundary. Reset a period's transfer allowance without forgetting unfinished work or its storage reservation.
 
