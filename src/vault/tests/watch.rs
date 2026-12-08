@@ -203,12 +203,14 @@ fn reserved(config: &crate::Config, plan: &str) -> PathBuf {
 }
 
 fn published(config: &crate::Config, revision: &str) -> PathBuf {
-    config.volumes[0]
-        .path
-        .join("preserved")
-        .join("example")
-        .join("model")
-        .join(revision)
+    let names: Vec<&str> = bodies().into_iter().map(|(name, _, _)| name).collect();
+    let selection = super::super::adoption::selection_id("transformers-safetensors-v1", &names);
+    super::super::adoption::selection_publish_dir(
+        &config.volumes[0].path,
+        "example/model",
+        revision,
+        &selection,
+    )
 }
 
 fn assert_closed(report: &WatchReport) {

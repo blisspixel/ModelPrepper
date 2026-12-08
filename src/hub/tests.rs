@@ -545,16 +545,14 @@ fn a_projector_is_not_a_weight_and_the_declared_base_is_not_resolved() {
         .unwrap();
     assert_eq!(quant.role, Role::Weight);
     assert!(quant.required);
-    assert_eq!(
-        resolved
-            .inventory
-            .files
-            .iter()
-            .find(|file| file.path == "nested/mmproj-F16.gguf")
-            .unwrap()
-            .role,
-        Role::Other
-    );
+    let nested = resolved
+        .inventory
+        .files
+        .iter()
+        .find(|file| file.path == "nested/mmproj-F16.gguf")
+        .unwrap();
+    assert_eq!(nested.role, Role::Projector);
+    assert!(!nested.required);
     let base = resolved.inventory.base.as_ref().unwrap();
     assert_eq!(base.repo_id, "Qwen/Qwen3.8-27B");
     assert!(base.revision.is_none());
@@ -587,7 +585,8 @@ fn role_selection_is_narrow_and_all_license_paths_are_evidence() {
         ("pytorch_model.bin", Role::Other),
         ("mmproj-BF16.gguf", Role::Projector),
         ("model-Q4_K_M.gguf", Role::Weight),
-        ("nested/mmproj-BF16.gguf", Role::Other),
+        ("nested/mmproj-BF16.gguf", Role::Projector),
+        ("Q8_0/model-Q8_0-00001-of-00002.gguf", Role::Weight),
     ] {
         assert_eq!(classify(path), role);
     }

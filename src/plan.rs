@@ -592,7 +592,8 @@ fn resolve_gguf_selection(inventory: &Inventory, requested: &[String]) -> Resolv
 }
 
 fn is_gguf_candidate(file: &SourceFile) -> bool {
-    !file.path.contains('/')
+    !file.path.starts_with('/')
+        && !file.path.split(['/', '\\']).any(|part| part == "..")
         && file.path.to_ascii_lowercase().ends_with(".gguf")
         && matches!(file.role, Role::Weight | Role::Projector)
 }
@@ -647,7 +648,10 @@ struct SplitParts {
 }
 
 fn split_parts(path: &str) -> Option<SplitParts> {
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let (dir, name) = match path.rsplit_once('/') {
+        Some((dir, name)) => (Some(dir.to_ascii_lowercase()), name),
+        None => (None, path),
+    };
     let lower = name.to_ascii_lowercase();
     let stem = lower.strip_suffix(".gguf")?;
     let of = stem.rfind("-of-")?;
@@ -670,8 +674,12 @@ fn split_parts(path: &str) -> Option<SplitParts> {
     if index == 0 || count == 0 || index > count {
         return None;
     }
+    let prefix = match dir {
+        Some(dir) => format!("{dir}/{prefix}"),
+        None => prefix.to_owned(),
+    };
     Some(SplitParts {
-        prefix: prefix.to_owned(),
+        prefix,
         index,
         count,
     })
@@ -1218,5 +1226,55 @@ mod tests {
         assert!(has(&projector, Blocker::MissingRequiredRole));
         assert_eq!(projector.payload_bytes, 1);
         assert_eq!(projector.selected_files[0].role, Role::Projector);
+    }
+
+    #[test]
+    fn subfolder_split_gguf_sets_are_selectable_and_grouped_by_directory() {
+        let files = vec![
+            gguf("Q8_0/model-Q8_0-00001-of-00002.gguf", 40, Role::Weight),
+            gguf("Q8_0/model-Q8_0-00002-of-00002.gguf", 30, Role::Weight),
+            gguf("Q6_K/model-Q8_0-00001-of-00002.gguf", 20, Role::Weight),
+            SourceFile {
+                path: "LICENSE".into(),
+                size_bytes: 5,
+                upstream_hash: Some(UpstreamHash {
+                    algorithm: HashAlgorithm::Sha256,
+                    value: "ef".repeat(32),
+                }),
+                role: Role::License,
+                required: true,
+            },
+        ];
+        let inv = inventory(files, None);
+        let q8 = build_plan_selecting(
+            &config("selected-gguf-v1"),
+            &inv,
+            u64::MAX,
+            &["Q8_0/model-Q8_0-00001-of-00002.gguf".into()],
+        )
+        .unwrap();
+        assert!(!has(&q8, Blocker::UnknownGgufSelection));
+        assert!(!has(&q8, Blocker::IncompleteGgufSet));
+        assert_eq!(q8.payload_bytes, 75);
+        assert_eq!(
+            q8.selected_files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "LICENSE",
+                "Q8_0/model-Q8_0-00001-of-00002.gguf",
+                "Q8_0/model-Q8_0-00002-of-00002.gguf",
+            ]
+        );
+        let q6 = build_plan_selecting(
+            &config("selected-gguf-v1"),
+            &inv,
+            u64::MAX,
+            &["Q6_K/model-Q8_0-00001-of-00002.gguf".into()],
+        )
+        .unwrap();
+        assert!(has(&q6, Blocker::IncompleteGgufSet));
+        assert_eq!(q6.payload_bytes, 0);
     }
 }
