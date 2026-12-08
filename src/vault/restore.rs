@@ -190,17 +190,7 @@ pub(crate) fn replica_with(
         if !bundle_bytes_compatible(&existing_bytes, &bundle_bytes) {
             return Err(conflict());
         }
-        let sweep_files = if bundle
-            .files
-            .iter()
-            .filter(|file| file.sha512.is_some())
-            .count()
-            > existing_copy
-                .files
-                .iter()
-                .filter(|file| file.sha512.is_some())
-                .count()
-        {
+        let sweep_files = if bundle.files.iter().any(|file| file.sha512.is_some()) {
             &bundle.files
         } else {
             &existing_copy.files

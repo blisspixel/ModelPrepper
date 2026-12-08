@@ -932,10 +932,13 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
     server.finish();
 
     for bad_html in [
+        "http://github.com/blisspixel/ModelPrepper/releases/tag/v0.2.0",
+        "https://evil.example/blisspixel/ModelPrepper/releases/tag/v0.2.0",
         "https://github.com/other/repo/releases/tag/v0.2.0",
         "https://github.com/blisspixel/ModelPrepper/releases/tag/v0.2.0\x1b[31m",
         "https://github.com:8443/blisspixel/ModelPrepper/releases/tag/v0.2.0",
         "https://user@github.com/blisspixel/ModelPrepper/releases/tag/v0.2.0",
+        "https://user:pass@github.com/blisspixel/ModelPrepper/releases/tag/v0.2.0",
     ] {
         let body = serde_json::json!({
             "tag_name": "v0.2.0",

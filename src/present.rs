@@ -2187,11 +2187,18 @@ mod tests {
         );
         assert!(!json_err.contains("config init"), "{json_err}");
         let ansi_err = error_text(
-            &Error::new("invalid_usage", "\x1b[31mspoof\x1b[0m"),
+            &Error::new(
+                "invalid_usage",
+                "\x1b[31m\u{061C}\u{200E}\u{200F}\u{202E}\u{2066}spoof\x1b[0m",
+            ),
             false,
             80,
         );
         assert!(!ansi_err.contains('\x1b'), "{ansi_err}");
+        assert!(!ansi_err.contains('\u{202E}'), "{ansi_err}");
+        assert!(!ansi_err.contains('\u{2066}'), "{ansi_err}");
+        assert_eq!(plural(1, "file", "files"), "1 file");
+        assert_eq!(plural(2, "file", "files"), "2 files");
         assert_eq!(
             display_path(std::path::Path::new(r"\\?\C:\Vault\models")),
             r"C:\Vault\models"
@@ -2357,6 +2364,12 @@ mod tests {
         let colored = render_adoption(&adoption, true, 80);
         assert!(colored.contains("\u{1b}[32mpreserved\u{1b}[0m"));
         assert!(!colored.contains("\u{1b}[32mexample"));
+        let mut moved = adoption;
+        moved.moved = true;
+        moved.file_count = 1;
+        let moved_text = render_adoption(&moved, false, 80);
+        assert!(moved_text.contains("moved"), "{moved_text}");
+        assert!(moved_text.contains("1 file"), "{moved_text}");
     }
 
     #[test]
@@ -2445,7 +2458,12 @@ mod tests {
                 );
                 assert!(text.contains("next:"), "{text}");
             }
-            for decision in [Decision::Pending, Decision::Approved, Decision::Rejected] {
+            for (decision, policy_current, lic_status) in [
+                (Decision::Pending, true, EvidenceStatus::Matched),
+                (Decision::Pending, false, EvidenceStatus::Unreviewed),
+                (Decision::Approved, true, EvidenceStatus::Matched),
+                (Decision::Rejected, true, EvidenceStatus::Matched),
+            ] {
                 let text = render_proposal(
                     &Proposal {
                         schema_version: 1,
@@ -2454,7 +2472,7 @@ mod tests {
                         created_at: 0,
                         observed_available_bytes: 1,
                         decided_at: None,
-                        policy_current: true,
+                        policy_current,
                         transfer_authorized: false,
                         review: crate::vault::SourceReview {
                             schema_version: 1,
@@ -2463,7 +2481,7 @@ mod tests {
                             volume_id: "volume".into(),
                             volume_label: "primary".into(),
                             policy_digest: "abc".into(),
-                            inventory: inventory(EvidenceStatus::Matched),
+                            inventory: inventory(lic_status),
                             evidence: Vec::new(),
                             selected_files: vec![file.clone()],
                             excluded_files: Vec::new(),
@@ -2612,6 +2630,28 @@ mod tests {
             differ_text.contains("\u{1b}[31mdiffer\u{1b}[0m"),
             "{differ_text}"
         );
+
+        let mut sched_report = crate::schedule::ScheduleReport {
+            schema_version: 1,
+            action: "removed".into(),
+            host: crate::schedule::Host::Systemd,
+            command: Vec::new(),
+            config: String::new(),
+            stage: String::new(),
+            working_directory: String::new(),
+            timezone: String::new(),
+            calendar: String::new(),
+            process_limit: String::new(),
+            preview: String::new(),
+            files: Vec::new(),
+            enable: Vec::new(),
+            remove: Vec::new(),
+            transfer_authorized: false,
+            workspace_bytes: None,
+        };
+        assert!(render_schedule(&sched_report, true, 80).contains("schedule preview"));
+        sched_report.action = "absent".into();
+        assert!(render_schedule(&sched_report, true, 80).contains("absent"));
 
         let mut runtime = crate::runtime::RuntimeInventory {
             schema_version: 2,

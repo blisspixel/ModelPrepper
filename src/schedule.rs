@@ -1124,6 +1124,34 @@ mod tests {
             })
             .is_err()
         );
+        assert!(
+            preview(&SchedulePlan {
+                config: host_path("/tmp/a/../b"),
+                ..plan(Host::Systemd, &host_path("/tmp/prep"))
+            })
+            .is_err()
+        );
+        assert!(
+            preview(&SchedulePlan {
+                working_directory: host_path("/tmp/trailing\\"),
+                ..plan(Host::Systemd, &host_path("/tmp/prep"))
+            })
+            .is_err()
+        );
+        #[cfg(unix)]
+        {
+            let link_tmp = tempfile::tempdir().unwrap();
+            let real_dir = link_tmp.path().join("real");
+            fs::create_dir_all(&real_dir).unwrap();
+            let link_dir = link_tmp.path().join("link-dir");
+            std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+            assert!(write_unit(&link_dir.join("unit.service"), "body").is_err());
+            let target_file = real_dir.join("target");
+            fs::write(&target_file, "x").unwrap();
+            let link_file = real_dir.join("link.service");
+            std::os::unix::fs::symlink(&target_file, &link_file).unwrap();
+            assert!(write_unit(&link_file, "body").is_err());
+        }
         assert_eq!(
             current_host(),
             if cfg!(windows) {

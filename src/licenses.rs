@@ -81,5 +81,12 @@ mod tests {
             "Copyright 2026 Example Org",
         );
         assert!(matches("apache-2.0", &filled));
+        // Over 8 candidate copyright lines inside an Apache-sized document fails cleanly.
+        let many_lines = format!(
+            "{}{}",
+            "Copyright 2026 Fake Org\n".repeat(10),
+            &APACHE[..APACHE.len() - 200]
+        );
+        assert!(!matches("apache-2.0", &many_lines));
     }
 }

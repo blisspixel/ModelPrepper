@@ -1326,5 +1326,24 @@ mod tests {
             required: true,
         }));
         assert_eq!(quantization_label("modèle-Q4_K_M.gguf"), "Q4_K_M");
+        for (path, role, expected) in [
+            ("/LICENSE", Role::License, false),
+            ("dir\\LICENSE", Role::License, false),
+            ("../LICENSE", Role::License, false),
+            ("nested/NOTICE", Role::Other, false),
+            ("COPYING", Role::Other, true),
+        ] {
+            assert_eq!(
+                is_carried_rights(&SourceFile {
+                    path: path.into(),
+                    size_bytes: 1,
+                    upstream_hash: None,
+                    role,
+                    required: false,
+                }),
+                expected,
+                "path {path}"
+            );
+        }
     }
 }

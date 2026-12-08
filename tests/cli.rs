@@ -1087,4 +1087,30 @@ fn every_command_help_separates_global_options_after_local_options() {
         assert!(cli.json && cli.quiet && cli.pretty);
         assert!(matches!(cli.color, ColorMode::Never));
     }
+
+    // `proposals list` accepts --config after the subcommand and reports missing --config clearly.
+    let missing_cfg = binary(&["proposals", "list"]);
+    assert!(!missing_cfg.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&missing_cfg.stderr).unwrap();
+    assert_eq!(err["error"]["code"], "invalid_usage");
+
+    // `kit` rejects directory and missing evidence paths safely without reading outside kit_dir.
+    let kit_dir = tempfile::tempdir().unwrap();
+    fs::create_dir(kit_dir.path().join("as-dir")).unwrap();
+    let kit_file = kit_dir.path().join("kit.toml");
+    fs::write(
+        &kit_file,
+        "schema_version = 1\n\n[[text]]\nrepo_id = \"example/a\"\nrevision = \"0123456789abcdef0123456789abcdef01234567\"\nrepresentation = \"original\"\nevidence = \"as-dir\"\n\n[[coding]]\nrepo_id = \"example/b\"\nrevision = \"0123456789abcdef0123456789abcdef01234567\"\nrepresentation = \"original\"\nevidence = \"missing.json\"\n",
+    )
+    .unwrap();
+    let kit_out = binary(&[
+        "kit",
+        "--config",
+        "examples/config.toml",
+        "--kit",
+        kit_file.to_str().unwrap(),
+    ]);
+    assert!(kit_out.status.success());
+    let kit_json: serde_json::Value = serde_json::from_slice(&kit_out.stdout).unwrap();
+    assert_eq!(kit_json["supported"], true);
 }

@@ -896,5 +896,16 @@ mod tests {
         assert!(report.models.is_empty(), "{report:?}");
         assert!(report.message.contains("manifests"));
         assert!(!fs::read(hidden.join("latest")).unwrap().is_empty());
+
+        // A top-level Ollama store path that is itself a symlink/junction is refused.
+        let linked_store = root.path().join("linked-store");
+        point_directory(&linked_store, &outside);
+        let linked_report = inventory(std::slice::from_ref(&linked_store), None).unwrap();
+        assert!(linked_report.models.is_empty());
+        assert!(
+            linked_report
+                .message
+                .contains("not an Ollama models directory")
+        );
     }
 }
