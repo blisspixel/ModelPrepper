@@ -9,6 +9,7 @@ Setup:
   catalog-backup  Save a consistent, standalone SQLite copy of the private
                   catalog
   status          Inspect catalog, preserved copies, and disk identities offline
+  update          Check GitHub Releases or install a verified native update
 
 Review a source:
   resolve         Resolve a public model to a pinned commit and inspect its

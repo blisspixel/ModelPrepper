@@ -291,16 +291,20 @@ fn adoption_recovery_bundle(
             return Err(conflict());
         }
         crate::verify::metadata_nofollow(root, &item.path)?;
-        let sha = adoption::matched_sha256(&crate::verify::local_path(root, &item.path), item)?
-            .filter(|sha| sha == &expected.sha256)
-            .ok_or_else(|| Error::new("hash_mismatch", format!("{} hash_mismatch", item.path)))?;
+        let (sha256, sha512) =
+            adoption::matched_digests(&crate::verify::local_path(root, &item.path), item)?
+                .filter(|(sha, _)| sha == &expected.sha256)
+                .ok_or_else(|| {
+                    Error::new("hash_mismatch", format!("{} hash_mismatch", item.path))
+                })?;
         total = total
             .checked_add(item.size_bytes)
             .ok_or_else(|| Error::new("size_overflow", "replica size exceeds u64 capacity"))?;
         files.push(seal::BundleFile {
             path: item.path.clone(),
             size_bytes: item.size_bytes,
-            sha256: sha,
+            sha256,
+            sha512: Some(sha512),
             upstream_hash: item.upstream_hash.clone(),
         });
     }
@@ -965,7 +969,7 @@ fn inspect(root: &Path, label: &str, bundle_path: &Path) -> Result<Found> {
     {
         return Err(conflict());
     }
-    sweep(directory, &files)?;
+    sweep_published(directory, &bundle.files)?;
     let provenance = if bundle.provenance.is_empty() {
         PROVENANCE_UNRECORDED.into()
     } else {
@@ -1090,40 +1094,69 @@ fn sweep(root: &Path, files: &[ManifestFile]) -> Result<u64> {
     Ok(total)
 }
 
+fn sweep_published(root: &Path, files: &[seal::PublishedFile]) -> Result<u64> {
+    let mut total = 0_u64;
+    for file in files {
+        hash_file_digests(
+            root,
+            &file.path,
+            file.size_bytes,
+            &file.sha256,
+            file.sha512.as_deref(),
+        )?;
+        total = total
+            .checked_add(file.size_bytes)
+            .ok_or_else(|| Error::new("size_overflow", "sealed size exceeds u64 capacity"))?;
+    }
+    Ok(total)
+}
+
 fn hash_file(root: &Path, file: &ManifestFile) -> Result<()> {
-    if !safe_relative(&file.path) {
+    hash_file_digests(root, &file.path, file.size_bytes, &file.sha256, None)
+}
+
+fn hash_file_digests(
+    root: &Path,
+    rel_path: &str,
+    size_bytes: u64,
+    expected_sha256: &str,
+    expected_sha512: Option<&str>,
+) -> Result<()> {
+    if !safe_relative(rel_path) {
         return Err(Error::new(
             "hash_mismatch",
-            format!("{} hash_mismatch", file.path),
+            format!("{rel_path} hash_mismatch"),
         ));
     }
     // Walk every component. A directory symlink must not make the hash read outside the tree.
-    let meta = match crate::verify::metadata_nofollow(root, &file.path)? {
+    let meta = match crate::verify::metadata_nofollow(root, rel_path)? {
         Some(meta) => meta,
         None => {
             return Err(Error::new(
                 "hash_mismatch",
-                format!("{} hash_mismatch", file.path),
+                format!("{rel_path} hash_mismatch"),
             ));
         }
     };
-    if !meta.is_file() || meta.len() != file.size_bytes {
+    if !meta.is_file() || meta.len() != size_bytes {
         return Err(Error::new(
             "hash_mismatch",
-            format!("{} hash_mismatch", file.path),
+            format!("{rel_path} hash_mismatch"),
         ));
     }
-    let path = crate::verify::local_path(root, &file.path);
+    let path = crate::verify::local_path(root, rel_path);
     let hashed = crate::integrity::hash_exact(
         File::open(&path).map_err(super::io)?,
-        file.size_bytes,
+        size_bytes,
         crate::inventory::HashAlgorithm::Sha256,
         |_| {},
     )?;
-    if hashed.sha256 != file.sha256 {
+    if hashed.sha256 != expected_sha256
+        || expected_sha512.is_some_and(|expected| expected != hashed.sha512)
+    {
         return Err(Error::new(
             "hash_mismatch",
-            format!("{} hash_mismatch", file.path),
+            format!("{rel_path} hash_mismatch"),
         ));
     }
     Ok(())

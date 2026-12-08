@@ -56,7 +56,7 @@ modelprepper update
 modelprepper update --version v0.2.0 --yes
 ```
 
-`update --check` reports the current version, the latest stable release version, and the release notes URL without downloading an archive. `update` prompts for confirmation (or requires `--yes` when non-interactive), downloads `SHA256SUMS` and the platform archive, verifies the exact SHA-256 digest, checks archive entries and `--version`, and replaces the executable only after all checks pass. Any failure or cancellation leaves the current binary untouched.
+`update --check` reports the current version, the latest stable release version, and the release notes URL without downloading an archive. `update` prompts for confirmation (or requires `--yes` when non-interactive), downloads `SHA256SUMS` (and `SHA512SUMS` when published) plus the platform archive, verifies the exact SHA-256 and SHA-512 digests, checks archive entries and `--version`, and replaces the executable only after all checks pass. Any failure or cancellation leaves the current binary untouched.
 
 The default channel reads `/releases/latest` and refuses drafts, prereleases, and the historical `v0.1.0` Windows preview tag. Pass `--version <tag>` to target a specific published tag explicitly. When run from a source checkout or Cargo build directory, `update` stays offline and prints `cargo build --locked --release` rebuild guidance.
 
@@ -78,7 +78,7 @@ Replace YOUR_DIGEST with 64 lowercase hexadecimal characters. Offline installati
 
 ## Packaging and verification
 
-scripts/package-native-release.py uses Python's standard library, verifies a native binary's version, creates a zip/tar.gz containing exactly the executable and MIT LICENSE with fixed metadata, and records SHA256SUMS. Installers retain modelprepper.LICENSE alongside the executable. Existing assets cannot be overwritten. Deterministic packaging does not claim reproducible compiler output.
+scripts/package-native-release.py uses Python's standard library, verifies a native binary's version, creates a zip/tar.gz containing exactly the executable and MIT LICENSE with fixed metadata, and records both SHA256SUMS and SHA512SUMS. Installers retain modelprepper.LICENSE alongside the executable. Existing assets cannot be overwritten. Deterministic packaging does not claim reproducible compiler output.
 
 ```text
 cargo build --locked --release

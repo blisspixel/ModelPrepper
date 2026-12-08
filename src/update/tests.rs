@@ -1,6 +1,6 @@
 use super::*;
 use crate::fixture::{Server, response};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::fs;
 use std::process::Command;
 use tempfile::TempDir;
@@ -18,6 +18,10 @@ fn release_json(tag: &str, prerelease: bool, draft: bool) -> Vec<u8> {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex_lower(&Sha256::digest(bytes))
+}
+
+fn sha512_hex(bytes: &[u8]) -> String {
+    hex_lower(&Sha512::digest(bytes))
 }
 
 fn create_test_archive(dir: &Path, target: PlatformTarget, entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -168,12 +172,15 @@ fn verified_update_installs_binary_and_license_and_cleans_stale_backups() {
         ],
     );
     let digest = sha256_hex(&archive);
+    let digest512 = sha512_hex(&archive);
     let asset = target.asset_name("v0.2.0");
     let sums = format!("{digest}  {asset}\n");
+    let sums512 = format!("{digest512}  {asset}\n");
 
     let server = Server::new(vec![
         response(200, "", &release_json("v0.2.0", false, false)),
         response(200, "", sums.as_bytes()),
+        response(200, "", sums512.as_bytes()),
         response(200, "", &archive),
     ]);
     let base = Url::parse(&server.origin).unwrap();
@@ -198,11 +205,12 @@ fn verified_update_installs_binary_and_license_and_cleans_stale_backups() {
     )
     .unwrap();
     let requests = server.finish();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 4);
     assert!(prompted);
     assert_eq!(report.status, "updated");
     assert!(report.updated);
     assert_eq!(report.sha256.as_deref(), Some(digest.as_str()));
+    assert_eq!(report.sha512.as_deref(), Some(digest512.as_str()));
     assert_eq!(fs::read(&installed).unwrap(), b"new-verified-binary");
     assert_eq!(
         fs::read(install_dir.join("modelprepper.LICENSE")).unwrap(),
@@ -245,7 +253,7 @@ fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
     assert!(cancelled.update_available);
     assert_eq!(fs::read(&installed).unwrap(), b"keep-me-intact");
 
-    // Failed SHA-256 verification
+    // Failed SHA-256 verification (legacy tag without SHA512SUMS -> 404)
     let archive = create_test_archive(
         dir.path(),
         target,
@@ -256,6 +264,7 @@ fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
     let server = Server::new(vec![
         response(200, "", &release_json("v0.2.0", false, false)),
         response(200, "", bad_sums.as_bytes()),
+        response(404, "", b""),
         response(200, "", &archive),
     ]);
     let base = Url::parse(&server.origin).unwrap();
@@ -281,12 +290,43 @@ fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
     assert_eq!(error.code, "checksum_mismatch");
     assert_eq!(fs::read(&installed).unwrap(), b"keep-me-intact");
 
-    // Failed binary --version verification
+    // Failed SHA-512 verification when SHA512SUMS is published
     let digest = sha256_hex(&archive);
     let good_sums = format!("{digest}  {asset}\n");
+    let bad_sums512 = format!("{}  {asset}\n", "0".repeat(128));
     let server = Server::new(vec![
         response(200, "", &release_json("v0.2.0", false, false)),
         response(200, "", good_sums.as_bytes()),
+        response(200, "", bad_sums512.as_bytes()),
+        response(200, "", &archive),
+    ]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+    let error = run_update_with(
+        &UpdateOptions {
+            check: false,
+            yes: true,
+            version: None,
+        },
+        "0.1.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut accept,
+        &ok_verify,
+    )
+    .unwrap_err();
+    server.finish();
+    assert_eq!(error.code, "checksum_mismatch");
+    assert_eq!(fs::read(&installed).unwrap(), b"keep-me-intact");
+
+    // Failed binary --version verification
+    let server = Server::new(vec![
+        response(200, "", &release_json("v0.2.0", false, false)),
+        response(200, "", good_sums.as_bytes()),
+        response(404, "", b""),
         response(200, "", &archive),
     ]);
     let base = Url::parse(&server.origin).unwrap();
@@ -331,6 +371,7 @@ fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
     let server = Server::new(vec![
         response(200, "", &release_json("v0.2.0", false, false)),
         response(200, "", extra_sums.as_bytes()),
+        response(404, "", b""),
         response(200, "", &extra_archive),
     ]);
     let base = Url::parse(&server.origin).unwrap();
@@ -705,8 +746,26 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                     format!("{}  {}\n", "a".repeat(64), target.asset_name("v0.2.0")).as_bytes(),
                 ),
                 response(404, "", b""),
+                response(404, "", b""),
             ],
             "release_asset_unavailable",
+        ),
+        (
+            UpdateOptions {
+                check: false,
+                yes: true,
+                version: None,
+            },
+            vec![
+                response(200, "", &release_json("v0.2.0", false, false)),
+                response(
+                    200,
+                    "",
+                    format!("{}  {}\n", "a".repeat(64), target.asset_name("v0.2.0")).as_bytes(),
+                ),
+                response(500, "", b""),
+            ],
+            "checksums_unavailable",
         ),
     ];
 
@@ -786,6 +845,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
             ),
             asset_name: Some(target.asset_name("v0.2.0")),
             sha256: Some("a".repeat(64)),
+            sha512: Some("b".repeat(128)),
             update_available: status != "up_to_date",
             updated: status == "updated",
             prerelease: false,

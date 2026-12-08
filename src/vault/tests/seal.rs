@@ -675,6 +675,13 @@ fn two_selections_from_one_revision_coexist_without_collision() {
     .unwrap();
     server.finish();
     assert!(first.path.join("modelprepper-bundle.json").is_file());
+    let first_bundle: serde_json::Value =
+        serde_json::from_slice(&fs::read(first.path.join("modelprepper-bundle.json")).unwrap())
+            .unwrap();
+    for entry in first_bundle["files"].as_array().unwrap() {
+        assert_eq!(entry["sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(entry["sha512"].as_str().unwrap().len(), 128);
+    }
 
     // Seal a second distinct selection of the SAME revision.
     let mut alt_inventory = inventory();
@@ -727,6 +734,13 @@ fn two_selections_from_one_revision_coexist_without_collision() {
     server.finish();
     assert_ne!(first.path, second.path);
     assert!(first.path.join("modelprepper-bundle.json").is_file());
+    let first_bundle: serde_json::Value =
+        serde_json::from_slice(&fs::read(first.path.join("modelprepper-bundle.json")).unwrap())
+            .unwrap();
+    for entry in first_bundle["files"].as_array().unwrap() {
+        assert_eq!(entry["sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(entry["sha512"].as_str().unwrap().len(), 128);
+    }
     assert!(second.path.join("modelprepper-bundle.json").is_file());
     assert_eq!(custody_count(&config), 2);
     assert!(

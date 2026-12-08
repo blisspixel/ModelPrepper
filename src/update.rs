@@ -6,7 +6,7 @@ use crate::{
     buffers::{APPLICATION_READ_BYTES, TLS_INPUT_BYTES, TLS_OUTPUT_BYTES},
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::cmp::Ordering;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
@@ -44,6 +44,7 @@ pub struct UpdateReport {
     pub release_url: Option<String>,
     pub asset_name: Option<String>,
     pub sha256: Option<String>,
+    pub sha512: Option<String>,
     pub update_available: bool,
     pub updated: bool,
     pub prerelease: bool,
@@ -339,7 +340,12 @@ impl ReleaseHttp {
         Ok((status, bytes))
     }
 
-    fn download_to_file(&self, url: &Url, destination: &Path, limit: u64) -> Result<String> {
+    fn download_to_file(
+        &self,
+        url: &Url,
+        destination: &Path,
+        limit: u64,
+    ) -> Result<(String, String)> {
         let mut response = self.open(url, None)?;
         let status = response.status().as_u16();
         if status != 200 {
@@ -354,7 +360,8 @@ impl ReleaseHttp {
             .open(destination)
             .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
         let mut reader = response.body_mut().as_reader();
-        let mut hasher = Sha256::new();
+        let mut sha256 = Sha256::new();
+        let mut sha512 = Sha512::new();
         let mut buf = vec![0u8; APPLICATION_READ_BYTES];
         let mut total = 0u64;
         loop {
@@ -376,11 +383,12 @@ impl ReleaseHttp {
             }
             file.write_all(&buf[..read])
                 .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
-            hasher.update(&buf[..read]);
+            sha256.update(&buf[..read]);
+            sha512.update(&buf[..read]);
         }
         file.sync_all()
             .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
-        Ok(hex_lower(&hasher.finalize()))
+        Ok((hex_lower(&sha256.finalize()), hex_lower(&sha512.finalize())))
     }
 }
 
@@ -467,6 +475,7 @@ pub(crate) fn run_update_with(
             release_url: None,
             asset_name: None,
             sha256: None,
+            sha512: None,
             update_available: false,
             updated: false,
             prerelease: false,
@@ -523,6 +532,7 @@ pub(crate) fn run_update_with(
             release_url: Some(release.html_url),
             asset_name: Some(asset_name),
             sha256: None,
+            sha512: None,
             update_available: false,
             updated: false,
             prerelease: is_preview,
@@ -542,6 +552,7 @@ pub(crate) fn run_update_with(
             release_url: Some(release.html_url),
             asset_name: Some(asset_name),
             sha256: None,
+            sha512: None,
             update_available: true,
             updated: false,
             prerelease: is_preview,
@@ -569,6 +580,7 @@ pub(crate) fn run_update_with(
                 release_url: Some(release.html_url),
                 asset_name: Some(asset_name),
                 sha256: None,
+                sha512: None,
                 update_available: true,
                 updated: false,
                 prerelease: is_preview,
@@ -598,6 +610,29 @@ pub(crate) fn run_update_with(
         .map_err(|_| Error::new("checksums_invalid", "SHA256SUMS must be UTF-8"))?;
     let expected_sha256 = parse_sha256sums(&sums_text, &asset_name)?;
 
+    let sums512_url = download_base
+        .join(&format!(
+            "/{REPO_SLUG}/releases/download/{}/SHA512SUMS",
+            release.tag_name
+        ))
+        .map_err(|error| Error::new("untrusted_url", error.to_string()))?;
+    let (sums512_status, sums512_bytes) =
+        http.get_bytes(&sums512_url, None, MAX_CHECKSUMS_BYTES)?;
+    let expected_sha512 = match sums512_status {
+        200 => {
+            let text = String::from_utf8(sums512_bytes)
+                .map_err(|_| Error::new("checksums_invalid", "SHA512SUMS must be UTF-8"))?;
+            Some(parse_sha512sums(&text, &asset_name)?)
+        }
+        404 => None,
+        status => {
+            return Err(Error::new(
+                "checksums_unavailable",
+                format!("release SHA512SUMS returned HTTP {status}"),
+            ));
+        }
+    };
+
     let work = TempBuilder::new()
         .prefix("modelprepper-update-")
         .tempdir()
@@ -609,8 +644,13 @@ pub(crate) fn run_update_with(
             release.tag_name
         ))
         .map_err(|error| Error::new("untrusted_url", error.to_string()))?;
-    let actual_sha256 = http.download_to_file(&asset_url, &archive_path, MAX_ARCHIVE_BYTES)?;
-    if actual_sha256 != expected_sha256 {
+    let (actual_sha256, actual_sha512) =
+        http.download_to_file(&asset_url, &archive_path, MAX_ARCHIVE_BYTES)?;
+    if actual_sha256 != expected_sha256
+        || expected_sha512
+            .as_deref()
+            .is_some_and(|expected| actual_sha512 != expected)
+    {
         return Err(Error::new(
             "checksum_mismatch",
             "archive checksum mismatch; existing installation was retained",
@@ -637,6 +677,7 @@ pub(crate) fn run_update_with(
         release_url: Some(release.html_url),
         asset_name: Some(asset_name),
         sha256: Some(actual_sha256),
+        sha512: Some(actual_sha512),
         update_available: true,
         updated: true,
         prerelease: is_preview,
@@ -721,6 +762,14 @@ pub(crate) fn is_source_checkout(exe_path: &Path) -> bool {
 }
 
 pub(crate) fn parse_sha256sums(text: &str, asset: &str) -> Result<String> {
+    parse_checksums(text, asset, 64)
+}
+
+pub(crate) fn parse_sha512sums(text: &str, asset: &str) -> Result<String> {
+    parse_checksums(text, asset, 128)
+}
+
+fn parse_checksums(text: &str, asset: &str, expected_hex_len: usize) -> Result<String> {
     let mut found: Option<String> = None;
     for line in text.lines() {
         if line.is_empty() {
@@ -732,7 +781,7 @@ pub(crate) fn parse_sha256sums(text: &str, asset: &str) -> Result<String> {
         if name != asset {
             continue;
         }
-        if digest.len() != 64
+        if digest.len() != expected_hex_len
             || !digest
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

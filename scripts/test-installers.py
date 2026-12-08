@@ -345,6 +345,11 @@ class InstallerTests(unittest.TestCase):
 
     def test_packaging_refuses_to_replace_existing_release_asset(self):
         before = self.archive.read_bytes()
+        sha512_manifest = (self.root / "release" / "SHA512SUMS").read_text(
+            encoding="ascii"
+        )
+        expected_sha512 = hashlib.sha512(before).hexdigest()
+        self.assertEqual(sha512_manifest, f"{expected_sha512}  {self.archive.name}\n")
         with self.assertRaises(FileExistsError):
             packager.package(BINARY, "v" + self.version, self.root / "release")
         self.assertEqual(self.archive.read_bytes(), before)

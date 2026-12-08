@@ -752,6 +752,16 @@ fn replica_refuses_a_tree_that_is_not_the_sealed_revision() {
         bytes
     };
     let flipped_hash = digest(&flipped);
+    let flipped_sha512 = {
+        use sha2::{Digest, Sha512};
+        let bytes = Sha512::digest(&flipped);
+        let mut out = String::with_capacity(128);
+        for byte in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "{byte:02x}");
+        }
+        out
+    };
     for volume in [&config.volumes[0].path, &config.volumes[1].path] {
         let bundle = sealed_bundle_file(volume, REVISION);
         let folder = bundle.parent().unwrap();
@@ -763,6 +773,21 @@ fn replica_refuses_a_tree_that_is_not_the_sealed_revision() {
                 .find(|file| file["path"] == "model.safetensors")
                 .unwrap();
             file["sha256"] = serde_json::Value::String(flipped_hash.clone());
+        });
+    }
+    // Rewriting only sha256 without matching sha512 is caught as bundle damage.
+    let sha512_caught = rebuild(&config).unwrap();
+    assert!(!sha512_caught.damaged.is_empty());
+    assert!(sha512_caught.conflicts.is_empty());
+    for volume in [&config.volumes[0].path, &config.volumes[1].path] {
+        let bundle = sealed_bundle_file(volume, REVISION);
+        rewrite_bundle(&bundle, |document| {
+            let files = document["files"].as_array_mut().unwrap();
+            let file = files
+                .iter_mut()
+                .find(|file| file["path"] == "model.safetensors")
+                .unwrap();
+            file["sha512"] = serde_json::Value::String(flipped_sha512.clone());
         });
     }
     let conflicted = rebuild(&config).unwrap();

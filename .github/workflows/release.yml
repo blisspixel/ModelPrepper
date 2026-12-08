@@ -109,7 +109,7 @@ jobs:
         with:
           pattern: release-assets-*
           path: downloaded-assets
-      - name: Assemble archives and combined SHA256SUMS
+      - name: Assemble archives and combined SHA256SUMS and SHA512SUMS
         run: |
           python3 - <<'PY'
           import hashlib, re, shutil
@@ -117,7 +117,8 @@ jobs:
 
           out = Path("dist")
           out.mkdir(parents=True, exist_ok=True)
-          entries = {}
+          entries256 = {}
+          entries512 = {}
           for root in sorted(Path("downloaded-assets").iterdir()):
               if not root.is_dir():
                   continue
@@ -125,27 +126,40 @@ jobs:
                   if item.name == "SHA256SUMS":
                       for line in item.read_text(encoding="ascii").splitlines():
                           m = re.fullmatch(r"([0-9a-f]{64})  (modelprepper-v[0-9A-Za-z._-]+\.(?:zip|tar\.gz))", line)
-                          if not m or m[2] in entries:
-                              raise SystemExit(f"Invalid or duplicate checksum line: {line}")
-                          entries[m[2]] = m[1]
+                          if not m or m[2] in entries256:
+                              raise SystemExit(f"Invalid or duplicate SHA256SUMS line: {line}")
+                          entries256[m[2]] = m[1]
+                  elif item.name == "SHA512SUMS":
+                      for line in item.read_text(encoding="ascii").splitlines():
+                          m = re.fullmatch(r"([0-9a-f]{128})  (modelprepper-v[0-9A-Za-z._-]+\.(?:zip|tar\.gz))", line)
+                          if not m or m[2] in entries512:
+                              raise SystemExit(f"Invalid or duplicate SHA512SUMS line: {line}")
+                          entries512[m[2]] = m[1]
                   else:
                       dest = out / item.name
                       if dest.exists():
                           raise SystemExit(f"Duplicate asset: {item.name}")
                       shutil.copy2(item, dest)
 
-          if len(entries) != 5:
-              raise SystemExit(f"Expected 5 platform archives, found {len(entries)}")
-          for name, expected in sorted(entries.items()):
+          if len(entries256) != 5 or set(entries256) != set(entries512):
+              raise SystemExit(f"Expected 5 matching SHA256/SHA512 archive entries, found {len(entries256)}/{len(entries512)}")
+          for name, expected256 in sorted(entries256.items()):
               asset = out / name
               if not asset.is_file():
                   raise SystemExit(f"Missing archive for checksum entry: {name}")
-              actual = hashlib.sha256(asset.read_bytes()).hexdigest()
-              if actual != expected:
-                  raise SystemExit(f"Checksum mismatch while assembling {name}")
+              data = asset.read_bytes()
+              if hashlib.sha256(data).hexdigest() != expected256:
+                  raise SystemExit(f"SHA-256 mismatch while assembling {name}")
+              if hashlib.sha512(data).hexdigest() != entries512[name]:
+                  raise SystemExit(f"SHA-512 mismatch while assembling {name}")
 
           (out / "SHA256SUMS").write_text(
-              "".join(f"{entries[n]}  {n}\n" for n in sorted(entries)),
+              "".join(f"{entries256[n]}  {n}\n" for n in sorted(entries256)),
+              encoding="ascii",
+              newline="\n",
+          )
+          (out / "SHA512SUMS").write_text(
+              "".join(f"{entries512[n]}  {n}\n" for n in sorted(entries512)),
               encoding="ascii",
               newline="\n",
           )
@@ -158,6 +172,7 @@ jobs:
             dist/modelprepper-*.zip
             dist/modelprepper-*.tar.gz
             dist/SHA256SUMS
+            dist/SHA512SUMS
       - name: Publish GitHub release
         if: needs.validate.outputs.publish == 'true'
         env:
@@ -169,6 +184,7 @@ jobs:
             "$RELEASE_TAG"
             dist/modelprepper-*
             dist/SHA256SUMS
+            dist/SHA512SUMS
             --title "ModelPrepper $RELEASE_TAG"
             --generate-notes
             --verify-tag
