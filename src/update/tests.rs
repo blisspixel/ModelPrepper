@@ -73,6 +73,12 @@ $out = [IO.Path]::GetFullPath($env:MP_OUT)
     fs::read(&archive).unwrap()
 }
 
+fn canonical_tempdir() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    (dir, root)
+}
+
 fn ok_verify(_binary: &Path, _expected: &str) -> Result<()> {
     Ok(())
 }
@@ -80,8 +86,8 @@ fn ok_verify(_binary: &Path, _expected: &str) -> Result<()> {
 #[test]
 fn already_current_and_check_only_do_not_download_or_mutate() {
     let target = PlatformTarget::current().unwrap();
-    let dir = TempDir::new().unwrap();
-    let installed = dir.path().join(target.binary_name);
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
     fs::write(&installed, b"existing-binary").unwrap();
 
     // Already current
@@ -155,8 +161,8 @@ fn already_current_and_check_only_do_not_download_or_mutate() {
 #[test]
 fn verified_update_installs_binary_and_license_and_cleans_stale_backups() {
     let target = PlatformTarget::current().unwrap();
-    let dir = TempDir::new().unwrap();
-    let install_dir = dir.path().join("bin");
+    let (_dir, root) = canonical_tempdir();
+    let install_dir = root.join("bin");
     fs::create_dir_all(&install_dir).unwrap();
     let installed = install_dir.join(target.binary_name);
     fs::write(&installed, b"old-binary").unwrap();
@@ -168,7 +174,7 @@ fn verified_update_installs_binary_and_license_and_cleans_stale_backups() {
     };
 
     let archive = create_test_archive(
-        dir.path(),
+        &root,
         target,
         &[
             (target.binary_name, b"new-verified-binary"),
@@ -227,8 +233,8 @@ fn verified_update_installs_binary_and_license_and_cleans_stale_backups() {
 #[test]
 fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
     let target = PlatformTarget::current().unwrap();
-    let dir = TempDir::new().unwrap();
-    let installed = dir.path().join(target.binary_name);
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
     fs::write(&installed, b"keep-me-intact").unwrap();
 
     // Cancelled by confirmation
@@ -260,7 +266,7 @@ fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
 
     // Failed SHA-256 verification (legacy tag without SHA512SUMS -> 404)
     let archive = create_test_archive(
-        dir.path(),
+        &root,
         target,
         &[(target.binary_name, b"tampered"), ("LICENSE", b"MIT")],
     );
@@ -364,7 +370,7 @@ fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
 
     // Extra archive entry rejected
     let extra_archive = create_test_archive(
-        dir.path(),
+        &root,
         target,
         &[
             (target.binary_name, b"bin"),
@@ -405,8 +411,8 @@ fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
 #[test]
 fn prerelease_and_preview_tags_stay_separate_from_latest() {
     let target = PlatformTarget::current().unwrap();
-    let dir = TempDir::new().unwrap();
-    let installed = dir.path().join(target.binary_name);
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
     fs::write(&installed, b"current").unwrap();
     let mut confirm = |_prompt: &str| Ok(true);
 
@@ -475,15 +481,15 @@ fn prerelease_and_preview_tags_stay_separate_from_latest() {
 #[test]
 fn source_checkout_returns_rebuild_guidance_without_network() {
     let target = PlatformTarget::current().unwrap();
-    let dir = TempDir::new().unwrap();
+    let (_dir, root) = canonical_tempdir();
     fs::write(
-        dir.path().join("Cargo.toml"),
+        root.join("Cargo.toml"),
         "[package]\nname = \"modelprepper\"\n",
     )
     .unwrap();
-    fs::create_dir_all(dir.path().join("src")).unwrap();
-    fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
-    let exe = dir.path().join("target/release").join(target.binary_name);
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let exe = root.join("target/release").join(target.binary_name);
     fs::create_dir_all(exe.parent().unwrap()).unwrap();
     fs::write(&exe, b"dev-binary").unwrap();
 
@@ -520,8 +526,8 @@ fn source_checkout_returns_rebuild_guidance_without_network() {
 #[test]
 fn missing_stable_release_untrusted_redirect_and_parsers_fail_closed() {
     let target = PlatformTarget::current().unwrap();
-    let dir = TempDir::new().unwrap();
-    let installed = dir.path().join(target.binary_name);
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
     fs::write(&installed, b"bin").unwrap();
     let mut confirm = |_prompt: &str| Ok(true);
 
@@ -618,8 +624,8 @@ fn missing_stable_release_untrusted_redirect_and_parsers_fail_closed() {
 #[test]
 fn release_http_and_error_paths_and_text_renderer_are_covered() {
     let target = PlatformTarget::current().unwrap();
-    let dir = TempDir::new().unwrap();
-    let installed = dir.path().join(target.binary_name);
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
     fs::write(&installed, b"orig").unwrap();
     let mut accept = |_prompt: &str| Ok(true);
 
@@ -815,7 +821,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
         ReleaseVersion::parse_tag("v1.0.0-alpha.1").unwrap(),
         ReleaseVersion::parse_tag("v1.0.0-alpha.1").unwrap()
     );
-    let cargo_target = dir.path().join("cargo-out");
+    let cargo_target = root.join("cargo-out");
     fs::create_dir_all(cargo_target.join("release")).unwrap();
     fs::write(cargo_target.join(".cargo-lock"), b"").unwrap();
     assert!(is_source_checkout(
@@ -825,7 +831,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
 
     // Verify extracted binary error path.
     assert_eq!(
-        verify_extracted_binary(&dir.path().join("missing-binary"), "0.2.0")
+        verify_extracted_binary(&root.join("missing-binary"), "0.2.0")
             .unwrap_err()
             .code,
         "version_mismatch"
@@ -907,7 +913,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
     {
         use std::os::unix::fs::{PermissionsExt, symlink};
         // Real binary --version check passing and failing.
-        let good_script = dir.path().join("good-bin.sh");
+        let good_script = root.join("good-bin.sh");
         fs::write(&good_script, "#!/bin/sh\necho 'modelprepper 0.2.0'\n").unwrap();
         fs::set_permissions(&good_script, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(verify_extracted_binary(&good_script, "0.2.0").is_ok());
@@ -919,9 +925,9 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
         );
 
         // Symlink executable and symlink ancestor are rejected.
-        let real_dir = dir.path().join("real-bin");
+        let real_dir = root.join("real-bin");
         fs::create_dir_all(&real_dir).unwrap();
-        let link_dir = dir.path().join("link-bin");
+        let link_dir = root.join("link-bin");
         symlink(&real_dir, &link_dir).unwrap();
         assert_eq!(
             validate_install_destination(&link_dir.join("modelprepper"))
@@ -939,9 +945,9 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
         );
 
         // Corrupt tar.gz and symlink tar entry are rejected.
-        let corrupt = dir.path().join("corrupt.tar.gz");
+        let corrupt = root.join("corrupt.tar.gz");
         fs::write(&corrupt, b"not a gzip archive").unwrap();
-        let out_corrupt = dir.path().join("out-corrupt");
+        let out_corrupt = root.join("out-corrupt");
         fs::create_dir_all(&out_corrupt).unwrap();
         assert_eq!(
             extract_tar_gz(&corrupt, &out_corrupt, "modelprepper")
@@ -949,11 +955,11 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 .code,
             "archive_invalid"
         );
-        let link_src = dir.path().join("tar-link-src");
+        let link_src = root.join("tar-link-src");
         fs::create_dir_all(&link_src).unwrap();
         fs::write(link_src.join("LICENSE"), b"MIT").unwrap();
         symlink("LICENSE", link_src.join("modelprepper")).unwrap();
-        let link_tar = dir.path().join("link.tar.gz");
+        let link_tar = root.join("link.tar.gz");
         let status = Command::new("tar")
             .args(["-czf"])
             .arg(&link_tar)
@@ -963,7 +969,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
             .status()
             .unwrap();
         assert!(status.success());
-        let out_link = dir.path().join("out-link");
+        let out_link = root.join("out-link");
         fs::create_dir_all(&out_link).unwrap();
         assert_eq!(
             extract_tar_gz(&link_tar, &out_link, "modelprepper")
