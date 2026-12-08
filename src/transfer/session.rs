@@ -152,6 +152,7 @@ impl StagingSession {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
         )
         .map_err(journal)?;
+        crate::vault::harden_sqlite(&db)?;
         configure(&db)?;
         db.execute_batch(
             "BEGIN IMMEDIATE;
@@ -207,6 +208,7 @@ impl StagingSession {
             OpenFlags::SQLITE_OPEN_READ_WRITE,
         )
         .map_err(journal)?;
+        crate::vault::harden_sqlite(&db)?;
         let app: u32 = db
             .pragma_query_value(None, "application_id", |r| r.get(0))
             .map_err(journal)?;

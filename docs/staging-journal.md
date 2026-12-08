@@ -10,7 +10,7 @@ The directory contains an OS-locked `writer.lock`, `payload.part`, and `checkpoi
 
 The caller supplies the same pinned source and expected file inventory when creating and reopening a session. The journal binds their canonical transfer-file identity. A changed commit, path, expected size, or hash cannot reuse the checkpoint. Full original inventory remains the future vault job's responsibility.
 
-Interrupted initialization is retained for inspection. There is no automatic adoption or deletion of orphan directories. The existing vault catalog remains schema version 2; the staging database is a separate experiment, not a vault migration.
+Interrupted initialization is retained for inspection. There is no automatic adoption or deletion of orphan directories. The vault catalog is at schema version 7; the staging database is a separate per-file checkpoint journal inside the stage tree.
 
 ## Durable ordering
 
@@ -39,7 +39,7 @@ These are library errors, not new CLI commands:
 | --- | --- |
 | writer_busy | Another process owns the session. Wait for it or investigate the running worker. |
 | unsafe_staging_path | Supply an absolute path without dot segments. Existing vault path checks also reject links and reparse points. |
-| unsupported_staging_filesystem | The Windows checkpoint directory is on a UNC share. Keep the experimental journal on a local filesystem. |
+| unsupported_staging_filesystem | The checkpoint directory is on an unsupported filesystem (such as a network share, FAT/exFAT, or unknown type). Keep the checkpoint journal on a local supported filesystem. |
 | staging_directory_not_owned | Unrelated entries exist. Retain and inspect the directory; do not adopt it automatically. |
 | invalid_checkpoint_journal | Schema, ownership, shape, size, or progress is invalid. Retain the directory and original inventory for inspection. |
 | checkpoint_journal_failed | SQLite failed. Do not count the segment as committed; reopening can reconcile a verified old prefix. |
@@ -64,4 +64,4 @@ The expired-location fixture requests the original URL once more and does not re
 | destination_conflict | The published bytes or the recorded manifest do not match the grant. The tree is left in place. |
 | grant_dropped | Policy, bounds, or volume changed. Custody is not written. |
 
-Cancellation, startup orphan inspection, large-file performance, network filesystem qualification, and physical power-loss recovery remain open. Repeated prefix sweeps are bounded in memory but expensive in disk reads; this is not a large-model throughput claim.
+Cancellation, startup orphan inspection, large-file performance, network filesystem qualification, and physical power-loss recovery remain open. An open `StagingSession` now maintains an incremental in-memory SHA-256 across consecutive segments (`O(N)` hashing per open session); reopening a session after restart still performs one full prefix verification read before resuming. This is not a large-model throughput claim.

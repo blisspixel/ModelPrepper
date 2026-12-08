@@ -227,4 +227,26 @@ fn a_grant_is_refused_for_a_blocked_review_or_a_file_outside_the_ranged_path() {
             .code,
         "revision_outside_bounds"
     );
+
+    // Rejected proposals cannot be granted, and rejecting an already-granted proposal drops its grant.
+    let mut good_inv =
+        Inventory::parse(include_str!("../../../tests/fixtures/inventory.json")).unwrap();
+    good_inv.license.status = EvidenceStatus::Matched;
+    let saved = save(&config, good_inv);
+    record_grant_with(&config, &saved.plan_id, kernel()).unwrap();
+    crate::vault::decide(&config, &saved.plan_id, Decision::Rejected).unwrap();
+    assert_eq!(
+        current_grant_with(&config, &saved.plan_id, kernel())
+            .err()
+            .unwrap()
+            .code,
+        "grant_dropped"
+    );
+    assert_eq!(
+        record_grant_with(&config, &saved.plan_id, kernel())
+            .err()
+            .unwrap()
+            .code,
+        "proposal_not_pending"
+    );
 }

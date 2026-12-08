@@ -28,7 +28,7 @@ pub fn probe(path: &Path) -> std::io::Result<WindowsVolume> {
     };
 
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if wide.is_empty() || wide.len() >= 32_767 {
+    if wide.is_empty() || wide.len() >= 32_767 || wide.contains(&0) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "volume path length is not usable",

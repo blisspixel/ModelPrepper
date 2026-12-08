@@ -14,57 +14,146 @@ $architecture = $env:PROCESSOR_ARCHITECTURE
 if ($env:PROCESSOR_ARCHITEW6432) { $architecture = $env:PROCESSOR_ARCHITEW6432 }
 if ($architecture -ne 'AMD64') { throw 'This installer supports native Windows x64. Other architectures are not qualified.' }
 if ([string]::IsNullOrWhiteSpace($InstallDir)) { throw 'InstallDir cannot be empty.' }
+if ($InstallDir.Contains(';')) { throw 'InstallDir cannot contain semicolons.' }
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 $work = Join-Path ([IO.Path]::GetTempPath()) ('modelprepper-install-' + [guid]::NewGuid())
 $candidate = $null
+$licenseCandidate = $null
 $backup = $null
+$licenseBackup = $null
 New-Item -ItemType Directory -Path $work | Out-Null
 $originalTls = [Net.ServicePointManager]::SecurityProtocol
+function Invoke-SafeDownload {
+    param(
+        [string]$Uri,
+        [string]$OutFile,
+        [int64]$MaxBytes,
+        [string]$Accept
+    )
+    Add-Type -AssemblyName System.Net.Http
+    $allowedHosts = @('api.github.com', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com')
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.AllowAutoRedirect = $false
+    $client = New-Object System.Net.Http.HttpClient($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds(120)
+    try {
+        $current = [Uri]$Uri
+        for ($hop = 0; $hop -le 5; $hop++) {
+            if ($current.Scheme -cne 'https' -or !$current.IsDefaultPort -or ![string]::IsNullOrEmpty($current.UserInfo) -or ($allowedHosts -notcontains $current.Host)) {
+                throw 'Release URL or redirect is outside the allowed GitHub HTTPS origins.'
+            }
+            $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $current)
+            $request.Headers.Add('User-Agent', 'modelprepper-installer')
+            if ($Accept) { $request.Headers.Add('Accept', $Accept) }
+            $response = $client.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+            try {
+                $status = [int]$response.StatusCode
+                if ($status -in @(301, 302, 303, 307, 308)) {
+                    if ($hop -eq 5) { throw 'Release endpoint exceeded redirect limit.' }
+                    $loc = $response.Headers.Location
+                    if (!$loc) { throw 'Redirect has no valid Location header.' }
+                    $current = if ($loc.IsAbsoluteUri) { $loc } else { New-Object Uri($current, $loc) }
+                    continue
+                }
+                if ($status -ne 200) { throw "Release endpoint returned HTTP $status." }
+                $inStream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+                $outStream = [IO.File]::Open($OutFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                $buffer = New-Object byte[] 65536
+                $written = [int64]0
+                try {
+                    while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                        $written += $read
+                        if ($written -gt $MaxBytes) { throw 'Release download exceeds the safety byte limit.' }
+                        $outStream.Write($buffer, 0, $read)
+                    }
+                    $outStream.Flush($true)
+                } finally {
+                    $outStream.Dispose()
+                    $inStream.Dispose()
+                }
+                return
+            } finally {
+                $response.Dispose()
+                $request.Dispose()
+            }
+        }
+    } finally {
+        $client.Dispose()
+        $handler.Dispose()
+    }
+}
 try {
-    [Net.ServicePointManager]::SecurityProtocol = $originalTls -bor [Net.SecurityProtocolType]::Tls12
+    $tlsProtocols = [Net.SecurityProtocolType]::Tls12
+    if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains 'Tls13') {
+        $tlsProtocols = $tlsProtocols -bor [Net.SecurityProtocolType]::Tls13
+    }
+    [Net.ServicePointManager]::SecurityProtocol = $tlsProtocols
     if ($ArchivePath) {
         if ($Version -eq 'latest' -or !$Sha256) { throw 'Offline installation requires -Version and -Sha256 from trusted release checksums.' }
     } else {
         if ($Sha256) { throw '-Sha256 is only supported with -ArchivePath.' }
         if ($Version -eq 'latest') {
             try {
-                $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/blisspixel/ModelPrepper/releases/latest' -TimeoutSec 60
+                $releaseFile = Join-Path $work 'release.json'
+                Invoke-SafeDownload -Uri 'https://api.github.com/repos/blisspixel/ModelPrepper/releases/latest' -OutFile $releaseFile -MaxBytes 1048576 -Accept 'application/vnd.github+json'
+                $release = Get-Content -LiteralPath $releaseFile -Raw | ConvertFrom-Json
+                if ($release.draft -or $release.prerelease -or !$release.tag_name -or $release.tag_name.Contains('-') -or $release.tag_name -ceq 'v0.1.0') {
+                    throw 'Latest release is a prerelease or preview.'
+                }
                 $Version = $release.tag_name
             } catch { throw 'No stable release could be resolved. Build from source or specify a published version.' }
         }
     }
-    if ($Version -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$') { throw 'Version must be a release tag such as v0.1.0.' }
+    if ($Version -cnotmatch '^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$') { throw 'Version must be a release tag such as v0.2.0.' }
     $asset = "modelprepper-$Version-x86_64-pc-windows-msvc.zip"
+    $stagedArchive = Join-Path $work $asset
     if (!$ArchivePath) {
         $base = "https://github.com/blisspixel/ModelPrepper/releases/download/$Version"
         $manifest = Join-Path $work 'SHA256SUMS'
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $manifest -TimeoutSec 120
+        Invoke-SafeDownload -Uri "$base/SHA256SUMS" -OutFile $manifest -MaxBytes 262144 -Accept ''
         $matchesFound = @(Get-Content -LiteralPath $manifest | Where-Object {
             $fields = $_ -split '\s+'
             $fields.Count -eq 2 -and $fields[1] -ceq $asset
         })
         if ($matchesFound.Count -ne 1 -or $matchesFound[0] -cnotmatch ('^[0-9a-f]{64}  ' + [regex]::Escape($asset) + '$')) { throw 'Release checksum entry is missing, invalid, or duplicated.' }
         $Sha256 = $matchesFound[0].Substring(0, 64)
-        $ArchivePath = Join-Path $work $asset
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $ArchivePath -TimeoutSec 120
+        Invoke-SafeDownload -Uri "$base/$asset" -OutFile $stagedArchive -MaxBytes 134217728 -Accept ''
+    } else {
+        Copy-Item -LiteralPath ([IO.Path]::GetFullPath($ArchivePath)) -Destination $stagedArchive
     }
     if ($Sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Sha256 must be 64 lowercase hexadecimal characters.' }
-    $hashStream = [IO.File]::OpenRead([IO.Path]::GetFullPath($ArchivePath))
+    $hashStream = [IO.File]::OpenRead($stagedArchive)
     $hasher = [Security.Cryptography.SHA256]::Create()
     try { $actualHash = [BitConverter]::ToString($hasher.ComputeHash($hashStream)).Replace('-', '').ToLowerInvariant() }
     finally { $hashStream.Dispose(); $hasher.Dispose() }
     if ($actualHash -cne $Sha256) { throw 'Archive checksum mismatch. Existing installation was retained.' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [IO.Compression.ZipFile]::OpenRead([IO.Path]::GetFullPath($ArchivePath))
+    $limit = [int64]134217728
+    $zip = [IO.Compression.ZipFile]::OpenRead($stagedArchive)
     try {
         $executable = Join-Path $work 'modelprepper.exe'
         $names = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object)
         if ($zip.Entries.Count -ne 2 -or ($names -join ',') -cne 'LICENSE,modelprepper.exe') { throw 'Archive must contain exactly modelprepper.exe and LICENSE.' }
+        $buffer = New-Object byte[] 65536
         foreach ($entry in $zip.Entries) {
             $kind = ($entry.ExternalAttributes -shr 16) -band 0xF000
             if ($kind -ne 0 -and $kind -ne 0x8000) { throw 'Archive entries must be regular files.' }
-            if ($entry.Length -gt 134217728) { throw 'Archive entry exceeds the 128 MiB installer limit.' }
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $work $entry.FullName), $false)
+            if ($entry.Length -gt $limit) { throw 'Archive entry exceeds the 128 MiB installer limit.' }
+            $dest = Join-Path $work $entry.FullName
+            $inStream = $entry.Open()
+            $outStream = [IO.File]::Open($dest, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            $written = [int64]0
+            try {
+                while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    $written += $read
+                    if ($written -gt $limit) { throw 'Archive entry exceeds the 128 MiB installer limit.' }
+                    $outStream.Write($buffer, 0, $read)
+                }
+                $outStream.Flush($true)
+            } finally {
+                $outStream.Dispose()
+                $inStream.Dispose()
+            }
         }
     } finally { $zip.Dispose() }
     $actualVersion = & $executable --version
@@ -83,7 +172,8 @@ try {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     $licenseDestination = Join-Path $InstallDir 'modelprepper.LICENSE'
     if ((Test-Path -LiteralPath $licenseDestination) -and ((Get-Item -Force -LiteralPath $licenseDestination).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Existing license cannot be a symlink or reparse point.' }
-    Copy-Item -LiteralPath (Join-Path $work 'LICENSE') -Destination $licenseDestination -Force
+    $licenseCandidate = Join-Path $InstallDir ('.modelprepper-license-' + [guid]::NewGuid())
+    Copy-Item -LiteralPath (Join-Path $work 'LICENSE') -Destination $licenseCandidate
     $candidate = Join-Path $InstallDir ('.modelprepper-' + [guid]::NewGuid() + '.exe')
     Copy-Item -LiteralPath $executable -Destination $candidate
     if (Test-Path -LiteralPath $destination) {
@@ -92,6 +182,12 @@ try {
     }
     else { [IO.File]::Move($candidate, $destination) }
     $candidate = $null
+    if (Test-Path -LiteralPath $licenseDestination) {
+        $licenseBackup = Join-Path $InstallDir ('.modelprepper-license-backup-' + [guid]::NewGuid())
+        [IO.File]::Replace($licenseCandidate, $licenseDestination, $licenseBackup)
+    }
+    else { [IO.File]::Move($licenseCandidate, $licenseDestination) }
+    $licenseCandidate = $null
     if (!$NoPath) {
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
         $parts = @($userPath -split ';' | Where-Object { $_ })
@@ -106,7 +202,9 @@ try {
 } finally {
     [Net.ServicePointManager]::SecurityProtocol = $originalTls
     if ($candidate -and (Test-Path -LiteralPath $candidate)) { Remove-Item -LiteralPath $candidate }
+    if ($licenseCandidate -and (Test-Path -LiteralPath $licenseCandidate)) { Remove-Item -LiteralPath $licenseCandidate }
     if ($backup -and (Test-Path -LiteralPath $backup)) { Remove-Item -LiteralPath $backup }
+    if ($licenseBackup -and (Test-Path -LiteralPath $licenseBackup)) { Remove-Item -LiteralPath $licenseBackup }
     if (Test-Path -LiteralPath $work) {
         $resolvedWork = [IO.Path]::GetFullPath($work)
         $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'

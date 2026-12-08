@@ -60,7 +60,7 @@ ExecCondition=/usr/bin/findmnt --noheadings --output TARGET --mountpoint /srv/mo
 InaccessiblePaths=-/var/lib/modelprepper -/srv/model-data/vault -/srv/model-backup
 ```
 
-The binding stops the service when the mount unit becomes inactive. The condition checks the source again before the client starts. Inspect the resulting unit with `systemctl cat` and verify it with `systemd-analyze verify` on the guest. Keep the client stopped while choosing its private management and peer settings. [systemd unit dependencies](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html) · [Service start conditions](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) · [findmnt source and mountpoint selection](https://man7.org/linux/man-pages/man8/findmnt.8.html)
+The binding stops the service when the mount unit becomes inactive. The condition checks the source again before the client starts. Inspect the resulting unit with `systemctl cat` and verify it with `systemd-analyze verify` on the guest. Keep the client stopped while choosing its private management and peer settings. [systemd unit dependencies](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html) | [Service start conditions](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) | [findmnt source and mountpoint selection](https://man7.org/linux/man-pages/man8/findmnt.8.html)
 
 ## Prepared system service profile
 

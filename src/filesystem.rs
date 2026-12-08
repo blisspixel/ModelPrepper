@@ -284,10 +284,14 @@ fn parse_mount(line: &str) -> Option<Mount> {
         return None;
     }
     let kind = fields[separator + 1].trim().to_ascii_lowercase();
+    let vfs_ro = fields[5].split(',').any(|option| option == "ro");
+    let sb_ro = fields
+        .get(separator + 3)
+        .is_some_and(|options| options.split(',').any(|option| option == "ro"));
     Some(Mount {
         point: unescape(fields[4]),
         kind,
-        read_only: fields[5].split(',').any(|option| option == "ro"),
+        read_only: vfs_ro || sb_ro,
     })
 }
 
@@ -299,7 +303,7 @@ fn covers(mount: &str, path: &str) -> bool {
 #[cfg(any(test, target_os = "linux"))]
 fn unescape(field: &str) -> String {
     let bytes = field.as_bytes();
-    let mut out = String::with_capacity(field.len());
+    let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'\\' && index + 4 <= bytes.len() {
@@ -309,16 +313,16 @@ fn unescape(field: &str) -> String {
                     + u16::from(octal[1] - b'0') * 8
                     + u16::from(octal[2] - b'0');
                 if value <= 0xff {
-                    out.push(char::from(value as u8));
+                    out.push(value as u8);
                     index += 4;
                     continue;
                 }
             }
         }
-        out.push(char::from(bytes[index]));
+        out.push(bytes[index]);
         index += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -331,6 +335,8 @@ mod tests {
 90 33 0:31 / /mnt/old ro,noatime - ext4 /dev/sdb ro
 91 33 0:32 / /mnt/disk\\040one rw,nosuid - ext4 /dev/sdc rw,errors=remount-ro
 92 33 0:33 / /mnt/share rw - nfs 10.0.0.8:/export rw,vers=4.2
+93 33 0:34 / /mnt/modèles rw - exfat /dev/sdd rw
+94 33 0:35 / /mnt/remounted rw,relatime - ext4 /dev/sde ro,errors=remount-ro
 broken
 1 2 3 - ext4
 1 2 3 4 /mnt/cut rw -
@@ -349,6 +355,12 @@ broken
         let spaced = mount_from_table(TABLE, Path::new("/mnt/disk one/models")).unwrap();
         assert_eq!(spaced.kind, "ext4");
         assert!(!spaced.read_only);
+        let utf8_mount = mount_from_table(TABLE, Path::new("/mnt/modèles/catalog")).unwrap();
+        assert_eq!(utf8_mount.kind, "exfat");
+        assert!(!utf8_mount.read_only);
+        let remounted = mount_from_table(TABLE, Path::new("/mnt/remounted/vault")).unwrap();
+        assert_eq!(remounted.kind, "ext4");
+        assert!(remounted.read_only);
         let share = mount_from_table(TABLE, Path::new("/mnt/share")).unwrap();
         assert_eq!(share.kind, "nfs");
         assert_eq!(

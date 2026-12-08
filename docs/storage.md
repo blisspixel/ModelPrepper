@@ -6,6 +6,25 @@ The active SQLite catalog lives on a local filesystem of the single writer host.
 
 Do not place the active WAL database on a mounted network share. [SQLite documents this limitation](https://www.sqlite.org/wal.html). Use its [backup API](https://www.sqlite.org/backup.html) for consistent database backups rather than copying only a live database file.
 
+Implemented on-disk layout (current prototype, catalog schema 7):
+
+```text
+catalog/
+  catalog.sqlite3
+  writer.lock
+
+volume/
+  .modelprepper-volume.json
+  .modelprepper-adopt/<plan-id>/
+  preserved/<org>/<model>/<40-hex-commit>/
+    modelprepper-bundle.json          # direct layout (local-baseline / legacy)
+    <16-hex-selection-id>/            # per-selection layout (fetch / adopt)
+      modelprepper-bundle.json
+      <verified model and license files>
+```
+
+Target long-term layout (planned milestone layout; `manifest.jsonl`, `events.jsonl`, and `README.offline.txt` are not written yet):
+
 ```text
 catalog/
   config.toml
@@ -89,7 +108,7 @@ Staging contains job checkpoints sufficient to offer inspection or adoption afte
 
 ## Replica and export
 
-Replica operations copy a sealed bundle, rehash the destination, publish its manifest, and only then record a healthy replica. A interrupted replica is incomplete.
+Replica operations copy a sealed bundle, rehash the destination, publish its manifest, and only then record a healthy replica. An interrupted replica is incomplete.
 
 Offline export includes the selected bundles, volume identity, sanitized inventory, and use notes. It excludes credentials and machine-specific approval authority.
 

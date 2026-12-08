@@ -131,6 +131,11 @@ fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<R
         .as_ref()
         .and_then(|v| v.get("license"))
         .and_then(Value::as_str)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 128
+                && value.bytes().all(|byte| (0x20..0x7f).contains(&byte))
+        })
         .unwrap_or("unknown")
         .to_owned();
     let mut files = Vec::new();

@@ -10,58 +10,29 @@ Local custody, portable data, and user control are central. The project rejects 
 
 ## Project status
 
-**Experimental prototype.** The job that works is a verified copy of one model on a disk you control, and a second copy you can check after the publisher is gone.
+**Experimental prototype.** The job that works today is a verified copy of one model on a disk you control, plus a second verified copy you can inspect and rebuild from after the publisher is gone.
 
-Start with a model folder you already have. Save a pinned source review, adopt the
-matching files, then verify a replica on another volume. If the original catalog
-is lost, rebuild from the backup bundle with the publisher unreachable. The
-[recovery drill](docs/validation-drills.md) explains what to verify before
-relying on the restored copy.
+Start with a model folder you already have: save a pinned source review, adopt the matching files, verify a replica on another volume, and rebuild from that backup bundle with the hub unreachable. The [validation drills](docs/validation-drills.md) explain what to check before relying on a restored copy.
 
-What you can do now:
-
-- `config`, `init`, and `status` create a vault and show disk identity, the filesystem, and free space.
-- `resolve`, `propose`, `proposals`, and `decide` pin a public commit and record a review. Approval is blocked.
-- `verify-local` and `adopt` check a folder you already have and store the matched files. `import` records a folder with no upstream proof and does not relabel it.
-- `fetch` seals one granted revision. `replica` copies that revision or a verified local adoption onto another volume. `rebuild` reconstructs the catalog from those bundles with the hub unreachable.
-- `plan`, `budget`, and `kit` preview a selection. They do not reserve space. `workspace_bytes` stays null.
-- `watch` runs each configured watch once and fetches only inside a current grant and the weekly byte ceiling. `schedule` installs that weekly timer only when the preview digest matches. CI does not enable a live timer.
-- `collection` stores a list you wrote. `select` keeps entries by exact text. It does not rank, resolve, or download. `discover` searches only the embedded source catalog.
-- `collection custody` names the sealed plans, their volumes and sizes, and why they are not retired. It does not retire a copy.
-- `verify-sealed` hashes the custody copy of one plan. Add `--volume <label>` to check a recorded backup even with the primary offline. Find the plan ID in `status --json`. A directory symlink is not followed. Other plans are not read.
-
-Opening a catalog written at schema 1 through 6 moves it to schema 7 and keeps the rows that schema stored. Schema 0 and schema 8 are refused. A file on the volume is not rewritten.
-
-Still open: clean-machine setup, the ten-minute planning drill, published checksums and provenance, and a recovery drill on each OS. There is no stable release. The tool does not search the hub for models, rank them, or drop a copy.
-
-| Available now | Behavior |
+| Workflow | Commands available now |
 | --- | --- |
-| config init/check | Create configuration exclusively and validate its schema, policies, and non-overlapping paths. |
-| init | Initialize bundled SQLite and adopt empty storage directories with stable disk identities. |
-| status | Inspect catalog, disk identities, the filesystem type, preserved copies, and actual free space without publisher access. |
-| update | Check GitHub Releases or install a verified native release archive only when invoked by the user. Source checkouts print Cargo rebuild guidance. |
-| resolve | Pin a public commit and verify license, configuration, tokenizer configuration, and index evidence. GGUF-only repos are labeled `gguf-v1`. |
-| propose / proposals / decide | Save exact source reviews, browse offline, and record rejection. Approval remains blocked. |
-| verify-local / adopt | Compare a local folder with a resolved commit, then copy or move the matched file set. Absent optional files are excluded. |
-| local list | Read Ollama manifests and say whether each tag was checked against the catalog. Nothing in the store is changed. |
-| plan | Preview untrusted local inventory with selected files, costs, exclusions, and blockers. `selected-gguf-v1` names GGUF files with `--select`. |
-| budget | Compare pinned candidate sizes with the storage ceiling. Nothing is reserved or transferred. |
-| kit | Report a person-written slot list from saved evidence. Empty slots stay empty. One model counts once in the physical total. |
-| readiness | Read a local runtime recipe and report capability closure, rights, disk presence, and recorded readiness. Use `--runtime-root` for a separately retained runtime and `--evidence-log` for a retained drill log. |
-| fetch | Seal one granted revision. New payload requests share the weekly budget with watch. Approval stays blocked. |
-| catalog-backup | Save a private, consistent SQLite snapshot and its SHA-256. Retain config and payload separately. |
-| replica | Copy a sealed revision or verified local adoption onto another volume after a full hash. The backup retains the original provenance. No network. The failure domain stays unlabeled. A directory symlink is not followed. |
-| rebuild | Reconstruct custody and replica rows from on-volume bundles. A missing catalog is rebuilt from volume markers. A partial scan lists outstanding copies and exits nonzero. Approvals are not copied. |
-| import | Record a local folder as `local-baseline`. Matching bytes do not relabel it as upstream-verified. A directory symlink is not followed. |
-| watch | Run each configured watch once. A new commit is a new plan. Older revisions stay. A fetch happens only inside a current grant and the UTC-week transfer ceiling. |
-| schedule | Preview, install, or remove one weekly timer that runs `watch` once. Install requires the preview digest. The timer does not approve a transfer. |
-| collection | Store a list you wrote, show what is sealed, and say why a copy is not retired. It does not rank, resolve, download, or retire. |
+| Vault and disks | `config init/check`, `init`, `status`, `catalog-backup`, `update` |
+| Source review | `resolve`, `propose`, `proposals list/show`, `decide` (rejection only; approval stays blocked) |
+| Local custody and recovery | `verify-local`, `adopt`, `import`, `fetch`, `replica`, `verify-sealed`, `rebuild`, `local list` |
+| Planning and preflight | `plan` (`publisher-safetensors-v1`, `selected-gguf-v1`), `budget`, `kit`, `readiness` |
+| Automation and lists | `watch`, `schedule preview/install/remove`, `collection *`, `discover` |
 
-See [implementation status](docs/implementation-status.md) for observed evidence and the [roadmap](docs/roadmap.md) for the order of work. A GGUF selection carries its license and notice text. TLS and kernel socket buffers are measured, and a plan still leaves workspace bytes empty until that measurement covers every selected file. `fetch` writes `modelprepper-bundle.json` beside the files. A renamed directory without that file is not a seal. `status` names the filesystem. A network catalog, FAT or exFAT, an unknown type, and a read-only mount are refused before a write. A live network share was not mounted, and HDD timing was not measured.
+Current boundaries:
 
-An optional Omarchy bar chip lives in [plugins/omarchy-presence](plugins/omarchy-presence/README.md). It is not installed with the CLI and it is not a marketplace plugin. The chip reads `status` and reports disk presence only.
+- **Transfer approval and workspace accounting:** `decide --decision approve` stays blocked, `transfer_authorized` stays `false`, and `workspace_bytes` stays `null` until workspace bounds, response-body accounting, and approval gates qualify.
+- **Catalog and seal safety:** Opening a catalog from schema 1 through 6 upgrades it transactionally to schema 7 without rewriting volume files. `fetch` writes `modelprepper-bundle.json` beside the sealed files; a renamed directory without that bundle is not a seal. Symlinks and Windows reparse points are not followed. Network catalogs, FAT/exFAT, unknown filesystems, and read-only mounts are refused before writes.
+- **No ranking, hub search, or retirement:** `discover` searches only the embedded source catalog; `collection` stores and inspects operator-written lists without resolving, ranking, downloading, or retiring copies.
+- **Release status:** Clean-machine setup, the ten-minute planning drill, published checksums/provenance, live network-share/HDD measurements, and per-OS recovery drills remain open. There is no stable production release yet. See [implementation status](docs/implementation-status.md) for observed evidence and the [roadmap](docs/roadmap.md) for the order of work.
 
-For an always-on guest with a separate data drive, follow the [headless Linux runbook](docs/headless-linux.md). It covers external intake, measured storage and recovery from independent media, plus a prepared system service profile and optional container packaging of the same CLI. Neither is installed automatically.
+Optional extras (not installed with the CLI):
+
+- **Omarchy bar chip:** [plugins/omarchy-presence](plugins/omarchy-presence/README.md) projects `status` into disk presence only.
+- **Headless Linux runbook:** [docs/headless-linux.md](docs/headless-linux.md) covers supervised external intake, prepared systemd service units, and optional container packaging for an always-on host with a separate data drive.
 
 ## Get started
 
@@ -88,19 +59,15 @@ Inspect a public model without downloading weights:
 
     cargo run --locked --release -- resolve --repo Qwen/Qwen2.5-0.5B-Instruct --revision main
 
-Review the resolved commit and original license evidence. A license tag alone is insufficient. A NOTICE file beside matching license text is `notice_present`: the notice is captured, it is not called a conflict, and it is not a match. Source inspection always reports transfer_authorized=false. A terminal prints a short text verdict and one next step. A pipe, or `--json`, prints compact JSON; `--pretty` indents that JSON. `--json` also wins over `local list --format text`. Color is `--color auto|always|never`, and `NO_COLOR` or `TERM=dumb` turns it off. JSON is never colored. A missing repository is `repository_not_found_or_private` (Hugging Face uses HTTP 401 for both), and a missing revision is `revision_not_found`.
+Review the resolved 40-character commit and license evidence (a license tag alone is insufficient; a `NOTICE` beside matching license text reports `notice_present`). Output adapts automatically: terminals get concise text with a `next:` step, while pipes and `--json` emit compact JSON (`--pretty` indents JSON; `--color auto|always|never` and `NO_COLOR`/`TERM=dumb` control text color only). See [contracts](docs/contracts.md#cli-output-and-errors) for full exit-code and formatting rules.
 
-On a terminal, a failure is one `error:` line and one `next:` line. Piped failures stay a JSON object with `error.code` and `error.message`. Argument errors exit 2. Application errors exit 1. A closed pipe exits 0.
+If you already have the model files locally, save the review for that exact commit and verify and adopt the folder offline (`upstream-verified (local source)` provenance; absent optional files are excluded while damaged optional files fail):
 
-If you already have the files, verify them against that commit and adopt the folder. This is not a download, and it is not a local-baseline import. Every required file must match the resolved sizes and upstream hashes, and the commit must already have matched license evidence. An optional file that is simply absent is an exclusion: it is not copied and it is not sealed in the manifest. An optional file that is present and matches is kept. A damaged optional file still fails the check. Verification, copy, manifest, retry, and move cleanup use that same frozen set. The catalog then records provenance `upstream-verified (local source)`. A successful adopt prints a preservation receipt. A failed or partial adopt does not.
-
-Use the exact commit from inspection and the full `plan_id` returned by `propose`. The two subsequent commands use that saved review offline.
-
-    cargo run --locked --release -- propose --config config.local.toml --repo Qwen/Qwen2.5-0.5B-Instruct --revision <commit> --json
+    cargo run --locked --release -- propose --config config.local.toml --repo Qwen/Qwen2.5-0.5B-Instruct --revision <commit>
     cargo run --locked --release -- verify-local --config config.local.toml --plan <plan_id> --path ~/Downloads/qwen
     cargo run --locked --release -- adopt --config config.local.toml --plan <plan_id> --path ~/Downloads/qwen --copy
 
-`verify-local --repo` resolves that commit from the publisher. `verify-local --config config.local.toml --plan <plan_id> --path ...` uses the saved review and does not contact the network. On a terminal, hashing progress is one line rewritten in place. A pipe prints at most one line per ten percent of each file, and `--quiet` prints none. `local list` reads Ollama tags only. Without `--config` the coverage is `not_checked`. With `--config` it reports `none_recorded`, `partially_recorded`, or `all_components_recorded`, plus matched and total distinct digests and the missing roles. That match is historical byte identity from the catalog. It is not a fresh hash, not proof the disk is mounted, and not proof the model runs offline. Disconnecting a disk does not erase a recorded match. The command never calls the Ollama API and never modifies blobs.
+`verify-local --config ... --plan <plan_id>` stays completely offline; `verify-local --repo` resolves from the publisher. To inspect Ollama manifests without touching blobs or calling the Ollama API, run `local list [--config config.local.toml]`. Use `import` for local folders that have no upstream proof (`local-baseline`), and `replica` / `verify-sealed` / `rebuild` for second-volume backups and offline catalog reconstruction. See [getting started](docs/getting-started.md) for walkthroughs of every workflow.
 
 Try the offline planning fixture:
 
@@ -147,7 +114,7 @@ These are product requirements. [Current status](docs/implementation-status.md) 
 | [Responsibilities and limits](docs/notice.md) | [Quality and CI gates](docs/quality.md) |
 | [Contributing](CONTRIBUTING.md) | [Repository and release gates](docs/release.md) |
 
-Additional design details: [durable staging experiment](docs/staging-journal.md), [model sources and mirrors](docs/model-sources.md), [interfaces](docs/interfaces.md), [watch/discovery priorities](docs/worries.md), and [related projects](docs/related-projects.md).
+Additional design details: [durable staging experiment](docs/staging-journal.md), [staged transfer recovery](docs/staged-recovery.md), [model sources and mirrors](docs/model-sources.md), [interfaces](docs/interfaces.md), [validation drills](docs/validation-drills.md), and [related projects](docs/related-projects.md).
 
 ## License and disclaimer
 

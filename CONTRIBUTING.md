@@ -14,8 +14,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked --release
 python scripts/test-installers.py --binary target/release/modelprepper.exe
-ruff check scripts/package-native-release.py scripts/test-installers.py
-ruff format --check scripts/package-native-release.py scripts/test-installers.py
+ruff check scripts/package-native-release.py scripts/test-installers.py tests/fixtures/torrent-webseed.py scripts/check-service-units.py scripts/test-container.py
+ruff format --check scripts/package-native-release.py scripts/test-installers.py tests/fixtures/torrent-webseed.py scripts/check-service-units.py scripts/test-container.py
 npm ci --ignore-scripts
 npm run check
 ```

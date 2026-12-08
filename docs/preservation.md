@@ -71,9 +71,9 @@ Illustrative schema, to be finalized during the format milestone:
 }
 ```
 
-Local SHA-256 is recorded for all files. Ordinary Git blob ids use Git object hashing, not raw-file SHA-256. Xet metadata requires the client's documented interpretation. Never compare unlike algorithms.
+Local SHA-256 and SHA-512 (FIPS 180-4 / CNSA 2.0 archival strength margin) are recorded for all newly sealed files in a single streaming pass; legacy bundles carrying SHA-256 alone remain readable. Ordinary Git blob ids use Git object hashing, not raw-file SHA-256. Xet metadata requires the client's documented interpretation. Never compare unlike algorithms.
 
-The sealed folder writes `modelprepper-bundle.json` beside the files. That file has no timestamp. Custody stores the compact `{path, sha256, size_bytes}` list. A directory rename without the bundle file is not a seal. Readiness on the fixture seal reports `untested` and does not report `load_passed`.
+The sealed folder writes `modelprepper-bundle.json` beside the files with both `sha256` and `sha512` per file. That file has no timestamp. Custody stores the compact `{path, sha256, size_bytes}` list. A directory rename without the bundle file is not a seal. Readiness on the fixture seal reports `untested` and does not report `load_passed`.
 
 A hash match establishes identity relative to captured metadata. It does not make an unsigned publisher cryptographically authenticated beyond the source trust used when capturing that metadata.
 
@@ -106,7 +106,7 @@ A load test establishes that the specific environment worked at that time, not g
 
 `readiness --recipe <file> --path <dir>` reads one versioned JSON recipe and the local directory. Schema version 1 is the only accepted recipe. Unknown fields and unknown schema versions are rejected. The only profile is `publisher-safetensors-text-v1`. For the `text-generation` capability it declares required config, tokenizer, weight, and chat-template files. Another selected capability, such as a transcription model, is closed on its own files. A missing file blocks that capability. An unknown need or an adapter whose base commit is absent stays unknown. It is not reported as complete.
 
-Each file and the runtime artifact says whether it is `retained`, `named`, or `remote`. A retained file has a size and SHA-256. Ordinary preflight hashes a retained file only when its declared size is at most 2 MiB. A larger file can match in length and still be unverified. Pass `--full-hash` to stream and compare every declared retained file, including a large runtime. This can require a full HDD read. The report says `retained` for a runtime only when its bytes match, `unverified` when that retained file is larger than 2 MiB, `damaged` when the present file does not match, and `missing` when it is absent. A package name or an HTTPS URL is not a retained artifact and cannot make the closure complete. Rights are echoed from the recipe as a declaration. This command does not re-check the publisher, so provenance stays `declared_only`.
+Each file and the runtime artifact says whether it is `retained`, `named`, or `remote`. A retained file has a size and SHA-256. Ordinary preflight hashes a retained file only when its declared size is at most 2 MiB, and reports both `verified_bytes` and `unverified_bytes` so skipped bytes stay visible. A larger file can match in length and still be unverified. Pass `--full-hash` to stream and compare every declared retained file, including a large runtime. This can require a full HDD read. The report says `retained` for a runtime only when its bytes match, `unverified` when that retained file is larger than 2 MiB, `damaged` when the present file does not match, and `missing` when it is absent. A package name or an HTTPS URL is not a retained artifact and cannot make the closure complete. Rights are echoed from the recipe as a declaration. This command does not re-check the publisher, so provenance stays `declared_only`.
 
 When a retained runtime lives on separate media, add `--runtime-root <dir>`. Its relative locator is resolved under that directory. Model paths stay under `--path`. The same recipe digest applies after moving either directory. A missing or damaged runtime at the selected root is reported even if another copy sits beside the model. A named or remote runtime cannot use this option.
 
@@ -129,7 +129,7 @@ Version 2 adds a required `observation` object. Record the following fields from
 | `outbound_attempts` | `"not_measured"`, `"none_observed"`, or an object such as `{"observed":["blocked package check"]}`. Keep sensitive destinations out of shared records. |
 | `evidence_sha256` | Lowercase SHA-256 of the separately retained procedure and results log |
 
-Each text observation is limited to 256 bytes. The list accepts 1–16 summaries. Keep host and driver details, task inputs and outputs, isolation checks, and separate restoration results in the log. The ordinary preflight reads the recipe's declarations. To compare a retained log with its recorded digest, explicitly supply the file:
+Each text observation is limited to 256 bytes. The list accepts 1 to 16 summaries. Keep host and driver details, task inputs and outputs, isolation checks, and separate restoration results in the log. The ordinary preflight reads the recipe's declarations. To compare a retained log with its recorded digest, explicitly supply the file:
 
 ```sh
 modelprepper readiness --recipe "$recipe" --path "$model" --evidence-log "$log" --json

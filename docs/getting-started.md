@@ -72,9 +72,40 @@ cargo run --locked --release -- readiness --recipe examples/recipe.json --path e
 
 The recipe is local JSON. The directory is the retained files. A missing directory is reported and is not created. The report keeps integrity, capability closure, rights, and readiness separate. Matching small files still leave readiness `untested` until a real network-disabled drill is recorded. A package name or URL is not a retained runtime. Ordinary preflight leaves a retained runtime larger than 2 MiB `unverified`. Use `--full-hash` to hash it. A present runtime that does not match its declared bytes is `damaged`. Neither is called missing. See [preservation](preservation.md).
 
-## Shared collection
+## Replicas, verification, catalog backup, and offline rebuild
 
-`collection preview --file <file>` lists the repositories in a shared TOML file. An entry may name `original-required`, `original-preferred`, or `selected-derivative`, one or more kit slots, and a declared base. The collection may name a byte ceiling for a kit slot. An entry may also name an evaluation attribution. The preview does not apply that name, charge that ceiling, preserve the base, rank by the attribution, check an evidence statement, or verify a provenance statement. A repeated declared base is listed and not merged. It does not resolve those revisions or download them. `collection store --config <file> --file <file>` writes that parsed list into the catalog. `collection show --config <file> --name <name>` reads it back. `collection list --config <file>` pages the stored names in name order and does not rank them. `collection remove --config <file> --name <name>` deletes that stored name and does not delete archived revisions. `collection custody --config <file> --name <name>` counts catalog rows with the same repository and revision text and does not hash or download them. A 40-character lowercase hex revision is labeled `commit`. Any other accepted revision is labeled `name`. The label is not a resolution. When every matching manifest records `size_bytes` and those totals agree, the report shows that sum. A missing manifest or disagreeing totals stay unmeasured. `collection custody` charges a written category ceiling only when every entry that names it has `measured_bytes`. The same measured total can count toward each category that entry names. An unmeasured entry is left out, a partial sum is not reported, and no size is invented. Preview, store, and show still leave `applied` false. `discover` searches the reviewed source catalog for an explicit role, status, or source id. Matches stay in catalog order. It does not rank them, contact a network, or approve a transfer. The `[discovery] enabled = false` sketch is not a command. `collection select` keeps stored entries whose category, representation, or evaluation text matches exactly. Stored order is kept. `evaluation_value` is not a score, and `ranked` stays false. `verify-sealed` hashes one custody plan with the existing file hash. A directory symlink is not followed. Other plans are not read. `collection custody` does not become a rehash. Nothing is downloaded. `collection export --config <file> --name <name> --output <file>` writes that stored list to a new schema 1 file and does not change the catalog. `collection diff --config <file> --file <file>` compares that file with the stored list and does not change either. Replacing a stored name does not delete archived revisions, and the stored fields are still not applied. See [examples/collection.toml](../examples/collection.toml). Preview does not import a collection. `collection custody` lists the matching plan ids in plan id order. A replica row is not listed. Nothing is dropped or merged. Each listed plan names its stored volume and its own manifest total when that manifest parses. Disagreeing plans stay listed. Nothing is retired. Each listed plan counts replica rows with that plan id. Other entries in the same stored list that name this repository and revision as a declared base are counted as dependents. A replica row is not a custody plan. Counting them does not retire a copy. Each entry names why it is not retired. No sealed copy, the last sealed copy, and declared dependents are named when they apply. Retirement is not approved, and nothing is retired.
+Once a model is in custody (via `adopt`, `fetch`, or `import`), you can copy it to a second configured volume, verify either copy offline, snapshot the private catalog, and rebuild from on-volume bundles if the catalog is lost:
+
+```text
+cargo run --locked --release -- replica --config config.local.toml --plan <plan_id> --volume backup
+cargo run --locked --release -- verify-sealed --config config.local.toml --plan <plan_id> --volume backup
+cargo run --locked --release -- catalog-backup --config config.local.toml --output catalog-snapshot.sqlite3
+cargo run --locked --release -- rebuild --config config.local.toml
+```
+
+Use `import --config config.local.toml --path <dir> --repo <org/model> --revision <40-hex> --volume primary` for a local folder that has no upstream proof (`local-baseline`). Installed release binaries can check or apply updates on demand with `modelprepper update --check` and `modelprepper update` (see [installation](installation.md)).
+
+## Shared collections and catalog discovery
+
+Operator-written collection lists (see [examples/collection.toml](../examples/collection.toml)) stay completely offline and never download, rank, resolve, or retire copies:
+
+```text
+cargo run --locked --release -- collection preview --file examples/collection.toml
+cargo run --locked --release -- collection store --config config.local.toml --file examples/collection.toml
+cargo run --locked --release -- collection list --config config.local.toml
+cargo run --locked --release -- collection show --config config.local.toml --name <name>
+cargo run --locked --release -- collection custody --config config.local.toml --name <name>
+cargo run --locked --release -- collection select --config config.local.toml --name <name> --file examples/selection.toml
+cargo run --locked --release -- collection diff --config config.local.toml --file examples/collection.toml
+cargo run --locked --release -- collection export --config config.local.toml --name <name> --output exported.toml
+cargo run --locked --release -- collection remove --config config.local.toml --name <name>
+```
+
+- Entries may record `representation` (`original-required`, `original-preferred`, or `selected-derivative`), kit-slot `categories`, per-slot `ceilings`, `base_repo`/`base_revision`, attributed evaluations, `evidence`, and `provenance`. None of those fields trigger downloads, ranking, or retirement.
+- `collection custody` matches stored entries against custody rows by exact `repo_id` and `resolved_revision` text (labeling 40-hex commits `commit` and other strings `name`), sums `measured_bytes` only when matching manifests agree, charges a category ceiling only when every entry naming that category is measured, lists replica counts and declared dependents, and explains why retirement stays blocked.
+- `collection remove` deletes only that stored list and leaves archived model revisions untouched.
+- `discover --file examples/discovery.toml` searches only the embedded reviewed source catalog by explicit `role`, `status`, or `id` in catalog order (no hub search, no ranking, no network).
+- `verify-sealed --config config.local.toml --plan <plan_id>` hashes one sealed custody plan (or add `--volume <label>` for a recorded replica) without following directory symlinks or reading other plans.
 
 ## Weekly timer
 
@@ -86,7 +117,7 @@ To retain pinned source evidence and record rejection, use the [source review wo
 
 | Result | What to do |
 | --- | --- |
-| directory_not_empty | Choose an empty directory. Collection import is a future operation. |
+| directory_not_empty | Choose an empty volume directory for `init`. Use `adopt` (upstream-verified) or `import` (local-baseline) to bring existing model folders into an initialized vault. |
 | writer_busy | Let the active process finish. A filename alone does not establish an active kernel lock. |
 | volume_configuration_changed | Restore the configured label/path. Relocation is not implemented yet. |
 | offline or identity_missing | Reconnect the expected disk. Init never recreates a ready vault's missing volume. |

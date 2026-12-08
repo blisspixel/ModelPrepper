@@ -227,6 +227,10 @@ fn parse_pick(value: &toml::Value) -> RawPick {
         pick.invalid = Some("select must be an array of paths".into());
     } else if table.get("evidence").is_some() && pick.evidence_path.is_none() {
         pick.invalid = Some("evidence must be a path".into());
+    } else if let Some(path) = &pick.evidence_path
+        && crate::validation::validate_file_path(path).is_err()
+    {
+        pick.invalid = Some("evidence path must be a safe relative file path".into());
     } else if pick.repo_id.is_empty() || pick.revision.is_empty() || pick.representation.is_empty()
     {
         pick.invalid = Some("pick needs repo_id, revision, and representation".into());
@@ -1238,5 +1242,40 @@ evidence = "summary.json"
                 .any(|blocker| blocker == "conflicting_candidate_size")
         );
         assert!(!report.physical_size_complete);
+    }
+
+    #[test]
+    fn evidence_path_rejects_traversal_and_unc_paths() {
+        let toml = r#"
+schema_version = 1
+
+[[text]]
+repo_id = "example/traversal"
+revision = "0123456789abcdef0123456789abcdef01234567"
+representation = "original"
+evidence = "../secret.json"
+
+[[coding]]
+repo_id = "example/unc"
+revision = "0123456789abcdef0123456789abcdef01234567"
+representation = "original"
+evidence = "\\\\attacker.example\\share\\probe.json"
+"#;
+        let report = report(&config(), &parse(toml).unwrap(), &|_| {
+            panic!("unsafe evidence paths must never be opened")
+        })
+        .unwrap();
+        assert!(
+            slot(&report, "text").picks[0]
+                .reasons
+                .iter()
+                .any(|reason| reason == "invalid_pick")
+        );
+        assert!(
+            slot(&report, "coding").picks[0]
+                .reasons
+                .iter()
+                .any(|reason| reason == "invalid_pick")
+        );
     }
 }

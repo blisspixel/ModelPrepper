@@ -67,13 +67,46 @@ pub struct SystemRunner;
 
 impl HostRunner for SystemRunner {
     fn run(&mut self, program: &str, args: &[String]) -> io::Result<()> {
-        let status = std::process::Command::new(program).args(args).status()?;
+        let executable = resolve_host_program(program);
+        let status = std::process::Command::new(&executable)
+            .args(args)
+            .status()?;
         if status.success() {
             Ok(())
         } else {
             Err(io::Error::other(format!("{program} exited {status}")))
         }
     }
+}
+
+#[cfg(unix)]
+fn first_existing(candidates: &[&str], fallback: &str) -> PathBuf {
+    candidates
+        .iter()
+        .find(|path| Path::new(path).is_file())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(fallback))
+}
+
+fn resolve_host_program(program: &str) -> PathBuf {
+    #[cfg(windows)]
+    if program == "schtasks"
+        && let Some(root) = std::env::var_os("SystemRoot")
+    {
+        let candidate = PathBuf::from(root).join("System32").join("schtasks.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if program == "launchctl" {
+        return first_existing(&["/bin/launchctl"], program);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if program == "systemctl" {
+        return first_existing(&["/usr/bin/systemctl", "/bin/systemctl"], program);
+    }
+    PathBuf::from(program)
 }
 
 pub fn current_host() -> Host {
@@ -244,6 +277,12 @@ fn render(plan: &SchedulePlan) -> Result<ScheduleReport> {
 }
 
 fn systemd(command: &[String], working_directory: &str, unit_dir: &Path) -> Result<Unit> {
+    if working_directory.ends_with('\\') {
+        return Err(Error::new(
+            "schedule_unreadable",
+            "systemd working directory cannot end with a backslash",
+        ));
+    }
     let exec = command
         .iter()
         .map(|arg| systemd_arg(arg))
@@ -251,7 +290,7 @@ fn systemd(command: &[String], working_directory: &str, unit_dir: &Path) -> Resu
         .join(" ");
     let service = format!(
         "[Unit]\nDescription=ModelPrepper weekly watch\n\n[Service]\nType=oneshot\nTimeoutStartSec=12h\nWorkingDirectory={workdir}\nExecStart={exec}\n# This timer runs watch once. It does not approve a transfer.\n",
-        workdir = systemd_arg(working_directory),
+        workdir = systemd_workdir(working_directory),
     );
     let timer = "\
 [Unit]\nDescription=ModelPrepper weekly watch\n\n[Timer]\nOnCalendar=Mon *-*-* 00:05:00 UTC\nPersistent=true\nUnit=modelprepper-watch.service\n\n[Install]\nWantedBy=timers.target\n";
@@ -366,18 +405,20 @@ fn launchd(
 }
 
 fn task(command: &[String], working_directory: &str, unit_dir: &Path) -> Result<Unit> {
+    let binary = windows_clean_path(&command[0]);
     let arguments = command[1..]
         .iter()
-        .map(|arg| windows_arg(arg))
+        .map(|arg| windows_arg(&windows_clean_path(arg)))
         .collect::<Vec<_>>()
         .join(" ");
+    let clean_workdir = windows_clean_path(working_directory);
     let body = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <RegistrationInfo><URI>{TASK_NAME}</URI></RegistrationInfo>\n  <Triggers>\n    <CalendarTrigger>\n      <StartBoundary>2026-01-05T00:05:00Z</StartBoundary>\n      <Enabled>true</Enabled>\n      <ScheduleByWeek>\n        <DaysOfWeek><Monday/></DaysOfWeek>\n        <WeeksInterval>1</WeeksInterval>\n      </ScheduleByWeek>\n    </CalendarTrigger>\n  </Triggers>\n  <Principals>\n    <Principal>\n      <LogonType>InteractiveToken</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <StartWhenAvailable>true</StartWhenAvailable>\n    <ExecutionTimeLimit>PT12H</ExecutionTimeLimit>\n    <Enabled>true</Enabled>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>{}</Command>\n      <Arguments>{}</Arguments>\n      <WorkingDirectory>{}</WorkingDirectory>\n    </Exec>\n  </Actions>\n</Task>\n<!-- This task runs watch once. It does not approve a transfer. -->\n",
-        xml_text(&command[0]),
+        xml_text(&windows_arg(&binary)),
         xml_text(&arguments),
-        xml_text(working_directory),
+        xml_text(&clean_workdir),
     );
-    let xml_path = absolute_text(&unit_dir.join(TASK_FILE))?;
+    let xml_path = windows_clean_path(&absolute_text(&unit_dir.join(TASK_FILE))?);
     let files = vec![file(unit_dir, TASK_FILE, body)];
     let enable = vec![words(&[
         "schtasks", "/Create", "/TN", TASK_NAME, "/XML", &xml_path, "/F",
@@ -464,6 +505,10 @@ fn digest(report: &ScheduleReport) -> String {
     crate::integrity::hex(&hasher.finalize())
 }
 
+fn systemd_workdir(dir: &str) -> String {
+    dir.replace('%', "%%")
+}
+
 fn systemd_arg(arg: &str) -> String {
     let simple = !arg.is_empty()
         && arg.chars().all(|c| {
@@ -476,7 +521,8 @@ fn systemd_arg(arg: &str) -> String {
     for c in arg.chars() {
         match c {
             '%' => out.push_str("%%"),
-            '\\' | '"' | '$' | '`' => {
+            '$' => out.push_str("$$"),
+            '\\' | '"' => {
                 out.push('\\');
                 out.push(c);
             }
@@ -485,6 +531,16 @@ fn systemd_arg(arg: &str) -> String {
     }
     out.push('"');
     out
+}
+
+fn windows_clean_path(path: &str) -> String {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = path.strip_prefix(r"\\?\") {
+        stripped.to_owned()
+    } else {
+        path.to_owned()
+    }
 }
 
 fn windows_arg(arg: &str) -> String {
@@ -496,11 +552,26 @@ fn windows_arg(arg: &str) -> String {
         return arg.to_owned();
     }
     let mut out = String::from("\"");
+    let mut backslashes = 0usize;
     for c in arg.chars() {
-        if c == '"' {
-            out.push('\\');
+        if c == '\\' {
+            backslashes += 1;
+        } else if c == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(c);
         }
-        out.push(c);
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
     }
     out.push('"');
     out
@@ -524,16 +595,20 @@ fn absolute_text(path: &Path) -> Result<String> {
     let text = path
         .to_str()
         .ok_or_else(|| Error::new("schedule_unreadable", "the path is not valid Unicode"))?;
-    if text.is_empty() || text.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
+    if text.is_empty() || text.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
         return Err(Error::new(
             "schedule_unreadable",
-            "the path is empty or contains a newline",
+            "the path is empty or contains a control character",
         ));
     }
-    if !path.is_absolute() {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
         return Err(Error::new(
             "schedule_unreadable",
-            "the binary, config, stage, and working directory must be absolute",
+            "the binary, config, stage, and working directory must be absolute without parent segments",
         ));
     }
     Ok(text.to_owned())
@@ -552,16 +627,47 @@ fn missing_home() -> Error {
 }
 
 fn write_unit(path: &Path, body: &str) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("schedule unit path has no parent directory"))?;
+    if let Ok(meta) = fs::symlink_metadata(parent)
+        && crate::vault::is_link_or_reparse(&meta)
+    {
+        return Err(io::Error::other(
+            "schedule unit directory cannot be a symlink or reparse point",
+        ));
     }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && crate::vault::is_link_or_reparse(&meta)
+    {
+        return Err(io::Error::other(
+            "schedule unit file cannot be a symlink or reparse point",
+        ));
+    }
+    fs::create_dir_all(parent)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| io::Error::other("schedule unit file name is invalid"))?;
+    let temp = parent.join(format!(".{name}.tmp-{}", uuid::Uuid::new_v4()));
     let mut file = OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?;
-    file.write_all(body.as_bytes())?;
-    file.sync_all()
+        .create_new(true)
+        .open(&temp)?;
+    if let Err(error) = file
+        .write_all(body.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn delete_paths(paths: &[PathBuf]) -> io::Result<()> {
@@ -736,15 +842,47 @@ mod tests {
         );
 
         let odd = SchedulePlan {
-            binary: host_path("/tmp/100%done\"app"),
+            binary: host_path("/tmp/100%done\"app$HOME"),
+            working_directory: host_path("/tmp/my dir 100%"),
             ..plan(Host::Systemd, &root)
         };
         let quoted = preview(&odd).unwrap();
         assert!(
-            quoted.files[0].body.contains("100%%done\\\"app"),
+            quoted.files[0].body.contains("100%%done\\\"app$$HOME"),
             "{}",
             quoted.files[0].body
         );
+        assert!(
+            quoted.files[0].body.contains(&format!(
+                "WorkingDirectory={}\n",
+                systemd_workdir(odd.working_directory.to_str().unwrap())
+            )),
+            "{}",
+            quoted.files[0].body
+        );
+        assert!(!quoted.files[0].body.contains("WorkingDirectory=\""));
+
+        // Windows verbatim prefix stripping and Win32 CommandLineToArgvW trailing backslash escaping.
+        assert_eq!(windows_clean_path(r"\\?\C:\Vault\bin"), r"C:\Vault\bin");
+        assert_eq!(
+            windows_clean_path(r"\\?\UNC\server\share\dir"),
+            r"\\server\share\dir"
+        );
+        assert_eq!(windows_clean_path(r"C:\Vault\bin"), r"C:\Vault\bin");
+        assert_eq!(
+            windows_arg(r"C:\dir with space\"),
+            r#""C:\dir with space\\""#
+        );
+        assert_eq!(windows_arg(r#"a \"b\"#), r#""a \\\"b\\""#);
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                first_existing(&["/definitely/missing/bin"], "fallback"),
+                PathBuf::from("fallback")
+            );
+            let _ = resolve_host_program("systemctl");
+            let _ = resolve_host_program("launchctl");
+        }
 
         let launchd = preview(&plan(Host::Launchd, &root)).unwrap();
         assert_watch(&launchd);

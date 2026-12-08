@@ -126,6 +126,15 @@ fn db(error: rusqlite::Error) -> Error {
     Error::new("catalog_failed", error.to_string())
 }
 
+pub(crate) fn harden_sqlite(connection: &Connection) -> Result<()> {
+    connection
+        .set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(db)?;
+    connection
+        .execute_batch("PRAGMA trusted_schema=OFF;")
+        .map_err(db)
+}
+
 /// Absolute paths are relative to the configuration file, never the caller's cwd.
 pub fn locate(config: &Config, config_file: &Path) -> Result<Config> {
     // Verbatim Windows PathBuf joins normalize dots, so inspect input first.
@@ -202,6 +211,17 @@ fn validate_locations(config: &Config) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub(crate) fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_type().is_symlink() || meta.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
 pub(crate) fn check_path(path: &Path) -> Result<()> {
     let mut current = PathBuf::new();
     for component in path.components() {
@@ -211,13 +231,7 @@ pub(crate) fn check_path(path: &Path) -> Result<()> {
         }
         match fs::symlink_metadata(&current) {
             Ok(metadata) => {
-                let linked = metadata.file_type().is_symlink();
-                #[cfg(windows)]
-                let linked = {
-                    use std::os::windows::fs::MetadataExt;
-                    linked || metadata.file_attributes() & 0x400 != 0
-                };
-                if linked {
+                if is_link_or_reparse(&metadata) {
                     return Err(Error::new(
                         "unsafe_vault_path",
                         "symlinks and reparse points cannot own vault paths",
@@ -342,6 +356,7 @@ fn open_catalog_mode(config: &Config, create: bool, recover: bool) -> Result<Cat
             OpenFlags::empty()
         };
     let connection = Connection::open_with_flags(database, flags).map_err(db)?;
+    harden_sqlite(&connection)?;
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db)?;

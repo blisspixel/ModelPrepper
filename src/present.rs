@@ -77,16 +77,55 @@ fn shorten_middle(text: &str, max: usize) -> String {
     clip(text, max)
 }
 
+fn display_path(path: &std::path::Path) -> String {
+    let raw = path.display().to_string();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_owned()
+    } else {
+        raw
+    }
+}
+
+fn plural(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{count} {plural}")
+    }
+}
+
+fn sanitize_terminal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        let bidi = matches!(
+            ch,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        );
+        if ch.is_control() || bidi {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "\\u{{{:x}}}", ch as u32);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn verdict(color: bool, columns: usize, code: &str, word: &str, rest: &str) -> String {
-    let plain = clip(&format!("{word}{rest}"), columns);
-    match plain.strip_prefix(word) {
-        Some(tail) => format!("{}{tail}", paint(color, code, word)),
+    let safe_word = sanitize_terminal(word);
+    let safe_rest = sanitize_terminal(rest);
+    let plain = clip(&format!("{safe_word}{safe_rest}"), columns);
+    match plain.strip_prefix(&safe_word) {
+        Some(tail) => format!("{}{tail}", paint(color, code, &safe_word)),
         None => plain,
     }
 }
 
 fn next_line(color: bool, columns: usize, command: &str) -> String {
-    let plain = clip(&format!("next: {command}"), columns);
+    let safe = sanitize_terminal(command);
+    let plain = clip(&format!("next: {safe}"), columns);
     match plain.strip_prefix("next: ") {
         Some(command) => format!("next: {}", paint(color, CYAN, command)),
         None => plain,
@@ -101,13 +140,19 @@ fn role_word(role: crate::inventory::Role) -> String {
 }
 
 fn field(columns: usize, label: &str, value: &str) -> String {
-    let prefix = format!("  {label}  ");
+    let safe_label = sanitize_terminal(label);
+    let safe_value = sanitize_terminal(value);
+    let prefix = format!("  {safe_label}  ");
     let room = columns.saturating_sub(prefix.chars().count()).max(1);
-    clip(&format!("{prefix}{}", shorten_middle(value, room)), columns)
+    clip(
+        &format!("{prefix}{}", shorten_middle(&safe_value, room)),
+        columns,
+    )
 }
 
 pub fn error_text(error: &Error, color: bool, columns: usize) -> String {
-    let headline = clip(&format!("error: {}", friendly(error)), columns);
+    let safe = sanitize_terminal(&friendly(error));
+    let headline = clip(&format!("error: {safe}"), columns);
     let first = match headline.strip_prefix("error") {
         Some(rest) => format!("{}{rest}", paint(color, RED, "error")),
         None => headline,
@@ -120,7 +165,7 @@ pub fn clap_text(message: &str, color: bool, columns: usize) -> String {
         .lines()
         .find(|line| !line.trim().is_empty())
         .unwrap_or("invalid arguments");
-    let line = line.trim().trim_start_matches("error:").trim();
+    let line = sanitize_terminal(line.trim().trim_start_matches("error:").trim());
     let headline = clip(&format!("error: {line}"), columns);
     let first = match headline.strip_prefix("error") {
         Some(rest) => format!("{}{rest}", paint(color, RED, "error")),
@@ -168,8 +213,14 @@ fn next_for(error: &Error) -> String {
     match error.code {
         "input_read_failed" if is_missing(&error.message) => {
             let path = reported_path(&error.message);
-            let path = if path.is_empty() { "config.toml" } else { path };
-            format!("modelprepper config init --output {path} --catalog <dir> --volume <dir>")
+            if path.is_empty() || path.to_ascii_lowercase().ends_with(".toml") {
+                let target = if path.is_empty() { "config.toml" } else { path };
+                format!(
+                    "modelprepper config init --output {target} --catalog <dir> --volume <dir>"
+                )
+            } else {
+                "check the file path and retry".into()
+            }
         }
         "config_write_failed" => {
             "modelprepper config init --output <new-file> --catalog <dir> --volume <dir>".into()
@@ -178,10 +229,15 @@ fn next_for(error: &Error) -> String {
             "choose a catalog directory and a volume directory that do not overlap".into()
         }
         "invalid_config" => "modelprepper config check --config <file>".into(),
-        "invalid_recipe" | "unsupported_profile" | "unsupported_source" => {
+        "invalid_recipe" | "unsupported_profile" => {
             "use a publisher-safetensors-text-v1 recipe; named and remote artifacts are not retained packages".into()
         }
-        "unsupported_schema" => "use readiness recipe schema_version 1".into(),
+        "unsupported_source" => {
+            "use a supported public Hugging Face model source or retained local artifact".into()
+        }
+        "unsupported_schema" => {
+            "check the file schema_version against the command documentation".into()
+        }
         "invalid_usage" => "modelprepper --help".into(),
         "invalid_budget" => "modelprepper budget --config <file> --request <file>".into(),
         "invalid_kit" => "modelprepper kit --config <file> --kit <file>".into(),
@@ -191,7 +247,7 @@ fn next_for(error: &Error) -> String {
         }
         "invalid_discovery" => "modelprepper discover --file <file>".into(),
         "invalid_plan" | "plan_not_stored" => {
-            "modelprepper verify-sealed --config <file> --plan <id>".into()
+            "modelprepper status --config <file> or proposals list --config <file>".into()
         }
         "output_exists" => "choose a new output path".into(),
         "export_failed" => "choose a writable directory and a new output path".into(),
@@ -241,15 +297,120 @@ fn next_for(error: &Error) -> String {
         "source_remove_failed" => {
             "the preserved copy was kept; inspect the source file named above".into()
         }
+        "storage_ceiling_reached" | "insufficient_space" => {
+            "free space or adjust storage limits in config, then run status --config <file>".into()
+        }
+        "period_budget_exhausted" => {
+            "wait for the next UTC week or adjust transfer.max_transfer_bytes_per_period".into()
+        }
+        "grant_dropped" | "grant_not_recorded" | "grant_blocked" => {
+            "modelprepper proposals show --config <file> --plan <id>".into()
+        }
+        "directory_not_empty" => {
+            "choose an empty volume directory, then use adopt or import for existing models".into()
+        }
+        "volume_configuration_changed" | "volume_identity_missing" => {
+            "restore the original disk or config path, then run status --config <file>".into()
+        }
+        "unsafe_vault_path" => {
+            "use a real directory path without dot segments, symlinks, or reparse points".into()
+        }
+        "proposal_not_found" => {
+            "pass the full 64-character plan id from proposals list --config <file>".into()
+        }
+        "stale_policy" => "policy changed; run propose again to record a current review".into(),
+        "decision_conflict" => {
+            "decisions are final; inspect with proposals show --config <file> --plan <id>".into()
+        }
+        "access_restricted" => "only public ungated repositories are supported".into(),
+        "replica_same_volume" | "unknown_volume" => {
+            "choose a different configured volume label from status --config <file>".into()
+        }
+        "not_sealed" | "revision_not_sealed" => {
+            "check for modelprepper-bundle.json and run status --config <file>".into()
+        }
+        "unsupported_catalog_schema" => {
+            "upgrade ModelPrepper or restore a compatible catalog backup".into()
+        }
+        "selection_changed" | "hash_mismatch" | "size_mismatch" => {
+            "restore or re-verify the source files with verify-local before retrying".into()
+        }
+        "invalid_repo" | "invalid_revision" | "empty_revision" => {
+            "check the repository id (owner/model) and revision, then retry".into()
+        }
+        "source_unavailable" | "source_status" | "source_read_failed" => {
+            "check network connectivity and retry the publisher request".into()
+        }
+        "release_not_found"
+        | "release_unavailable"
+        | "release_asset_unavailable"
+        | "invalid_version"
+        | "unsupported_platform" => {
+            "check published tags at GitHub Releases or build from source".into()
+        }
+        "transfer_backend_unqualified" => {
+            "approval stays blocked until transfer bounds and accounting qualify".into()
+        }
+        "writer_busy" => "wait for the other ModelPrepper process to finish, then retry".into(),
+        "confirmation_required" => "rerun in a terminal or pass --yes".into(),
+        "no_stable_release" | "prerelease_rejected" => {
+            "build from source or pass --version <tag> for an explicit published release".into()
+        }
+        "checksum_mismatch"
+        | "checksums_invalid"
+        | "checksums_unavailable"
+        | "archive_invalid"
+        | "archive_too_large"
+        | "version_mismatch" => "modelprepper update --check".into(),
+        "symlink_rejected" => {
+            "install into a real local directory without symlink or reparse-point ancestors".into()
+        }
+        "untrusted_url" | "unexpected_encoding" | "invalid_redirect" | "redirect_limit" => {
+            "check network proxies and retry against official HTTPS endpoints".into()
+        }
+        "unsupported_policy" => {
+            "review supported licenses, profiles, and approval modes in config".into()
+        }
+        "invalid_output" => {
+            "choose a new snapshot path outside the catalog and managed volumes".into()
+        }
+        "replica_not_recorded" => {
+            "create a replica first with modelprepper replica --config <file> --plan <id> --volume <label>".into()
+        }
+        "invalid_inventory" => "inspect the inventory JSON fields and hashes, then retry".into(),
+        "input_too_large" | "invalid_encoding" => {
+            "keep metadata files UTF-8 and within the 2 MiB limit".into()
+        }
+        "invalid_range" | "invalid_checkpoint" => {
+            "inspect the pinned identity and staging directory before retrying".into()
+        }
+        "missing_evidence_digest" => {
+            "record a version 2 observation with evidence_sha256 before passing --evidence-log".into()
+        }
+        "unsafe_staging_path" | "staging_directory_not_owned" => {
+            "choose a clean absolute local staging directory outside the catalog and volumes".into()
+        }
         _ => "modelprepper --help".into(),
     }
 }
 
 pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize) -> String {
-    let (code, word) = if status.state == "ready" {
-        (GREEN, "ready")
-    } else {
+    let has_mismatch = status
+        .volumes
+        .iter()
+        .any(|volume| volume.state == "identity_mismatch");
+    let has_attention = status
+        .volumes
+        .iter()
+        .any(|volume| volume.state != "mounted" || volume.read_only);
+    let (code, word) = if has_mismatch {
+        (RED, "mismatch")
+    } else if status.state != "ready" {
         (YELLOW, "blocked")
+    } else if has_attention {
+        (YELLOW, "attention")
+    } else {
+        (GREEN, "ready")
     };
     let mut lines = vec![verdict(
         color,
@@ -279,7 +440,7 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
             lines.push(clip(&head, columns));
             lines.push(clip(&format!("  {space}"), columns));
         }
-        lines.push(field(columns, "path", &volume.path.display().to_string()));
+        lines.push(field(columns, "path", &display_path(&volume.path)));
     }
     if status.preserved.is_empty() {
         lines.push("  preserved  none yet".into());
@@ -288,7 +449,13 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
             lines.push(field(
                 columns,
                 "preserved",
-                &format!("{} @ {}", copy.repo_id, short_id(&copy.resolved_revision)),
+                &format!(
+                    "{} @ {}  {}  {}",
+                    copy.repo_id,
+                    short_id(&copy.resolved_revision),
+                    copy.volume_label,
+                    short_id(&copy.plan_id)
+                ),
             ));
         }
     }
@@ -322,7 +489,7 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
 pub fn render_config_created(path: &std::path::Path, color: bool, columns: usize) -> String {
     [
         verdict(color, columns, GREEN, "created", "  config"),
-        field(columns, "path", &path.display().to_string()),
+        field(columns, "path", &display_path(path)),
         "  vault not initialized".into(),
         next_line(color, columns, "modelprepper init --config <file>"),
     ]
@@ -332,7 +499,11 @@ pub fn render_config_created(path: &std::path::Path, color: bool, columns: usize
 pub fn render_config_check(watches: usize, volumes: usize, color: bool, columns: usize) -> String {
     [
         verdict(color, columns, GREEN, "valid", "  config"),
-        format!("  {watches} watches  {volumes} volumes"),
+        format!(
+            "  {}  {}",
+            plural(watches, "watch", "watches"),
+            plural(volumes, "volume", "volumes")
+        ),
         next_line(color, columns, "modelprepper init --config <file>"),
     ]
     .join("\n")
@@ -360,6 +531,8 @@ pub fn render_resolution(resolved: &crate::hub::Resolution, color: bool, columns
                 short_id(&source.resolved_revision)
             ),
         ),
+        field(columns, "commit", &source.resolved_revision),
+        field(columns, "layout", &resolved.inventory.layout),
         field(
             columns,
             "license",
@@ -397,7 +570,7 @@ pub fn render_resolution(resolved: &crate::hub::Resolution, color: bool, columns
         color,
         columns,
         &format!(
-            "modelprepper propose --config <file> --repo {}",
+            "modelprepper propose --config <file> --repo {} --revision <commit>",
             source.repo_id
         ),
     ));
@@ -462,12 +635,17 @@ pub fn render_adoption(adoption: &crate::vault::Adoption, color: bool, columns: 
             columns,
             "files",
             &format!(
-                "{} files  {}  SHA-256 matched upstream",
-                adoption.file_count,
+                "{}  {}  SHA-256 matched upstream",
+                plural(adoption.file_count, "file", "files"),
                 human_pair(adoption.size_bytes)
             ),
         ),
-        field(columns, "primary", &adoption.path.display().to_string()),
+        field(columns, "primary", &display_path(&adoption.path)),
+        field(
+            columns,
+            "mode",
+            if adoption.moved { "moved" } else { "copied" },
+        ),
         field(
             columns,
             "license",
@@ -503,12 +681,12 @@ pub fn render_seal(seal: &crate::vault::Seal, color: bool, columns: usize) -> St
             columns,
             "files",
             &format!(
-                "{} files  {}  bundle SHA-256",
-                seal.file_count,
+                "{}  {}  bundle SHA-256/SHA-512",
+                plural(seal.file_count, "file", "files"),
                 human_pair(seal.size_bytes)
             ),
         ),
-        field(columns, "primary", &seal.path.display().to_string()),
+        field(columns, "primary", &display_path(&seal.path)),
         field(
             columns,
             "license",
@@ -542,16 +720,23 @@ pub fn render_replica(replica: &crate::vault::Replica, color: bool, columns: usi
             columns,
             "files",
             &format!(
-                "{} files  {}  bundle SHA-256",
-                replica.file_count,
+                "{}  {}  bundle SHA-256/SHA-512",
+                plural(replica.file_count, "file", "files"),
                 human_pair(replica.size_bytes)
             ),
         ),
-        field(columns, "replica", &replica.path.display().to_string()),
+        field(columns, "replica", &display_path(&replica.path)),
         field(columns, "provenance", &replica.provenance),
         field(columns, "failure domain", replica.failure_domain),
         field(columns, "approval", "still blocked"),
-        next_line(color, columns, "modelprepper rebuild --config <file>"),
+        next_line(
+            color,
+            columns,
+            &format!(
+                "modelprepper verify-sealed --config <file> --plan <id> --volume {}",
+                replica.volume_label
+            ),
+        ),
     ]
     .join("\n")
 }
@@ -564,7 +749,7 @@ pub fn render_catalog_backup(
     [
         verdict(color, columns, GREEN, "saved", "  private catalog snapshot"),
         field(columns, "vault", &backup.vault_id),
-        field(columns, "file", &backup.output.display().to_string()),
+        field(columns, "file", &display_path(&backup.output)),
         field(columns, "size", &human_pair(backup.size_bytes)),
         field(columns, "SHA-256", &backup.sha256),
         next_line(
@@ -658,12 +843,12 @@ pub fn render_import(
             columns,
             "files",
             &format!(
-                "{} files  {}",
-                imported.file_count,
+                "{}  {}",
+                plural(imported.file_count, "file", "files"),
                 human_pair(imported.size_bytes)
             ),
         ),
-        field(columns, "path", &imported.path.display().to_string()),
+        field(columns, "path", &display_path(&imported.path)),
         field(columns, "provenance", imported.provenance),
         field(columns, "approval", "still blocked"),
     ];
@@ -756,7 +941,12 @@ pub fn render_update(report: &crate::update::UpdateReport, color: bool, columns:
         field(columns, "current", &report.current_version),
     ];
     if let Some(target) = &report.target_version {
-        lines.push(field(columns, "latest", target));
+        let label = if report.prerelease {
+            "target"
+        } else {
+            "latest"
+        };
+        lines.push(field(columns, label, target));
     }
     if let Some(url) = &report.release_url {
         lines.push(field(columns, "notes", url));
@@ -767,15 +957,23 @@ pub fn render_update(report: &crate::update::UpdateReport, color: bool, columns:
     if let Some(sha) = &report.sha256 {
         lines.push(field(columns, "sha256", &short_id(sha)));
     }
+    if let Some(sha512) = &report.sha512 {
+        lines.push(field(columns, "sha512", &short_id(sha512)));
+    }
     if let Some(guidance) = &report.guidance {
         lines.push(field(columns, "guidance", guidance));
     }
     let next = match report.status {
-        "update_available" => "modelprepper update",
-        "source_checkout" => "cargo build --locked --release",
-        _ => "modelprepper --version",
+        "update_available" if report.prerelease => match &report.target_tag {
+            Some(tag) => format!("modelprepper update --version {tag}"),
+            None => "modelprepper update --version <tag>".into(),
+        },
+        "update_available" => "modelprepper update".into(),
+        "cancelled" => "modelprepper update --check".into(),
+        "source_checkout" => "cargo build --locked --release".into(),
+        _ => "modelprepper --version".into(),
     };
-    lines.push(next_line(color, columns, next));
+    lines.push(next_line(color, columns, &next));
     lines.join("\n")
 }
 
@@ -784,13 +982,13 @@ pub fn render_schedule(
     color: bool,
     columns: usize,
 ) -> String {
-    let word = match report.action.as_str() {
-        "installed" => "installed",
-        "removed" => "removed",
-        "absent" => "absent",
-        _ => "preview",
+    let (code, word) = match report.action.as_str() {
+        "installed" => (GREEN, "installed"),
+        "removed" => (GREEN, "removed"),
+        "absent" => (YELLOW, "absent"),
+        _ => (YELLOW, "preview"),
     };
-    let mut lines = vec![verdict(color, columns, GREEN, word, "")];
+    let mut lines = vec![verdict(color, columns, code, word, "")];
     lines.push(field(
         columns,
         "host",
@@ -827,10 +1025,12 @@ pub fn render_schedule(
         lines.push(field(columns, "preview", &report.preview));
     }
     lines.push(field(columns, "approval", "still blocked"));
-    let next = if report.action == "preview" {
-        "modelprepper schedule install --config <file> --stage <dir> --preview <digest>"
-    } else {
-        "modelprepper schedule remove"
+    let next = match report.action.as_str() {
+        "preview" => {
+            "modelprepper schedule install --config <file> --stage <dir> --preview <digest>"
+        }
+        "installed" => "modelprepper schedule remove",
+        _ => "modelprepper schedule preview --config <file> --stage <dir>",
     };
     lines.push(next_line(color, columns, next));
     lines.join("\n")
@@ -966,8 +1166,13 @@ pub fn render_collection_list(
             columns,
             "collection",
             &format!(
-                "{}  {} entries  {replica}  not ranked",
-                item.name, item.entry_count
+                "{}  {}  {replica}  not ranked",
+                item.name,
+                plural(
+                    usize::try_from(item.entry_count).unwrap_or(usize::MAX),
+                    "entry",
+                    "entries",
+                )
             ),
         ));
     }
@@ -989,14 +1194,14 @@ pub fn render_sealed(
     color: bool,
     columns: usize,
 ) -> String {
-    let word = if report.action == "offline" {
-        "offline"
+    let (code, word) = if report.action == "offline" {
+        (YELLOW, "offline")
     } else if report.matched {
-        "matched"
+        (GREEN, "matched")
     } else {
-        "differ"
+        (RED, "differ")
     };
-    let mut lines = vec![verdict(color, columns, YELLOW, word, "  offline")];
+    let mut lines = vec![verdict(color, columns, code, word, "")];
     lines.push(field(
         columns,
         report.copy_kind,
@@ -1006,7 +1211,11 @@ pub fn render_sealed(
     lines.push(field(
         columns,
         "revision",
-        &format!("{}  {}", report.repo_id, report.resolved_revision),
+        &format!(
+            "{} @ {}",
+            report.repo_id,
+            short_id(&report.resolved_revision)
+        ),
     ));
     if report.files.is_empty() {
         lines.push(field(
@@ -1026,11 +1235,14 @@ pub fn render_sealed(
             &format!("{}  {}", file.path, file.status),
         ));
     }
-    lines.push(next_line(
-        color,
-        columns,
-        "this hash is one plan and not a collection custody rehash",
-    ));
+    let next = if report.action == "offline" {
+        "reconnect the disk or run verify-sealed --config <file> --plan <id> --volume <replica>"
+    } else if report.matched {
+        "this hash is one plan and not a collection custody rehash"
+    } else {
+        "inspect mismatched files or verify a backup with verify-sealed --volume <replica>"
+    };
+    lines.push(next_line(color, columns, next));
     lines.join("\n")
 }
 
@@ -1294,7 +1506,7 @@ pub fn render_collection_export(
 ) -> String {
     let mut lines = vec![verdict(color, columns, YELLOW, "exported", "  offline")];
     lines.push(field(columns, "name", &report.name));
-    lines.push(field(columns, "file", &report.path.display().to_string()));
+    lines.push(field(columns, "file", &display_path(&report.path)));
     lines.push(field(columns, "approval", "still blocked"));
     lines.push(next_line(
         color,
@@ -1311,7 +1523,7 @@ pub fn render_proposal(proposal: &crate::vault::Proposal, color: bool, columns: 
         crate::vault::Decision::Pending => (YELLOW, "pending"),
     };
     let repo = &proposal.review.inventory.source;
-    [
+    let mut lines = vec![
         verdict(
             color,
             columns,
@@ -1325,25 +1537,39 @@ pub fn render_proposal(proposal: &crate::vault::Proposal, color: bool, columns: 
             &format!("{} @ {}", repo.repo_id, short_id(&repo.resolved_revision)),
         ),
         field(columns, "plan", &proposal.plan_id),
-        "  transfer not authorized".into(),
-        next_line(
-            color,
+        field(
             columns,
-            if proposal.decision == crate::vault::Decision::Pending {
-                "modelprepper decide --config <file> --plan <id> --decision reject"
-            } else {
-                "modelprepper proposals list --config <file>"
-            },
+            "files",
+            &format!(
+                "{}  {}  volume {}",
+                plural(proposal.review.selected_files.len(), "file", "files"),
+                human_pair(proposal.review.payload_bytes),
+                proposal.review.volume_label
+            ),
         ),
-    ]
-    .join("\n")
+    ];
+    if !proposal.policy_current {
+        lines.push(field(columns, "policy", "stale (config changed)"));
+    }
+    lines.push("  transfer not authorized".into());
+    let next = if proposal.decision == crate::vault::Decision::Pending {
+        if proposal.review.inventory.license.status == crate::inventory::EvidenceStatus::Matched {
+            "modelprepper verify-local --config <file> --plan <id> --path <dir>"
+        } else {
+            "modelprepper decide --config <file> --plan <id> --decision reject"
+        }
+    } else {
+        "modelprepper proposals list --config <file>"
+    };
+    lines.push(next_line(color, columns, next));
+    lines.join("\n")
 }
 
 pub fn render_proposals(page: &crate::vault::ProposalPage, color: bool, columns: usize) -> String {
     let rest_owned = if page.proposals.is_empty() {
         "  reviews".to_owned()
     } else {
-        format!("  {} reviews", page.proposals.len())
+        format!("  {}", plural(page.proposals.len(), "review", "reviews"))
     };
     let code = if page.proposals.is_empty() {
         YELLOW
@@ -1407,8 +1633,8 @@ pub fn render_plan(plan: &crate::plan::Plan, color: bool, columns: usize) -> Str
             columns,
             "files",
             &format!(
-                "{} files  {}",
-                plan.selected_files.len(),
+                "{}  {}",
+                plural(plan.selected_files.len(), "file", "files"),
                 human_pair(plan.payload_bytes)
             ),
         ),
@@ -1625,8 +1851,13 @@ pub fn render_kit(report: &crate::kit::KitReport, color: bool, columns: usize) -
 }
 
 pub fn render_readiness(report: &crate::readiness::Report, color: bool, columns: usize) -> String {
+    let log_failed = report
+        .evidence_log
+        .as_ref()
+        .is_some_and(|log| log.status != "matched");
     let code = match report.offline_readiness {
         "failed" => RED,
+        "stale" if log_failed => RED,
         "load_passed" | "task_passed" => GREEN,
         _ => YELLOW,
     };
@@ -1653,6 +1884,15 @@ pub fn render_readiness(report: &crate::readiness::Report, color: bool, columns:
             ),
         ),
         field(columns, "integrity", report.integrity),
+        field(
+            columns,
+            "bytes",
+            &format!(
+                "{} verified  {} unverified",
+                human_pair(report.verified_bytes),
+                human_pair(report.unverified_bytes)
+            ),
+        ),
         field(columns, "files", &files),
         field(columns, "runtime", report.runtime_retention),
         field(columns, "rights", report.rights),
@@ -1670,7 +1910,10 @@ pub fn render_readiness(report: &crate::readiness::Report, color: bool, columns:
 
 pub fn render_runtime(report: &RuntimeInventory, color: bool, columns: usize) -> String {
     let plain = report.text();
-    let mut lines: Vec<String> = plain.lines().map(|line| clip(line, columns)).collect();
+    let mut lines: Vec<String> = plain
+        .lines()
+        .map(|line| clip(&sanitize_terminal(line), columns))
+        .collect();
     if color && !lines.is_empty() {
         let code = if lines[0].starts_with("recorded") {
             GREEN
@@ -1691,6 +1934,11 @@ pub fn render_runtime(report: &RuntimeInventory, color: bool, columns: usize) ->
             word,
             lines[0].strip_prefix(word).unwrap_or(""),
         );
+        if let Some(last) = lines.last_mut()
+            && let Some(command) = last.strip_prefix("next: ")
+        {
+            *last = next_line(color, columns, command);
+        }
     }
     lines.join("\n")
 }
@@ -1928,6 +2176,30 @@ mod tests {
             "{windows_text}"
         );
         assert!(!windows_text.contains("cannot read C "), "{windows_text}");
+        let missing_json = Error::new(
+            "input_read_failed",
+            "missing.json: No such file or directory (os error 2)",
+        );
+        let json_err = error_text(&missing_json, false, 80);
+        assert!(
+            json_err.contains("check the file path and retry"),
+            "{json_err}"
+        );
+        assert!(!json_err.contains("config init"), "{json_err}");
+        let ansi_err = error_text(
+            &Error::new("invalid_usage", "\x1b[31mspoof\x1b[0m"),
+            false,
+            80,
+        );
+        assert!(!ansi_err.contains('\x1b'), "{ansi_err}");
+        assert_eq!(
+            display_path(std::path::Path::new(r"\\?\C:\Vault\models")),
+            r"C:\Vault\models"
+        );
+        assert_eq!(
+            display_path(std::path::Path::new(r"\\?\UNC\nas\share\models")),
+            r"\\nas\share\models"
+        );
         let colored = error_text(&error, true, 80);
         assert!(colored.contains("\u{1b}[31merror\u{1b}[0m"));
     }
@@ -2267,7 +2539,7 @@ mod tests {
             );
         }
 
-        let blocked = crate::vault::Status {
+        let mut blocked = crate::vault::Status {
             schema_version: 1,
             state: "blocked".into(),
             vault_id: "vault-id-long-enough".into(),
@@ -2304,6 +2576,43 @@ mod tests {
             "{blocked_text}"
         );
 
+        blocked.state = "ready".into();
+        let attention_text = render_status(&blocked, true, 80);
+        assert!(attention_text.contains("attention"), "{attention_text}");
+        blocked.volumes[0].state = "identity_mismatch";
+        let mismatch_text = render_status(&blocked, true, 80);
+        assert!(mismatch_text.contains("mismatch"), "{mismatch_text}");
+        assert!(mismatch_text.contains("\u{1b}[31mmismatch\u{1b}[0m"));
+        assert!(!mismatch_text.contains(r"\\?\"));
+
+        let mut sealed_offline = crate::vault::SealedVerification {
+            schema_version: 1,
+            action: "offline",
+            copy_kind: "custody",
+            plan_id: "aa".repeat(32),
+            repo_id: "example/model".into(),
+            resolved_revision: source.resolved_revision.clone(),
+            volume_label: "primary".into(),
+            volume_state: "offline",
+            matched: false,
+            files: Vec::new(),
+            network_contact: false,
+            transfer_authorized: false,
+            vault_mutated: false,
+            downloads_started: false,
+            workspace_bytes: None,
+        };
+        let off_text = render_sealed(&sealed_offline, true, 80);
+        assert!(!off_text.contains("offline  offline"), "{off_text}");
+        assert!(off_text.contains("--volume <replica>"), "{off_text}");
+        sealed_offline.action = "verified";
+        sealed_offline.volume_state = "mounted";
+        let differ_text = render_sealed(&sealed_offline, true, 80);
+        assert!(
+            differ_text.contains("\u{1b}[31mdiffer\u{1b}[0m"),
+            "{differ_text}"
+        );
+
         let mut runtime = crate::runtime::RuntimeInventory {
             schema_version: 2,
             summary: "1 local models, 0 fully recorded".into(),
@@ -2332,11 +2641,15 @@ mod tests {
         runtime.models.clear();
         assert!(render_runtime(&runtime, false, 80).starts_with("empty"));
         runtime.models.push(crate::runtime::RuntimeModel {
+            name: "library/\x1b[31mspoof:latest".into(),
             coverage: "not_checked".into(),
             preserved: None,
             missing_roles: Vec::new(),
             ..runtime_model()
         });
+        let unchecked = render_runtime(&runtime, false, 80);
+        assert!(unchecked.contains("unchecked"), "{unchecked}");
+        assert!(!unchecked.contains('\x1b'), "{unchecked}");
         assert!(render_runtime(&runtime, true, 80).contains("unchecked"));
 
         for code in [
@@ -2379,6 +2692,65 @@ mod tests {
             "schedule_install_failed",
             "schedule_remove_failed",
             "schedule_unreadable",
+            "storage_ceiling_reached",
+            "insufficient_space",
+            "period_budget_exhausted",
+            "grant_dropped",
+            "grant_not_recorded",
+            "grant_blocked",
+            "directory_not_empty",
+            "volume_configuration_changed",
+            "volume_identity_missing",
+            "unsafe_vault_path",
+            "proposal_not_found",
+            "stale_policy",
+            "decision_conflict",
+            "access_restricted",
+            "replica_same_volume",
+            "unknown_volume",
+            "not_sealed",
+            "revision_not_sealed",
+            "unsupported_catalog_schema",
+            "hash_mismatch",
+            "size_mismatch",
+            "invalid_repo",
+            "invalid_revision",
+            "empty_revision",
+            "source_unavailable",
+            "source_status",
+            "source_read_failed",
+            "release_not_found",
+            "release_unavailable",
+            "release_asset_unavailable",
+            "invalid_version",
+            "unsupported_platform",
+            "transfer_backend_unqualified",
+            "writer_busy",
+            "confirmation_required",
+            "no_stable_release",
+            "prerelease_rejected",
+            "checksum_mismatch",
+            "checksums_invalid",
+            "checksums_unavailable",
+            "archive_invalid",
+            "archive_too_large",
+            "version_mismatch",
+            "symlink_rejected",
+            "untrusted_url",
+            "unexpected_encoding",
+            "invalid_redirect",
+            "redirect_limit",
+            "unsupported_policy",
+            "invalid_output",
+            "replica_not_recorded",
+            "invalid_inventory",
+            "input_too_large",
+            "invalid_encoding",
+            "invalid_range",
+            "invalid_checkpoint",
+            "missing_evidence_digest",
+            "unsafe_staging_path",
+            "staging_directory_not_owned",
         ] {
             let text = error_text(&Error::new(code, "details"), false, 80);
             assert!(text.starts_with("error:"), "{code}: {text}");

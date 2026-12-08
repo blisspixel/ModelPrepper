@@ -24,7 +24,7 @@ The checkpoint is a local integrity baseline. It cannot authenticate a journal t
 
 ## Required integration protocol
 
-The following order is the contract for the future vault job engine. The staging-session experiment implements the single-file checkpoint ordering and recovery portions; approval, reservations, accounting, and publication remain unimplemented:
+The following order is the contract for the vault job engine. The staging-session layer implements single-file checkpoint ordering and recovery, and `fetch`/`watch` implement per-plan stage isolation, reservation, dual-hash publication, and stage cleanup; operator approval (`decide --decision approved`), response-body byte accounting, and `workspace_bytes` remain open:
 
 1. Acquire writer ownership, verify the mounted volume identity, and validate the approved immutable transfer plan.
 2. Durably establish the staging file and its initial zero-byte checkpoint before requesting payload. If a nonempty file has no committed checkpoint, report it as unowned recovery data; do not invent an identity or truncate it automatically.
@@ -40,4 +40,4 @@ Creating directory entries, checkpoint persistence, transactional accounting, ca
 
 Native fixtures close and reopen a staged file with a synced but unjournaled tail, recover it twice, and resume through a local HTTP server to the exact upstream hash. Additional fixtures cover empty committed prefixes, invalid schemas and identities, short files, corrupt prefixes, and read-only truncation failure. Separate [process-termination drills](validation-drills.md) now forcibly stop a real worker during an HTTP body read and after segment sync, then recover and resume. None of these drills simulate physical power loss.
 
-Repeated prefix scans use bounded memory but cost disk reads proportional to the committed prefix. A qualified large-model implementation still needs an efficient session strategy, durable accounting, integrated job termination drills, and filesystem qualification on Windows, macOS, and Linux. See [transfer-spike.md](transfer-spike.md), [contracts.md](contracts.md), and [roadmap.md](roadmap.md).
+An open `StagingSession` maintains an incremental in-memory SHA-256 across consecutive segments, while a reopen after restart verifies the committed prefix once before resuming. Full large-model qualification still needs response-body byte accounting, integrated job termination drills, and filesystem qualification on Windows, macOS, and Linux. See [transfer-spike.md](transfer-spike.md), [contracts.md](contracts.md), and [roadmap.md](roadmap.md).

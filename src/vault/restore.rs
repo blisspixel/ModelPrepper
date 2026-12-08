@@ -157,16 +157,17 @@ pub(crate) fn replica_with(
     };
     let (bundle_bytes, verified_size) = if let Some(proposal) = review {
         let (bytes, size) = adoption_recovery_bundle(&proposal, &row, &source, &files)?;
-        // A plain adoption has no published metadata. If a document exists, it must
-        // match the full original evidence before it can be propagated.
         match fs::symlink_metadata(&manifest_path) {
-            Ok(_) if seal::read_capped(&manifest_path, seal::BUNDLE_CAP)? != bytes => {
-                return Err(conflict());
+            Ok(_) => {
+                let existing = seal::read_capped(&manifest_path, seal::BUNDLE_CAP)?;
+                if !bundle_bytes_compatible(&existing, &bytes) {
+                    return Err(conflict());
+                }
             }
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(super::io(error));
             }
-            _ => {}
+            Err(_) => {}
         }
         (bytes, Some(size))
     } else {
@@ -176,7 +177,7 @@ pub(crate) fn replica_with(
     check_bundle_identity(&bundle, &row, &files)?;
     let size = match verified_size {
         Some(size) => size,
-        None => sweep(&source, &files)?,
+        None => sweep_published(&source, &bundle.files)?,
     };
     let published = dest_root.join(&row.relative);
     let staging = dest_root.join(".modelprepper-adopt").join(&row.plan_id);
@@ -184,11 +185,27 @@ pub(crate) fn replica_with(
     check_path(&staging)?;
     destination.require_identity(&current.vault_id)?;
     if directory_exists(&published)? {
-        sweep(&published, &files)?;
-        let copy = seal::read_capped(&published.join(BUNDLE_NAME), seal::BUNDLE_CAP)?;
-        if copy != bundle_bytes {
+        let existing_bytes = seal::read_capped(&published.join(BUNDLE_NAME), seal::BUNDLE_CAP)?;
+        let existing_copy = seal::parse_published_bundle(&existing_bytes)?;
+        if !bundle_bytes_compatible(&existing_bytes, &bundle_bytes) {
             return Err(conflict());
         }
+        let sweep_files = if bundle
+            .files
+            .iter()
+            .filter(|file| file.sha512.is_some())
+            .count()
+            > existing_copy
+                .files
+                .iter()
+                .filter(|file| file.sha512.is_some())
+                .count()
+        {
+            &bundle.files
+        } else {
+            &existing_copy.files
+        };
+        sweep_published(&published, sweep_files)?;
         destination.require_identity(&current.vault_id)?;
         record_replica(&catalog, &row, volume_label)?;
         return Ok(replica_view(
@@ -225,7 +242,7 @@ pub(crate) fn replica_with(
     if let Some(parent) = published.parent() {
         adoption::sync_dir(parent)?;
     }
-    sweep(&published, &files)?;
+    sweep_published(&published, &bundle.files)?;
     if stop == Some(ReplicaStop::BeforeCatalog) {
         return Err(Error::new(
             "replica_interrupted",
@@ -485,6 +502,7 @@ pub fn import_baseline(
         ));
     }
     let mut files = Vec::with_capacity(names.len());
+    let mut sha512s = BTreeMap::new();
     for name in names {
         let meta = match crate::verify::metadata_nofollow(&source, &name)? {
             Some(meta) => meta,
@@ -508,6 +526,7 @@ pub fn import_baseline(
             crate::inventory::HashAlgorithm::Sha256,
             |_| {},
         )?;
+        sha512s.insert(name.clone(), hashed.sha512);
         files.push(ManifestFile {
             path: name,
             sha256: hashed.sha256,
@@ -560,7 +579,7 @@ pub fn import_baseline(
         &current.vault_id,
         config.storage.min_free_bytes,
     )?;
-    write_baseline_bundle(&staging, &plan_id, &repo, revision, &files)?;
+    write_baseline_bundle(&staging, &plan_id, &repo, revision, &files, &sha512s)?;
     volume.require_identity(&current.vault_id)?;
     if let Some(parent) = published.parent() {
         fs::create_dir_all(parent).map_err(super::io)?;
@@ -822,14 +841,31 @@ pub fn verify_sealed_on_volume(
     let root = fs::canonicalize(&volume.path).map_err(super::io)?;
     let directory = root.join(expected_relative);
     check_path(&directory)?;
-    if is_replica {
-        let bundle = seal::read_published_bundle(&directory.join(BUNDLE_NAME))?;
+    let bundle_path = directory.join(BUNDLE_NAME);
+    let has_bundle = match fs::symlink_metadata(&bundle_path) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(super::io(error)),
+    };
+    let bundle_sha512: BTreeMap<String, String> = if is_replica || has_bundle {
+        let bundle = seal::read_published_bundle(&bundle_path)?;
         check_bundle_identity(&bundle, &row, &files)?;
-    }
+        bundle
+            .files
+            .into_iter()
+            .filter_map(|file| file.sha512.map(|sha512| (file.path, sha512)))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     let mut checked = Vec::with_capacity(files.len());
     let mut matched = !files.is_empty();
     for file in &files {
-        let status = sealed_status(&directory, file);
+        let status = sealed_status(
+            &directory,
+            file,
+            bundle_sha512.get(&file.path).map(String::as_str),
+        );
         if status != "match" {
             matched = false;
         }
@@ -889,12 +925,49 @@ fn sealed_report(
     }
 }
 
-fn sealed_status(directory: &Path, file: &ManifestFile) -> &'static str {
-    if !safe_relative(&file.path) {
+fn bundle_bytes_compatible(existing: &[u8], expected: &[u8]) -> bool {
+    if existing == expected {
+        return true;
+    }
+    let (Ok(mut left), Ok(mut right)) = (
+        serde_json::from_slice::<serde_json::Value>(existing),
+        serde_json::from_slice::<serde_json::Value>(expected),
+    ) else {
+        return false;
+    };
+    if let (Some(left_files), Some(right_files)) = (
+        left.get_mut("files").and_then(|v| v.as_array_mut()),
+        right.get_mut("files").and_then(|v| v.as_array_mut()),
+    ) && left_files.len() == right_files.len()
+    {
+        for (a, b) in left_files.iter_mut().zip(right_files.iter_mut()) {
+            if let (Some(a_obj), Some(b_obj)) = (a.as_object_mut(), b.as_object_mut())
+                && (!a_obj.contains_key("sha512") || !b_obj.contains_key("sha512"))
+            {
+                a_obj.remove("sha512");
+                b_obj.remove("sha512");
+            }
+        }
+    }
+    left == right
+}
+
+fn sealed_status(
+    directory: &Path,
+    file: &ManifestFile,
+    expected_sha512: Option<&str>,
+) -> &'static str {
+    if crate::validation::validate_file_path(&file.path).is_err() {
         return "mismatch";
     }
     let path = crate::verify::local_path(directory, &file.path);
-    match hash_file(directory, file) {
+    match hash_file_digests(
+        directory,
+        &file.path,
+        file.size_bytes,
+        &file.sha256,
+        expected_sha512,
+    ) {
         Ok(()) => "match",
         Err(error) if error.code == "hash_mismatch" && fs::symlink_metadata(&path).is_err() => {
             "missing"
@@ -1028,12 +1101,14 @@ fn find_bundles(
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| crate::validation::validate_hex(name, 16).is_ok())
                     && fs::symlink_metadata(entry).is_ok_and(|meta| !linked(&meta) && meta.is_dir())
-                    && entry.join(BUNDLE_NAME).is_file()
+                    && fs::symlink_metadata(entry.join(BUNDLE_NAME))
+                        .is_ok_and(|meta| !linked(&meta) && meta.is_file())
             });
         if revision_root && fully_listed && !has_direct_bundle && !has_selection_bundle {
             unbundled.push(format!("{label}:{}", dir.display()));
         }
-        let selection_root = !revision_root
+        let selection_root = !inside_payload
+            && !revision_root
             && dir
                 .parent()
                 .and_then(Path::parent)
@@ -1049,6 +1124,9 @@ fn find_bundles(
                 .file_name()
                 .and_then(|v| v.to_str())
                 .is_some_and(|v| crate::validation::validate_hex(v, 16).is_ok());
+        if selection_root && fully_listed && !has_direct_bundle {
+            unbundled.push(format!("{label}:{}", dir.display()));
+        }
         for path in entries {
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 damaged.push(format!("{label}:{}", path.display()));
@@ -1122,7 +1200,7 @@ fn hash_file_digests(
     expected_sha256: &str,
     expected_sha512: Option<&str>,
 ) -> Result<()> {
-    if !safe_relative(rel_path) {
+    if crate::validation::validate_file_path(rel_path).is_err() {
         return Err(Error::new(
             "hash_mismatch",
             format!("{rel_path} hash_mismatch"),
@@ -1286,7 +1364,22 @@ fn write_baseline_bundle(
     repo: &str,
     revision: &str,
     files: &[ManifestFile],
+    sha512s: &BTreeMap<String, String>,
 ) -> Result<()> {
+    let bundle_files: Vec<serde_json::Value> = files
+        .iter()
+        .map(|file| {
+            let mut obj = serde_json::json!({
+                "path": file.path,
+                "sha256": file.sha256,
+                "size_bytes": file.size_bytes,
+            });
+            if let Some(sha512) = sha512s.get(&file.path) {
+                obj["sha512"] = serde_json::Value::String(sha512.clone());
+            }
+            obj
+        })
+        .collect();
     let document = serde_json::json!({
         "schema_version": 1,
         "bundle_id": plan_id,
@@ -1301,7 +1394,7 @@ fn write_baseline_bundle(
         },
         "profile": "local-baseline",
         "rights": {"license_id": "unreviewed", "status": "unreviewed"},
-        "files": files,
+        "files": bundle_files,
         "excluded": [],
         "dependencies": [],
         "provenance": PROVENANCE_LOCAL_BASELINE,
@@ -1362,6 +1455,9 @@ fn parse_manifest(text: &str) -> Result<Vec<ManifestFile>> {
     let mut files: Vec<ManifestFile> = serde_json::from_str(text)
         .map_err(|_| Error::new("invalid_catalog", "custody manifest is invalid"))?;
     files.sort_by(|left, right| left.path.cmp(&right.path));
+    if crate::validation::unique_paths(files.iter().map(|file| file.path.as_str())).is_err() {
+        return Err(Error::new("invalid_catalog", "custody manifest is invalid"));
+    }
     Ok(files)
 }
 
@@ -1444,16 +1540,12 @@ fn collect_files(root: &Path) -> Result<Vec<String>> {
             if text == BUNDLE_NAME {
                 continue;
             }
-            if !safe_relative(&text) {
-                return Err(Error::new(
-                    "unsafe_path",
-                    "baseline paths cannot contain dot segments",
-                ));
-            }
+            crate::validation::validate_file_path(&text)?;
             files.push(text);
         }
     }
     files.sort();
+    crate::validation::unique_paths(files.iter().map(String::as_str))?;
     Ok(files)
 }
 

@@ -8,7 +8,7 @@ Rust is a deliberate implementation choice, not a claim that other languages can
 
 ## Adopted components
 
-The prototype locks eleven direct normal dependencies. Each now has an implemented purpose. tempfile is development-only. Cargo.lock is the source of exact versions; disabled default features avoid optional stacks where practical.
+The prototype locks thirteen cross-platform direct normal dependencies plus two target-specific platform dependencies (`rustix` on Unix and the workspace `volume-kind` crate on Windows). Each has an implemented purpose. Cargo.lock is the source of exact versions; disabled default features avoid optional stacks where practical.
 
 | Component | Implemented purpose | Enabled scope |
 | --- | --- | --- |
@@ -21,6 +21,10 @@ The prototype locks eleven direct normal dependencies. Each now has an implement
 | rusqlite | Local persistent vault/volume catalog. | Bundled SQLite; default extras disabled. |
 | fs4 | Measure actual free bytes on matching volumes. | Default extras disabled; locking uses the Rust standard library. |
 | uuid | Durable vault and disk identities. | OS-random version 4 identifiers. |
+| socket2 | Sample kernel receive/send buffer sizes on a connected loopback socket for transfer bounds. | Minimal socket option inspection. |
+| tempfile | Isolated temporary staging directory for user-run `update` archive download and verification. | Standard OS temp directory creation with automatic cleanup. |
+| rustix (Unix) | Filesystem type and read-only mount detection (`statfs` / `mountinfo` helpers). | `fs` feature only. |
+| volume-kind (Windows) | Native Win32 volume filesystem classification and read-only flag detection. | Small workspace crate wrapping `GetVolumeInformationW` / `GetDriveTypeW`. |
 
 Direct package metadata permits MIT or Apache-2.0 for these libraries; rusqlite is MIT. Transitive dependencies also include permissive certificate/data licenses. [deny.toml](../deny.toml) checks dependencies across the five supported native targets. Ring and UUID require different getrandom APIs; this one documented duplicate-version exception avoids patching TLS internals for cosmetic deduplication. cargo-audit checks the full lockfile, including unsupported-target entries.
 

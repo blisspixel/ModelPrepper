@@ -84,13 +84,16 @@ impl Http {
                         "source exceeded redirect limit",
                     ));
                 }
-                let location = response
-                    .headers()
-                    .get("location")
-                    .and_then(|v| v.to_str().ok())
-                    .ok_or_else(|| {
-                        Error::new("invalid_redirect", "redirect has no valid Location header")
-                    })?;
+                let mut locations = response.headers().get_all("location").iter();
+                let (Some(first_location), None) = (locations.next(), locations.next()) else {
+                    return Err(Error::new(
+                        "invalid_redirect",
+                        "redirect has no valid Location header",
+                    ));
+                };
+                let location = first_location.to_str().map_err(|_| {
+                    Error::new("invalid_redirect", "redirect has no valid Location header")
+                })?;
                 let next = current
                     .join(location)
                     .map_err(|_| Error::new("invalid_redirect", "invalid redirect destination"))?;
@@ -117,8 +120,9 @@ impl Http {
             }
             if response
                 .headers()
-                .get("content-encoding")
-                .is_some_and(|value| !identity_encoding(value))
+                .get_all("content-encoding")
+                .iter()
+                .any(|value| !identity_encoding(value))
             {
                 return Err(Error::new(
                     "unexpected_encoding",

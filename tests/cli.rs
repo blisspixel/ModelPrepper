@@ -981,6 +981,7 @@ fn getting_started_offline_commands_use_shipped_examples() {
             "budget --config examples/config.toml --request examples/budget.json",
             "kit --config examples/config.toml --kit examples/kit.toml",
             "readiness --recipe examples/recipe.json --path examples/readiness",
+            "collection preview --file examples/collection.toml",
         ]
     );
     for (command, needle) in [

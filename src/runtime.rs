@@ -255,7 +255,7 @@ fn read_store(
             ));
         }
     };
-    if !meta.is_dir() {
+    if link_or_reparse(&meta) || !meta.is_dir() {
         return Ok((
             Vec::new(),
             Some(format!(

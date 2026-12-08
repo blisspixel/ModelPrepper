@@ -274,12 +274,21 @@ fn write_manifest(root: &Path, source: &Source, files: &[SourceFile]) -> Result<
 }
 
 fn read_manifest(root: &Path) -> Result<Vec<u8>> {
+    use std::io::Read as _;
     let path = root.join("members.json");
-    let len = fs::metadata(&path).map_err(disk)?.len();
-    if len > MANIFEST_CAP {
+    let meta = fs::symlink_metadata(&path).map_err(disk)?;
+    if crate::vault::is_link_or_reparse(&meta) || !meta.is_file() || meta.len() > MANIFEST_CAP {
         return Err(invalid());
     }
-    let bytes = fs::read(&path).map_err(disk)?;
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    fs::File::open(&path)
+        .map_err(disk)?
+        .take(MANIFEST_CAP + 1)
+        .read_to_end(&mut bytes)
+        .map_err(disk)?;
+    if bytes.len() as u64 > MANIFEST_CAP {
+        return Err(invalid());
+    }
     serde_json::from_slice::<MemberSet>(&bytes).map_err(|_| invalid())?;
     Ok(bytes)
 }

@@ -97,7 +97,7 @@ pub(super) struct BundleFile {
     pub(super) upstream_hash: Option<UpstreamHash>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Debug)]
 pub(crate) struct PublishedBundle {
     pub bundle_id: String,
     pub repo_id: String,
@@ -107,7 +107,7 @@ pub(crate) struct PublishedBundle {
     pub files: Vec<PublishedFile>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PublishedFile {
     pub path: String,
     pub size_bytes: u64,
@@ -407,17 +407,25 @@ pub(crate) fn reservation_fits(available: u64, payload: u64, reserve: u64) -> Re
     Ok(())
 }
 
-/// A portable bundle needs its entire root manifest path free on a
-/// case-insensitive destination, including when a payload names a child.
+/// A portable bundle needs its root manifest path (and any `<16-hex>/modelprepper-bundle.json`
+/// selection-bundle slot) free on a case-insensitive destination, including child prefixes.
 pub(super) fn check_bundle_paths<'a>(mut paths: impl Iterator<Item = &'a str>) -> Result<()> {
     if paths.any(|path| {
-        path.split('/')
-            .next()
-            .is_some_and(|part| part.eq_ignore_ascii_case(BUNDLE_NAME))
+        let mut parts = path.split('/');
+        match (parts.next(), parts.next()) {
+            (Some(first), _) if first.eq_ignore_ascii_case(BUNDLE_NAME) => true,
+            (Some(first), Some(second))
+                if crate::validation::validate_hex(first, 16).is_ok()
+                    && second.eq_ignore_ascii_case(BUNDLE_NAME) =>
+            {
+                true
+            }
+            _ => false,
+        }
     }) {
         return Err(Error::new(
             "destination_conflict",
-            "a payload path conflicts with the root bundle manifest",
+            "a payload path conflicts with a bundle manifest path",
         ));
     }
     Ok(())
@@ -546,6 +554,7 @@ fn copy_and_publish(
     if let Some(seal) = recover(&prepared, config)? {
         return Ok(seal);
     }
+    check_storage_ceiling(config, &prepared)?;
     check_bundle_paths(prepared.selected.iter().map(|file| file.path.as_str()))?;
     if !stage.is_staged()? {
         return Err(Error::new(
@@ -557,16 +566,6 @@ fn copy_and_publish(
         return Err(Error::new(
             "revision_set_changed",
             "the frozen set does not match this staging directory",
-        ));
-    }
-    if prepared
-        .selected
-        .iter()
-        .any(|file| file.path.ends_with(&format!("/{BUNDLE_NAME}")))
-    {
-        return Err(Error::new(
-            "destination_conflict",
-            "the revision names the bundle manifest path",
         ));
     }
     reservation_fits(
@@ -702,14 +701,18 @@ fn write_reservation(prepared: &Prepared) -> Result<()> {
         fs::create_dir_all(parent).map_err(super::io)?;
     }
     let temporary = prepared.reservation.with_extension("tmp");
+    check_path(&temporary)?;
+    remove_file_if_present(&temporary)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temporary)
         .map_err(super::io)?;
-    file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(super::io)?;
+    if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(super::io(error));
+    }
     drop(file);
     fs::rename(&temporary, &prepared.reservation).map_err(super::io)?;
     if let Some(parent) = prepared.reservation.parent() {
@@ -832,16 +835,15 @@ fn copy_verified(from: &Path, to: &Path, file: &SourceFile) -> Result<(String, S
         fs::remove_file(to).map_err(super::io)?;
     }
     let meta = fs::symlink_metadata(from).map_err(super::io)?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != file.size_bytes {
+    if super::is_link_or_reparse(&meta) || !meta.is_file() || meta.len() != file.size_bytes {
         return Err(Error::new(
             "hash_mismatch",
             format!("{} hash_mismatch", file.path),
         ));
     }
-    let partial = to.with_extension("partial");
-    if partial.exists() {
-        fs::remove_file(&partial).map_err(super::io)?;
-    }
+    let partial = adoption::partial_path(to);
+    check_path(&partial)?;
+    remove_file_if_present(&partial)?;
     let mut input = File::open(from).map_err(super::io)?;
     let mut output = OpenOptions::new()
         .write(true)
@@ -850,31 +852,43 @@ fn copy_verified(from: &Path, to: &Path, file: &SourceFile) -> Result<(String, S
         .map_err(super::io)?;
     let mut buffer = [0_u8; 64 * 1024];
     let mut count = 0_u64;
-    loop {
-        let length = input.read(&mut buffer).map_err(super::io)?;
-        if length == 0 {
-            break;
+    let copy_result: std::io::Result<()> = (|| {
+        loop {
+            let length = input.read(&mut buffer)?;
+            if length == 0 {
+                break;
+            }
+            count = count.saturating_add(length as u64);
+            if count > file.size_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "size_mismatch",
+                ));
+            }
+            output.write_all(&buffer[..length])?;
         }
-        count = count.saturating_add(length as u64);
-        if count > file.size_bytes {
-            drop(output);
-            let _ = fs::remove_file(&partial);
+        if count != file.size_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "size_mismatch",
+            ));
+        }
+        output.sync_all()
+    })();
+    if let Err(error) = copy_result {
+        drop(output);
+        let _ = fs::remove_file(&partial);
+        if matches!(
+            error.kind(),
+            std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
+        ) {
             return Err(Error::new(
                 "size_mismatch",
                 format!("{} size_mismatch", file.path),
             ));
         }
-        output.write_all(&buffer[..length]).map_err(super::io)?;
+        return Err(super::io(error));
     }
-    if count != file.size_bytes {
-        drop(output);
-        let _ = fs::remove_file(&partial);
-        return Err(Error::new(
-            "size_mismatch",
-            format!("{} size_mismatch", file.path),
-        ));
-    }
-    output.sync_all().map_err(super::io)?;
     drop(output);
     fs::rename(&partial, to).map_err(super::io)?;
     if let Some(parent) = to.parent() {
@@ -964,7 +978,7 @@ pub(super) fn parse_published_bundle(bytes: &[u8]) -> Result<PublishedBundle> {
     }
     let mut files = Vec::with_capacity(document.files.len());
     for file in document.files {
-        if !safe_relative(&file.path)
+        if crate::validation::validate_file_path(&file.path).is_err()
             || !hex_len(&file.sha256, 64)
             || file
                 .sha512
@@ -984,10 +998,24 @@ pub(super) fn parse_published_bundle(bytes: &[u8]) -> Result<PublishedBundle> {
         });
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
-    if files.windows(2).any(|pair| pair[0].path == pair[1].path) {
+    if crate::validation::unique_paths(files.iter().map(|file| file.path.as_str())).is_err()
+        || check_bundle_paths(files.iter().map(|file| file.path.as_str())).is_err()
+    {
         return Err(Error::new(
             "not_sealed",
             "the bundle manifest is missing or unreadable",
+        ));
+    }
+    if !matches!(
+        document.provenance.as_str(),
+        "" | PROVENANCE_RANGED_HTTPS
+            | adoption::PROVENANCE_LOCAL_UPSTREAM
+            | super::restore::PROVENANCE_LOCAL_BASELINE
+            | super::restore::PROVENANCE_UNRECORDED
+    ) {
+        return Err(Error::new(
+            "not_sealed",
+            "the bundle manifest provenance is not supported",
         ));
     }
     Ok(PublishedBundle {
@@ -1007,15 +1035,6 @@ fn hex_len(value: &str, length: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn safe_relative(path: &str) -> bool {
-    !path.is_empty()
-        && !path.starts_with('/')
-        && !path.contains('\\')
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
-}
-
 fn read_bundle(path: &Path) -> Result<Option<BundleDocument>> {
     let Ok(bytes) = read_capped(path, BUNDLE_CAP) else {
         return Ok(None);
@@ -1029,7 +1048,7 @@ fn read_bundle(path: &Path) -> Result<Option<BundleDocument>> {
 pub(super) fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
     check_path(path)?;
     let meta = fs::symlink_metadata(path).map_err(super::io)?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > cap {
+    if super::is_link_or_reparse(&meta) || !meta.is_file() || meta.len() > cap {
         return Err(Error::new(
             "not_sealed",
             "a renamed directory is not a seal",
@@ -1069,7 +1088,7 @@ fn same_hash(left: &Option<UpstreamHash>, right: &Option<UpstreamHash>) -> bool 
 
 fn directory_exists(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(Error::new(
+        Ok(meta) if super::is_link_or_reparse(&meta) => Err(Error::new(
             "unsafe_path",
             "symlinks and reparse points cannot own vault paths",
         )),
@@ -1129,11 +1148,15 @@ fn check_storage_ceiling(config: &Config, prepared: &Prepared) -> Result<()> {
         if plan_id == prepared.plan_id {
             continue;
         }
-        if let Some(bytes) = crate::collection::measured_total(&manifest) {
-            stored = stored.checked_add(bytes).ok_or_else(|| {
-                Error::new("size_overflow", "sealed custody total exceeds u64 capacity")
-            })?;
-        }
+        let bytes = crate::collection::measured_total(&manifest).ok_or_else(|| {
+            Error::new(
+                "catalog_failed",
+                "a recorded custody manifest cannot be measured against storage.max_stored_bytes",
+            )
+        })?;
+        stored = stored.checked_add(bytes).ok_or_else(|| {
+            Error::new("size_overflow", "sealed custody total exceeds u64 capacity")
+        })?;
     }
     let projected = stored.checked_add(prepared.payload_bytes).ok_or_else(|| {
         Error::new(
@@ -1167,12 +1190,13 @@ pub(crate) fn checked_stage(config: &Config, stage: &Path) -> Result<PathBuf> {
     }
     let stage = if stage.exists() {
         let meta = fs::symlink_metadata(stage).map_err(super::io)?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
+        if super::is_link_or_reparse(&meta) || !meta.is_dir() {
             return Err(Error::new(
                 "unsafe_path",
                 "staging directory must be a real directory",
             ));
         }
+        check_path(stage)?;
         fs::canonicalize(stage).map_err(super::io)?
     } else {
         let parent = stage
@@ -1196,6 +1220,7 @@ pub(crate) fn checked_stage(config: &Config, stage: &Path) -> Result<PathBuf> {
                 format!("{}: parent is missing", stage.display()),
             ));
         }
+        check_path(parent)?;
         fs::canonicalize(parent).map_err(super::io)?.join(name)
     };
     check_path(&stage)?;
@@ -1220,7 +1245,7 @@ pub(crate) fn checked_stage(config: &Config, stage: &Path) -> Result<PathBuf> {
 fn is_retryable_segment_error(error: &Error) -> bool {
     matches!(
         error.code,
-        "source_read_failed" | "size_mismatch" | "source_unreachable"
+        "source_read_failed" | "size_mismatch" | "source_unavailable"
     )
 }
 

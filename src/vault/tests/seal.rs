@@ -754,3 +754,54 @@ fn two_selections_from_one_revision_coexist_without_collision() {
             .matched
     );
 }
+
+#[test]
+fn retryable_segment_errors_and_provenance_allowlist_fail_closed() {
+    assert!(is_retryable_segment_error(&Error::new(
+        "source_unavailable",
+        "transient"
+    )));
+    assert!(is_retryable_segment_error(&Error::new(
+        "source_read_failed",
+        "transient"
+    )));
+    assert!(is_retryable_segment_error(&Error::new(
+        "size_mismatch",
+        "transient"
+    )));
+    assert!(!is_retryable_segment_error(&Error::new(
+        "hash_mismatch",
+        "fatal"
+    )));
+
+    let bogus = serde_json::json!({
+        "schema_version": 1,
+        "bundle_id": "a".repeat(64),
+        "source": {
+            "endpoint": "https://huggingface.co",
+            "repo_type": "model",
+            "repo_id": "example/model",
+            "requested_revision": "main",
+            "resolved_revision": "b".repeat(40),
+        },
+        "profile": "publisher-safetensors-v1",
+        "rights": {
+            "license_id": "mit",
+            "status": "matched"
+        },
+        "files": [{
+            "path": "model.safetensors",
+            "size_bytes": 4,
+            "sha256": "c".repeat(64)
+        }],
+        "excluded": [],
+        "dependencies": [],
+        "provenance": "invented-provenance"
+    });
+    assert_eq!(
+        parse_published_bundle(bogus.to_string().as_bytes())
+            .unwrap_err()
+            .code,
+        "not_sealed"
+    );
+}

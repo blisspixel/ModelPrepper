@@ -52,7 +52,7 @@ pub fn verify_tree(
     let mut excluded = Vec::new();
     let mut known = BTreeSet::new();
     for file in &inventory.files {
-        known.insert(file.path.to_ascii_lowercase());
+        known.insert(known_key(&file.path));
         let status = file_status(root, file, progress)?;
         if status == "match" {
             selected.push(file.path.clone());
@@ -70,7 +70,7 @@ pub fn verify_tree(
     walk(root, root, &mut extras)?;
     extras.sort();
     for path in extras {
-        if known.contains(&path.to_ascii_lowercase()) {
+        if known.contains(&known_key(&path)) {
             continue;
         }
         files.push(VerifiedFile {
@@ -237,6 +237,17 @@ fn walk(root: &Path, dir: &Path, files: &mut Vec<String>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn known_key(path: &str) -> String {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        path.to_ascii_lowercase()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        path.to_owned()
+    }
 }
 
 #[cfg(test)]

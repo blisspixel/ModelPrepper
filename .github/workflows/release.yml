@@ -22,11 +22,12 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 25
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       prerelease: ${{ steps.resolve.outputs.prerelease }}
       publish: ${{ steps.resolve.outputs.publish }}
+      commit_sha: ${{ steps.pin.outputs.commit_sha }}
     steps:
       - name: Validate release tag policy
         id: resolve
@@ -43,7 +44,12 @@ jobs:
           tag = os.environ["REF_NAME"] if event == "push" else os.environ["INPUT_TAG"].strip()
           publish = "true" if event == "push" else ("true" if os.environ["INPUT_PUBLISH"] == "true" else "false")
 
-          if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", tag):
+          if not re.fullmatch(
+              r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+              r"(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+              r"(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?",
+              tag,
+          ):
               raise SystemExit(f"Invalid release tag: {tag}")
           if tag == "v0.1.0":
               raise SystemExit("Tag v0.1.0 is the historical Windows preview and must not be replaced.")
@@ -54,6 +60,40 @@ jobs:
               out.write(f"prerelease={prerelease}\n")
               out.write(f"publish={publish}\n")
           PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ steps.resolve.outputs.publish == 'true' && format('refs/tags/{0}', steps.resolve.outputs.tag) || github.ref }}
+      - name: Verify tag ancestry and pin immutable commit
+        id: pin
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.resolve.outputs.prerelease }}
+          DO_PUBLISH: ${{ steps.resolve.outputs.publish }}
+        run: |
+          head_commit=$(git rev-parse HEAD)
+          if [ "$DO_PUBLISH" = "true" ]; then
+            tag_commit=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+            if [ "$tag_commit" != "$head_commit" ]; then
+              echo "Checked out commit $head_commit does not match tag $RELEASE_TAG ($tag_commit)" >&2
+              exit 1
+            fi
+            if [ "$IS_PRERELEASE" != "true" ]; then
+              if ! git merge-base --is-ancestor "$tag_commit" origin/main; then
+                echo "Stable release tag $RELEASE_TAG ($tag_commit) must be an ancestor of origin/main" >&2
+                exit 1
+              fi
+            fi
+          fi
+          echo "commit_sha=$head_commit" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install
+      - name: Audit dependencies before packaging
+        run: |
+          cargo install --locked --root "$RUNNER_TEMP/modelprepper-tools" cargo-audit --version 0.22.2
+          cargo install --locked --root "$RUNNER_TEMP/modelprepper-tools" cargo-deny --version 0.19.8
+          export PATH="$RUNNER_TEMP/modelprepper-tools/bin:$PATH"
+          cargo audit
+          cargo deny check
 
   package:
     name: Package (${{ matrix.os }})
@@ -65,8 +105,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.15'
       - run: rustup toolchain install
@@ -88,7 +130,7 @@ jobs:
             python3 scripts/package-native-release.py --binary target/release/modelprepper --version "$RELEASE_TAG" --output-dir release-assets
           fi
       - name: Upload platform release assets
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets-${{ matrix.os }}
           path: release-assets/*
@@ -104,17 +146,41 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.validate.outputs.commit_sha }}
+      - name: Re-verify tag still points to pinned commit before publishing
+        if: needs.validate.outputs.publish == 'true'
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          COMMIT_SHA: ${{ needs.validate.outputs.commit_sha }}
+        run: |
+          tag_commit=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+          if [ "$tag_commit" != "$COMMIT_SHA" ]; then
+            echo "Tag $RELEASE_TAG moved from $COMMIT_SHA to $tag_commit during release build" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-assets-*
           path: downloaded-assets
       - name: Assemble archives and combined SHA256SUMS and SHA512SUMS
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: |
           python3 - <<'PY'
-          import hashlib, re, shutil
+          import hashlib, os, re, shutil
           from pathlib import Path
 
+          tag = os.environ["RELEASE_TAG"]
+          expected_assets = {
+              f"modelprepper-{tag}-x86_64-unknown-linux-gnu.tar.gz",
+              f"modelprepper-{tag}-aarch64-unknown-linux-gnu.tar.gz",
+              f"modelprepper-{tag}-x86_64-apple-darwin.tar.gz",
+              f"modelprepper-{tag}-aarch64-apple-darwin.tar.gz",
+              f"modelprepper-{tag}-x86_64-pc-windows-msvc.zip",
+          }
           out = Path("dist")
           out.mkdir(parents=True, exist_ok=True)
           entries256 = {}
@@ -126,23 +192,25 @@ jobs:
                   if item.name == "SHA256SUMS":
                       for line in item.read_text(encoding="ascii").splitlines():
                           m = re.fullmatch(r"([0-9a-f]{64})  (modelprepper-v[0-9A-Za-z._-]+\.(?:zip|tar\.gz))", line)
-                          if not m or m[2] in entries256:
-                              raise SystemExit(f"Invalid or duplicate SHA256SUMS line: {line}")
+                          if not m or m[2] in entries256 or m[2] not in expected_assets:
+                              raise SystemExit(f"Invalid, unexpected, or duplicate SHA256SUMS line: {line}")
                           entries256[m[2]] = m[1]
                   elif item.name == "SHA512SUMS":
                       for line in item.read_text(encoding="ascii").splitlines():
                           m = re.fullmatch(r"([0-9a-f]{128})  (modelprepper-v[0-9A-Za-z._-]+\.(?:zip|tar\.gz))", line)
-                          if not m or m[2] in entries512:
-                              raise SystemExit(f"Invalid or duplicate SHA512SUMS line: {line}")
+                          if not m or m[2] in entries512 or m[2] not in expected_assets:
+                              raise SystemExit(f"Invalid, unexpected, or duplicate SHA512SUMS line: {line}")
                           entries512[m[2]] = m[1]
-                  else:
+                  elif item.name in expected_assets:
                       dest = out / item.name
                       if dest.exists():
                           raise SystemExit(f"Duplicate asset: {item.name}")
                       shutil.copy2(item, dest)
+                  else:
+                      raise SystemExit(f"Unexpected uploaded file: {item.name}")
 
-          if len(entries256) != 5 or set(entries256) != set(entries512):
-              raise SystemExit(f"Expected 5 matching SHA256/SHA512 archive entries, found {len(entries256)}/{len(entries512)}")
+          if set(entries256) != expected_assets or set(entries512) != expected_assets:
+              raise SystemExit(f"Expected exact 5 release archives for {tag}, found {sorted(entries256)} / {sorted(entries512)}")
           for name, expected256 in sorted(entries256.items()):
               asset = out / name
               if not asset.is_file():
@@ -166,11 +234,14 @@ jobs:
           PY
       - name: Attest build provenance
         if: needs.validate.outputs.publish == 'true'
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/modelprepper-*.zip
-            dist/modelprepper-*.tar.gz
+            dist/modelprepper-${{ needs.validate.outputs.tag }}-x86_64-unknown-linux-gnu.tar.gz
+            dist/modelprepper-${{ needs.validate.outputs.tag }}-aarch64-unknown-linux-gnu.tar.gz
+            dist/modelprepper-${{ needs.validate.outputs.tag }}-x86_64-apple-darwin.tar.gz
+            dist/modelprepper-${{ needs.validate.outputs.tag }}-aarch64-apple-darwin.tar.gz
+            dist/modelprepper-${{ needs.validate.outputs.tag }}-x86_64-pc-windows-msvc.zip
             dist/SHA256SUMS
             dist/SHA512SUMS
       - name: Publish GitHub release
@@ -179,15 +250,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
           IS_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+          COMMIT_SHA: ${{ needs.validate.outputs.commit_sha }}
         run: |
           args=(
             "$RELEASE_TAG"
-            dist/modelprepper-*
-            dist/SHA256SUMS
-            dist/SHA512SUMS
+            "dist/modelprepper-${RELEASE_TAG}-x86_64-unknown-linux-gnu.tar.gz"
+            "dist/modelprepper-${RELEASE_TAG}-aarch64-unknown-linux-gnu.tar.gz"
+            "dist/modelprepper-${RELEASE_TAG}-x86_64-apple-darwin.tar.gz"
+            "dist/modelprepper-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz"
+            "dist/modelprepper-${RELEASE_TAG}-x86_64-pc-windows-msvc.zip"
+            "dist/SHA256SUMS"
+            "dist/SHA512SUMS"
             --title "ModelPrepper $RELEASE_TAG"
             --generate-notes
             --verify-tag
+            --target "$COMMIT_SHA"
           )
           if [ "$IS_PRERELEASE" = "true" ]; then
             args+=(--prerelease --latest=false)
