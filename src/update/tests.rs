@@ -160,8 +160,12 @@ fn verified_update_installs_binary_and_license_and_cleans_stale_backups() {
     fs::create_dir_all(&install_dir).unwrap();
     let installed = install_dir.join(target.binary_name);
     fs::write(&installed, b"old-binary").unwrap();
-    let stale = install_dir.join(".modelprepper-old-stale.exe");
-    fs::write(&stale, b"stale").unwrap();
+    #[cfg(windows)]
+    let stale = {
+        let path = install_dir.join(".modelprepper-old-stale.exe");
+        fs::write(&path, b"stale").unwrap();
+        path
+    };
 
     let archive = create_test_archive(
         dir.path(),
@@ -216,6 +220,7 @@ fn verified_update_installs_binary_and_license_and_cleans_stale_backups() {
         fs::read(install_dir.join("modelprepper.LICENSE")).unwrap(),
         b"MIT License"
     );
+    #[cfg(windows)]
     assert!(!stale.exists());
 }
 
@@ -856,5 +861,115 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
         let rendered = crate::present::render_update(&sample, false, 80);
         assert!(rendered.contains(status), "{rendered}");
         assert!(rendered.contains("0.1.0"), "{rendered}");
+    }
+
+    // URL policy, confirmation parser, version parser, and checksum edge cases.
+    for ok_url in [
+        "https://api.github.com/repos/blisspixel/ModelPrepper/releases/latest",
+        "https://github.com/blisspixel/ModelPrepper/releases/download/v0.2.0/SHA256SUMS",
+        "https://objects.githubusercontent.com/asset",
+        "https://release-assets.githubusercontent.com/asset",
+    ] {
+        assert!(validate_release_url(&Url::parse(ok_url).unwrap(), None).is_ok());
+    }
+    for bad_url in [
+        "http://api.github.com/repos",
+        "https://evil.example/repos",
+        "https://api.github.com:8443/repos",
+        "https://user@api.github.com/repos",
+        "https://user:pass@api.github.com/repos",
+        "https://api.github.com/repos#frag",
+    ] {
+        assert_eq!(
+            validate_release_url(&Url::parse(bad_url).unwrap(), None)
+                .unwrap_err()
+                .code,
+            "untrusted_url"
+        );
+    }
+    assert!(parse_confirmation("y\n"));
+    assert!(parse_confirmation(" YES "));
+    assert!(!parse_confirmation("n"));
+    assert!(!parse_confirmation(""));
+    assert!(ReleaseVersion::parse_tag("v1.2").is_err());
+    assert!(ReleaseVersion::parse_tag("v1.a.0").is_err());
+    assert!(ReleaseVersion::parse_tag("v999999999999999999999999.0.0").is_err());
+    assert!(ReleaseVersion::parse_tag("v1.0.0-bad!").is_err());
+    let d512 = "b".repeat(128);
+    assert_eq!(
+        parse_sha512sums(&format!("\nignored line\n{d512}  f.tar.gz\n"), "f.tar.gz").unwrap(),
+        d512
+    );
+    assert!(parse_sha512sums("short  f.tar.gz\n", "f.tar.gz").is_err());
+    assert!(!is_source_checkout(Path::new("")));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        // Real binary --version check passing and failing.
+        let good_script = dir.path().join("good-bin.sh");
+        fs::write(&good_script, "#!/bin/sh\necho 'modelprepper 0.2.0'\n").unwrap();
+        fs::set_permissions(&good_script, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(verify_extracted_binary(&good_script, "0.2.0").is_ok());
+        assert_eq!(
+            verify_extracted_binary(&good_script, "0.3.0")
+                .unwrap_err()
+                .code,
+            "version_mismatch"
+        );
+
+        // Symlink executable and symlink ancestor are rejected.
+        let real_dir = dir.path().join("real-bin");
+        fs::create_dir_all(&real_dir).unwrap();
+        let link_dir = dir.path().join("link-bin");
+        symlink(&real_dir, &link_dir).unwrap();
+        assert_eq!(
+            validate_install_destination(&link_dir.join("modelprepper"))
+                .unwrap_err()
+                .code,
+            "symlink_rejected"
+        );
+        let target_file = real_dir.join("target");
+        fs::write(&target_file, b"x").unwrap();
+        let link_exe = real_dir.join("modelprepper");
+        symlink(&target_file, &link_exe).unwrap();
+        assert_eq!(
+            validate_install_destination(&link_exe).unwrap_err().code,
+            "symlink_rejected"
+        );
+
+        // Corrupt tar.gz and symlink tar entry are rejected.
+        let corrupt = dir.path().join("corrupt.tar.gz");
+        fs::write(&corrupt, b"not a gzip archive").unwrap();
+        let out_corrupt = dir.path().join("out-corrupt");
+        fs::create_dir_all(&out_corrupt).unwrap();
+        assert_eq!(
+            extract_tar_gz(&corrupt, &out_corrupt, "modelprepper")
+                .unwrap_err()
+                .code,
+            "archive_invalid"
+        );
+        let link_src = dir.path().join("tar-link-src");
+        fs::create_dir_all(&link_src).unwrap();
+        fs::write(link_src.join("LICENSE"), b"MIT").unwrap();
+        symlink("LICENSE", link_src.join("modelprepper")).unwrap();
+        let link_tar = dir.path().join("link.tar.gz");
+        let status = Command::new("tar")
+            .args(["-czf"])
+            .arg(&link_tar)
+            .arg("-C")
+            .arg(&link_src)
+            .args(["LICENSE", "modelprepper"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let out_link = dir.path().join("out-link");
+        fs::create_dir_all(&out_link).unwrap();
+        assert_eq!(
+            extract_tar_gz(&link_tar, &out_link, "modelprepper")
+                .unwrap_err()
+                .code,
+            "archive_invalid"
+        );
     }
 }

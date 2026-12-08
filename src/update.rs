@@ -62,36 +62,62 @@ pub(crate) struct PlatformTarget {
 
 impl PlatformTarget {
     pub(crate) fn current() -> Result<Self> {
-        match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("windows", "x86_64") => Ok(Self {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            Ok(Self {
                 triple: "x86_64-pc-windows-msvc",
                 archive_ext: "zip",
                 binary_name: "modelprepper.exe",
-            }),
-            ("linux", "x86_64") => Ok(Self {
+            })
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            Ok(Self {
                 triple: "x86_64-unknown-linux-gnu",
                 archive_ext: "tar.gz",
                 binary_name: "modelprepper",
-            }),
-            ("linux", "aarch64") => Ok(Self {
+            })
+        }
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        {
+            Ok(Self {
                 triple: "aarch64-unknown-linux-gnu",
                 archive_ext: "tar.gz",
                 binary_name: "modelprepper",
-            }),
-            ("macos", "x86_64") => Ok(Self {
+            })
+        }
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        {
+            Ok(Self {
                 triple: "x86_64-apple-darwin",
                 archive_ext: "tar.gz",
                 binary_name: "modelprepper",
-            }),
-            ("macos", "aarch64") => Ok(Self {
+            })
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            Ok(Self {
                 triple: "aarch64-apple-darwin",
                 archive_ext: "tar.gz",
                 binary_name: "modelprepper",
-            }),
-            (os, arch) => Err(Error::new(
+            })
+        }
+        #[cfg(not(any(
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "aarch64"),
+            all(target_os = "macos", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64"),
+        )))]
+        {
+            Err(Error::new(
                 "unsupported_platform",
-                format!("native release updates are not qualified for {os}/{arch}"),
-            )),
+                format!(
+                    "native release updates are not qualified for {}/{}",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ),
+            ))
         }
     }
 
@@ -806,6 +832,11 @@ fn parse_checksums(text: &str, asset: &str, expected_hex_len: usize) -> Result<S
     })
 }
 
+fn parse_confirmation(answer: &str) -> bool {
+    let trimmed = answer.trim();
+    trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes")
+}
+
 fn prompt_terminal_confirmation(prompt: &str) -> Result<bool> {
     if !io::stdin().is_terminal() {
         return Err(Error::new(
@@ -821,8 +852,7 @@ fn prompt_terminal_confirmation(prompt: &str) -> Result<bool> {
     io::stdin()
         .read_line(&mut answer)
         .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
-    let trimmed = answer.trim();
-    Ok(trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes"))
+    Ok(parse_confirmation(&answer))
 }
 
 fn extract_verified_archive(
@@ -1043,20 +1073,16 @@ fn validate_install_destination(destination: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(not(windows))]
+fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
 }
 
 fn install_verified_files(
@@ -1070,6 +1096,7 @@ fn install_verified_files(
             "executable path has no parent directory",
         )
     })?;
+    #[cfg(windows)]
     cleanup_stale_backups(install_dir);
 
     let license_tmp = install_dir.join(format!(".modelprepper-license-{}", Uuid::new_v4()));
@@ -1147,6 +1174,7 @@ fn copy_synced(source: &Path, destination: &Path) -> Result<()> {
         .map_err(|error| Error::new("update_io_failed", error.to_string()))
 }
 
+#[cfg(windows)]
 fn cleanup_stale_backups(install_dir: &Path) {
     let Ok(entries) = fs::read_dir(install_dir) else {
         return;

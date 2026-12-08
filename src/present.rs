@@ -746,10 +746,10 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
 }
 
 pub fn render_update(report: &crate::update::UpdateReport, color: bool, columns: usize) -> String {
-    let tone = match report.status {
-        "updated" | "up_to_date" => GREEN,
-        "update_available" | "source_checkout" | "cancelled" => YELLOW,
-        _ => RED,
+    let tone = if matches!(report.status, "updated" | "up_to_date") {
+        GREEN
+    } else {
+        YELLOW
     };
     let mut lines = vec![
         verdict(color, columns, tone, report.status, ""),
