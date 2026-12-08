@@ -1248,8 +1248,9 @@ mod tests {
     fn the_command_previews_without_writing_and_installs_only_through_the_runner() {
         use clap::Parser;
         let dir = tempfile::tempdir().unwrap();
-        let (config_path, stage) = write_config(dir.path());
-        let units = dir.path().join("units");
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let (config_path, stage) = write_config(&root);
+        let units = root.join("units");
         let config = config_path.to_str().unwrap();
         let stage_arg = stage.to_str().unwrap();
         let preview = crate::cli::Cli::try_parse_from([
@@ -1366,8 +1367,8 @@ mod tests {
         assert!(value["workspace_bytes"].is_null());
         assert_eq!(fs::read_to_string(&sibling).unwrap(), "keep\n");
 
-        fs::create_dir_all(dir.path().join("models")).unwrap();
-        let inside = dir.path().join("models").join("stage");
+        fs::create_dir_all(root.join("models")).unwrap();
+        let inside = root.join("models").join("stage");
         let overlap = crate::cli::Cli::try_parse_from([
             "modelprepper",
             "schedule",
