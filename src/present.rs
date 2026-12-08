@@ -745,6 +745,40 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
     lines.join("\n")
 }
 
+pub fn render_update(report: &crate::update::UpdateReport, color: bool, columns: usize) -> String {
+    let tone = match report.status {
+        "updated" | "up_to_date" => GREEN,
+        "update_available" | "source_checkout" | "cancelled" => YELLOW,
+        _ => RED,
+    };
+    let mut lines = vec![
+        verdict(color, columns, tone, report.status, ""),
+        field(columns, "current", &report.current_version),
+    ];
+    if let Some(target) = &report.target_version {
+        lines.push(field(columns, "latest", target));
+    }
+    if let Some(url) = &report.release_url {
+        lines.push(field(columns, "notes", url));
+    }
+    if let Some(asset) = &report.asset_name {
+        lines.push(field(columns, "asset", asset));
+    }
+    if let Some(sha) = &report.sha256 {
+        lines.push(field(columns, "sha256", &short_id(sha)));
+    }
+    if let Some(guidance) = &report.guidance {
+        lines.push(field(columns, "guidance", guidance));
+    }
+    let next = match report.status {
+        "update_available" => "modelprepper update",
+        "source_checkout" => "cargo build --locked --release",
+        _ => "modelprepper --version",
+    };
+    lines.push(next_line(color, columns, next));
+    lines.join("\n")
+}
+
 pub fn render_schedule(
     report: &crate::schedule::ScheduleReport,
     color: bool,

@@ -36,6 +36,7 @@ fn native_cli_reports_version_help_and_argument_failures() {
         vec!["rebuild", "--help"],
         vec!["import", "--help"],
         vec!["watch", "--help"],
+        vec!["update", "--help"],
     ] {
         let output = binary(&args);
         assert!(output.status.success());
@@ -995,6 +996,34 @@ fn getting_started_offline_commands_use_shipped_examples() {
             );
         }
     }
+}
+
+#[test]
+fn update_from_source_checkout_reports_cargo_rebuild_guidance_offline() {
+    let json = binary(&["update", "--check"]);
+    assert!(json.status.success(), "{json:?}");
+    let body: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(body["status"], "source_checkout");
+    assert_eq!(body["network_contact"], false);
+    assert_eq!(body["updated"], false);
+    assert!(
+        body["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("cargo build --locked --release")
+    );
+    let text = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+        .env("MODELPREPPER_TEXT", "1")
+        .args(["update", "--check"])
+        .output()
+        .unwrap();
+    assert!(text.status.success(), "{text:?}");
+    let rendered = String::from_utf8(text.stdout).unwrap();
+    assert!(rendered.contains("source_checkout"), "{rendered}");
+    assert!(
+        rendered.contains("cargo build --locked --release"),
+        "{rendered}"
+    );
 }
 
 #[test]

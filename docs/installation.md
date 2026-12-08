@@ -46,6 +46,20 @@ sh install.sh --version v0.1.0 --install-dir "$HOME/tools/modelprepper"
 
 Prerelease tags can be selected explicitly. The default latest endpoint selects stable releases. There is no source-build fallback or background upgrade. Rerun with a chosen version to upgrade or downgrade. Model data remains separate from the executable.
 
+## User-run CLI updates
+
+Installed native binaries provide an explicit `update` command that contacts GitHub Releases only when you run it. No background check, telemetry, or log file is created:
+
+```text
+modelprepper update --check
+modelprepper update
+modelprepper update --version v0.2.0 --yes
+```
+
+`update --check` reports the current version, the latest stable release version, and the release notes URL without downloading an archive. `update` prompts for confirmation (or requires `--yes` when non-interactive), downloads `SHA256SUMS` and the platform archive, verifies the exact SHA-256 digest, checks archive entries and `--version`, and replaces the executable only after all checks pass. Any failure or cancellation leaves the current binary untouched.
+
+The default channel reads `/releases/latest` and refuses drafts, prereleases, and the historical `v0.1.0` Windows preview tag. Pass `--version <tag>` to target a specific published tag explicitly. When run from a source checkout or Cargo build directory, `update` stays offline and prints `cargo build --locked --release` rebuild guidance.
+
 Linked installation ancestors or executable destinations are rejected. Checksum or version failure retains the existing binary. Windows replacement may fail if the executable is in use; stop it and retry. Concurrent installations into one directory are not qualified.
 
 ## Offline installation

@@ -148,6 +148,18 @@ pub enum SetupCommand {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Check GitHub Releases or install a verified native update.
+    Update {
+        /// Check for a release without downloading or modifying the binary.
+        #[arg(long)]
+        check: bool,
+        /// Confirm installation without an interactive prompt.
+        #[arg(long)]
+        yes: bool,
+        /// Explicit published release tag (for example v0.2.0).
+        #[arg(long)]
+        version: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -668,6 +680,20 @@ pub(crate) fn execute_with(
             let status = crate::vault::status(&located)?;
             show(&view, &status, true, |status| {
                 crate::present::render_status(status, view.color, view.columns)
+            })
+        }
+        Command::Setup(SetupCommand::Update {
+            check,
+            yes,
+            version,
+        }) => {
+            let report = crate::update::run_update(&crate::update::UpdateOptions {
+                check,
+                yes,
+                version,
+            })?;
+            show(&view, &report, true, |report| {
+                crate::present::render_update(report, view.color, view.columns)
             })
         }
         Command::Review(ReviewCommand::Resolve { repo, revision }) => {

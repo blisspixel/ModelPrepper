@@ -39,6 +39,7 @@ Still open: clean-machine setup, the ten-minute planning drill, published checks
 | config init/check | Create configuration exclusively and validate its schema, policies, and non-overlapping paths. |
 | init | Initialize bundled SQLite and adopt empty storage directories with stable disk identities. |
 | status | Inspect catalog, disk identities, the filesystem type, preserved copies, and actual free space without publisher access. |
+| update | Check GitHub Releases or install a verified native release archive only when invoked by the user. Source checkouts print Cargo rebuild guidance. |
 | resolve | Pin a public commit and verify license, configuration, tokenizer configuration, and index evidence. GGUF-only repos are labeled `gguf-v1`. |
 | propose / proposals / decide | Save exact source reviews, browse offline, and record rejection. Approval remains blocked. |
 | verify-local / adopt | Compare a local folder with a resolved commit, then copy or move the matched file set. Absent optional files are excluded. |
@@ -72,7 +73,7 @@ Build from source with the pinned Rust toolchain:
 
 Rust is required to build. The resulting executable needs no Rust, Python, Node, Docker, database installation, inference server, or GPU to run. Platform qualification is tracked in CI and the release plan; production binary releases are not available yet.
 
-PowerShell and shell installers are prepared for verified native releases and offline archives. A Windows preview tag is not a production release and is not what `latest` installs. See [installation](docs/installation.md) for the limits.
+PowerShell and shell installers are prepared for verified native releases and offline archives. Installed release binaries can also run `modelprepper update --check` or `modelprepper update` to verify and install a published release on demand, while source checkouts print Cargo rebuild guidance. A Windows preview tag is not a production release and is not what `latest` installs. See [installation](docs/installation.md) for the limits.
 
 Create a configuration and initialize an empty vault:
 

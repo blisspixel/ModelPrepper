@@ -1,0 +1,1140 @@
+//! User-run release update check and verified native archive installation.
+//! Contacts GitHub Releases only when invoked by the user. Never runs in the
+//! background, sends no telemetry, and writes no log files.
+use crate::{
+    Error, Result,
+    buffers::{APPLICATION_READ_BYTES, TLS_INPUT_BYTES, TLS_OUTPUT_BYTES},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+#[cfg(not(windows))]
+use std::process::Stdio;
+use std::time::Duration;
+use tempfile::Builder as TempBuilder;
+use url::Url;
+use uuid::Uuid;
+
+pub const DEFAULT_API_BASE: &str = "https://api.github.com";
+pub const DEFAULT_DOWNLOAD_BASE: &str = "https://github.com";
+const REPO_SLUG: &str = "blisspixel/ModelPrepper";
+const MAX_RELEASE_JSON_BYTES: u64 = 1024 * 1024;
+const MAX_CHECKSUMS_BYTES: u64 = 256 * 1024;
+const MAX_ARCHIVE_BYTES: u64 = 134_217_728;
+const PREVIEW_ONLY_TAG: &str = "v0.1.0";
+
+#[derive(Clone, Debug, Default)]
+pub struct UpdateOptions {
+    pub check: bool,
+    pub yes: bool,
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UpdateReport {
+    pub schema_version: u32,
+    pub status: &'static str,
+    pub current_version: String,
+    pub target_version: Option<String>,
+    pub target_tag: Option<String>,
+    pub release_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub sha256: Option<String>,
+    pub update_available: bool,
+    pub updated: bool,
+    pub prerelease: bool,
+    pub network_contact: bool,
+    pub installed_path: Option<PathBuf>,
+    pub guidance: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlatformTarget {
+    pub triple: &'static str,
+    pub archive_ext: &'static str,
+    pub binary_name: &'static str,
+}
+
+impl PlatformTarget {
+    pub(crate) fn current() -> Result<Self> {
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("windows", "x86_64") => Ok(Self {
+                triple: "x86_64-pc-windows-msvc",
+                archive_ext: "zip",
+                binary_name: "modelprepper.exe",
+            }),
+            ("linux", "x86_64") => Ok(Self {
+                triple: "x86_64-unknown-linux-gnu",
+                archive_ext: "tar.gz",
+                binary_name: "modelprepper",
+            }),
+            ("linux", "aarch64") => Ok(Self {
+                triple: "aarch64-unknown-linux-gnu",
+                archive_ext: "tar.gz",
+                binary_name: "modelprepper",
+            }),
+            ("macos", "x86_64") => Ok(Self {
+                triple: "x86_64-apple-darwin",
+                archive_ext: "tar.gz",
+                binary_name: "modelprepper",
+            }),
+            ("macos", "aarch64") => Ok(Self {
+                triple: "aarch64-apple-darwin",
+                archive_ext: "tar.gz",
+                binary_name: "modelprepper",
+            }),
+            (os, arch) => Err(Error::new(
+                "unsupported_platform",
+                format!("native release updates are not qualified for {os}/{arch}"),
+            )),
+        }
+    }
+
+    pub(crate) fn asset_name(&self, tag: &str) -> String {
+        format!("modelprepper-{tag}-{}.{}", self.triple, self.archive_ext)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReleaseVersion {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Option<String>,
+}
+
+impl ReleaseVersion {
+    fn parse_bare(text: &str) -> Result<Self> {
+        let (core, prerelease) = match text.split_once('-') {
+            Some((core, pre)) => {
+                if !valid_prerelease(pre) {
+                    return Err(Error::new(
+                        "invalid_version",
+                        "version must be a release tag such as v0.1.0",
+                    ));
+                }
+                (core, Some(pre.to_owned()))
+            }
+            None => (text, None),
+        };
+        let mut parts = core.split('.');
+        let (Some(major), Some(minor), Some(patch), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(Error::new(
+                "invalid_version",
+                "version must be a release tag such as v0.1.0",
+            ));
+        };
+        Ok(Self {
+            major: parse_numeric_part(major)?,
+            minor: parse_numeric_part(minor)?,
+            patch: parse_numeric_part(patch)?,
+            prerelease,
+        })
+    }
+
+    fn parse_tag(tag: &str) -> Result<Self> {
+        let bare = tag.strip_prefix('v').ok_or_else(|| {
+            Error::new(
+                "invalid_version",
+                "version must be a release tag such as v0.1.0",
+            )
+        })?;
+        Self::parse_bare(bare)
+    }
+
+    fn bare(&self) -> String {
+        match &self.prerelease {
+            Some(pre) => format!("{}.{}.{}-{pre}", self.major, self.minor, self.patch),
+            None => format!("{}.{}.{}", self.major, self.minor, self.patch),
+        }
+    }
+}
+
+impl Ord for ReleaseVersion {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (&self.prerelease, &other.prerelease) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(left), Some(right)) => compare_prerelease(left, right),
+            })
+    }
+}
+
+impl PartialOrd for ReleaseVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_numeric_part(part: &str) -> Result<u64> {
+    if part.is_empty()
+        || !part.bytes().all(|byte| byte.is_ascii_digit())
+        || (part.len() > 1 && part.starts_with('0'))
+    {
+        return Err(Error::new(
+            "invalid_version",
+            "version must be a release tag such as v0.1.0",
+        ));
+    }
+    part.parse::<u64>()
+        .map_err(|_| Error::new("invalid_version", "version number is out of range"))
+}
+
+fn valid_prerelease(pre: &str) -> bool {
+    !pre.is_empty()
+        && pre.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+fn compare_prerelease(left: &str, right: &str) -> Ordering {
+    let mut left_parts = left.split('.');
+    let mut right_parts = right.split('.');
+    loop {
+        match (left_parts.next(), right_parts.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(a), Some(b)) => {
+                let ord = match (a.parse::<u64>(), b.parse::<u64>()) {
+                    (Ok(na), Ok(nb)) => na.cmp(&nb),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => a.cmp(b),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    draft: bool,
+}
+
+pub(crate) struct ReleaseHttp {
+    agent: ureq::Agent,
+    user_agent: String,
+    test_origin: Option<String>,
+}
+
+impl ReleaseHttp {
+    pub(crate) fn new(version: &str) -> Self {
+        Self {
+            agent: ureq::Agent::config_builder()
+                .max_redirects(0)
+                .http_status_as_error(false)
+                .timeout_global(Some(Duration::from_secs(120)))
+                .input_buffer_size(TLS_INPUT_BYTES)
+                .output_buffer_size(TLS_OUTPUT_BYTES)
+                .accept_encoding("")
+                .build()
+                .new_agent(),
+            user_agent: format!("modelprepper/{version}"),
+            test_origin: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(origin: &str, version: &str) -> Self {
+        Self {
+            test_origin: Some(origin.to_owned()),
+            ..Self::new(version)
+        }
+    }
+
+    fn open(&self, url: &Url, accept: Option<&str>) -> Result<ureq::http::Response<ureq::Body>> {
+        let mut current = url.clone();
+        let mut redirects = 0u8;
+        loop {
+            validate_release_url(&current, self.test_origin.as_deref())?;
+            let mut request = self
+                .agent
+                .get(current.as_str())
+                .header("User-Agent", &self.user_agent)
+                .header("Accept-Encoding", "identity");
+            if let Some(accept) = accept {
+                request = request.header("Accept", accept);
+            }
+            let response = request.call().map_err(|_| {
+                Error::new(
+                    "release_unavailable",
+                    "GitHub release request failed; network or host unreachable",
+                )
+            })?;
+            let status = response.status().as_u16();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                if redirects == 5 {
+                    return Err(Error::new(
+                        "redirect_limit",
+                        "release endpoint exceeded redirect limit",
+                    ));
+                }
+                let location = response
+                    .headers()
+                    .get("location")
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| {
+                        Error::new("invalid_redirect", "redirect has no valid Location header")
+                    })?;
+                current = current
+                    .join(location)
+                    .map_err(|_| Error::new("invalid_redirect", "invalid redirect destination"))?;
+                redirects += 1;
+                continue;
+            }
+            if response
+                .headers()
+                .get("content-encoding")
+                .is_some_and(|value| !identity_encoding(value))
+            {
+                return Err(Error::new(
+                    "unexpected_encoding",
+                    "encoded responses cannot provide exact release bytes",
+                ));
+            }
+            return Ok(response);
+        }
+    }
+
+    fn get_bytes(&self, url: &Url, accept: Option<&str>, limit: u64) -> Result<(u16, Vec<u8>)> {
+        let mut response = self.open(url, accept)?;
+        let status = response.status().as_u16();
+        let bound = limit
+            .checked_add(1)
+            .ok_or_else(|| Error::new("invalid_limit", "byte limit is too large"))?;
+        let mut bytes = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .take(bound)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::new("release_read_failed", "release response was interrupted"))?;
+        if bytes.len() as u64 > limit {
+            return Err(Error::new(
+                "release_too_large",
+                "release response exceeds the safety byte limit",
+            ));
+        }
+        Ok((status, bytes))
+    }
+
+    fn download_to_file(&self, url: &Url, destination: &Path, limit: u64) -> Result<String> {
+        let mut response = self.open(url, None)?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(Error::new(
+                "release_asset_unavailable",
+                format!("release asset request returned HTTP {status}"),
+            ));
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+            .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+        let mut reader = response.body_mut().as_reader();
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; APPLICATION_READ_BYTES];
+        let mut total = 0u64;
+        loop {
+            let read = reader.read(&mut buf).map_err(|_| {
+                Error::new(
+                    "release_read_failed",
+                    "release archive download interrupted",
+                )
+            })?;
+            if read == 0 {
+                break;
+            }
+            total = total.saturating_add(read as u64);
+            if total > limit {
+                return Err(Error::new(
+                    "archive_too_large",
+                    "release archive exceeds the 128 MiB installer limit",
+                ));
+            }
+            file.write_all(&buf[..read])
+                .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+            hasher.update(&buf[..read]);
+        }
+        file.sync_all()
+            .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+        Ok(hex_lower(&hasher.finalize()))
+    }
+}
+
+fn identity_encoding(value: &ureq::http::HeaderValue) -> bool {
+    value.to_str().is_ok_and(|text| {
+        !text.is_empty()
+            && text
+                .split(',')
+                .all(|part| part.trim().eq_ignore_ascii_case("identity"))
+    })
+}
+
+fn validate_release_url(url: &Url, test_origin: Option<&str>) -> Result<()> {
+    let fixture = test_origin.is_some_and(|origin| url.origin().ascii_serialization() == origin);
+    let host = url.host_str().unwrap_or_default();
+    let trusted_host = matches!(
+        host,
+        "api.github.com"
+            | "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+    );
+    if (!fixture && (url.scheme() != "https" || !trusted_host || url.port().is_some()))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(Error::new(
+            "untrusted_url",
+            "release URL or redirect is outside the allowed GitHub HTTPS origins",
+        ));
+    }
+    Ok(())
+}
+
+pub fn run_update(options: &UpdateOptions) -> Result<UpdateReport> {
+    let current_version = env!("CARGO_PKG_VERSION");
+    let current_exe = std::env::current_exe()
+        .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+    let target = PlatformTarget::current()?;
+    let api_base = Url::parse(DEFAULT_API_BASE)
+        .map_err(|error| Error::new("untrusted_url", error.to_string()))?;
+    let download_base = Url::parse(DEFAULT_DOWNLOAD_BASE)
+        .map_err(|error| Error::new("untrusted_url", error.to_string()))?;
+    let http = ReleaseHttp::new(current_version);
+    let mut confirm = |prompt: &str| prompt_terminal_confirmation(prompt);
+    run_update_with(
+        options,
+        current_version,
+        &current_exe,
+        target,
+        &api_base,
+        &download_base,
+        &http,
+        &mut confirm,
+        &verify_extracted_binary,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_update_with(
+    options: &UpdateOptions,
+    current_version: &str,
+    current_exe: &Path,
+    target: PlatformTarget,
+    api_base: &Url,
+    download_base: &Url,
+    http: &ReleaseHttp,
+    confirm: &mut dyn FnMut(&str) -> Result<bool>,
+    verify_binary: &dyn Fn(&Path, &str) -> Result<()>,
+) -> Result<UpdateReport> {
+    let current_ver = ReleaseVersion::parse_bare(current_version)?;
+    if let Some(tag) = &options.version {
+        ReleaseVersion::parse_tag(tag)?;
+    }
+
+    if is_source_checkout(current_exe) {
+        return Ok(UpdateReport {
+            schema_version: 1,
+            status: "source_checkout",
+            current_version: current_ver.bare(),
+            target_version: None,
+            target_tag: None,
+            release_url: None,
+            asset_name: None,
+            sha256: None,
+            update_available: false,
+            updated: false,
+            prerelease: false,
+            network_contact: false,
+            installed_path: Some(current_exe.to_path_buf()),
+            guidance: Some(
+                "This binary is running from a source checkout or Cargo build directory. Update with: git pull && cargo build --locked --release".into(),
+            ),
+        });
+    }
+
+    let release = fetch_release(api_base, http, options.version.as_deref())?;
+    let target_ver = ReleaseVersion::parse_tag(&release.tag_name)?;
+    let is_preview = release.draft
+        || release.prerelease
+        || target_ver.prerelease.is_some()
+        || release.tag_name == PREVIEW_ONLY_TAG;
+
+    if release.draft {
+        return Err(Error::new(
+            "release_unavailable",
+            "draft releases cannot be installed",
+        ));
+    }
+    if options.version.is_none() && is_preview {
+        return Err(Error::new(
+            "prerelease_rejected",
+            "latest release points to a prerelease or preview tag; pass --version <tag> explicitly to install a preview",
+        ));
+    }
+    if let Some(requested) = &options.version
+        && &release.tag_name != requested
+    {
+        return Err(Error::new(
+            "release_mismatch",
+            "GitHub release tag does not match the requested version",
+        ));
+    }
+
+    let asset_name = target.asset_name(&release.tag_name);
+    let already_current = if options.version.is_some() {
+        target_ver == current_ver
+    } else {
+        target_ver <= current_ver
+    };
+
+    if already_current {
+        return Ok(UpdateReport {
+            schema_version: 1,
+            status: "up_to_date",
+            current_version: current_ver.bare(),
+            target_version: Some(target_ver.bare()),
+            target_tag: Some(release.tag_name),
+            release_url: Some(release.html_url),
+            asset_name: Some(asset_name),
+            sha256: None,
+            update_available: false,
+            updated: false,
+            prerelease: is_preview,
+            network_contact: true,
+            installed_path: Some(current_exe.to_path_buf()),
+            guidance: None,
+        });
+    }
+
+    if options.check {
+        return Ok(UpdateReport {
+            schema_version: 1,
+            status: "update_available",
+            current_version: current_ver.bare(),
+            target_version: Some(target_ver.bare()),
+            target_tag: Some(release.tag_name),
+            release_url: Some(release.html_url),
+            asset_name: Some(asset_name),
+            sha256: None,
+            update_available: true,
+            updated: false,
+            prerelease: is_preview,
+            network_contact: true,
+            installed_path: Some(current_exe.to_path_buf()),
+            guidance: None,
+        });
+    }
+
+    if !options.yes {
+        let prompt = format!(
+            "Update ModelPrepper {} -> {} ({}) from {}? [y/N]: ",
+            current_ver.bare(),
+            target_ver.bare(),
+            asset_name,
+            release.html_url
+        );
+        if !confirm(&prompt)? {
+            return Ok(UpdateReport {
+                schema_version: 1,
+                status: "cancelled",
+                current_version: current_ver.bare(),
+                target_version: Some(target_ver.bare()),
+                target_tag: Some(release.tag_name),
+                release_url: Some(release.html_url),
+                asset_name: Some(asset_name),
+                sha256: None,
+                update_available: true,
+                updated: false,
+                prerelease: is_preview,
+                network_contact: true,
+                installed_path: Some(current_exe.to_path_buf()),
+                guidance: Some("Update cancelled; existing installation was retained.".into()),
+            });
+        }
+    }
+
+    validate_install_destination(current_exe)?;
+
+    let sums_url = download_base
+        .join(&format!(
+            "/{REPO_SLUG}/releases/download/{}/SHA256SUMS",
+            release.tag_name
+        ))
+        .map_err(|error| Error::new("untrusted_url", error.to_string()))?;
+    let (sums_status, sums_bytes) = http.get_bytes(&sums_url, None, MAX_CHECKSUMS_BYTES)?;
+    if sums_status != 200 {
+        return Err(Error::new(
+            "checksums_unavailable",
+            format!("release SHA256SUMS returned HTTP {sums_status}"),
+        ));
+    }
+    let sums_text = String::from_utf8(sums_bytes)
+        .map_err(|_| Error::new("checksums_invalid", "SHA256SUMS must be UTF-8"))?;
+    let expected_sha256 = parse_sha256sums(&sums_text, &asset_name)?;
+
+    let work = TempBuilder::new()
+        .prefix("modelprepper-update-")
+        .tempdir()
+        .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+    let archive_path = work.path().join(&asset_name);
+    let asset_url = download_base
+        .join(&format!(
+            "/{REPO_SLUG}/releases/download/{}/{asset_name}",
+            release.tag_name
+        ))
+        .map_err(|error| Error::new("untrusted_url", error.to_string()))?;
+    let actual_sha256 = http.download_to_file(&asset_url, &archive_path, MAX_ARCHIVE_BYTES)?;
+    if actual_sha256 != expected_sha256 {
+        return Err(Error::new(
+            "checksum_mismatch",
+            "archive checksum mismatch; existing installation was retained",
+        ));
+    }
+
+    let extracted_dir = work.path().join("extracted");
+    fs::create_dir(&extracted_dir)
+        .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+    extract_verified_archive(&archive_path, &extracted_dir, target)?;
+
+    let extracted_bin = extracted_dir.join(target.binary_name);
+    let extracted_license = extracted_dir.join("LICENSE");
+    verify_binary(&extracted_bin, &target_ver.bare())?;
+
+    install_verified_files(&extracted_bin, &extracted_license, current_exe)?;
+
+    Ok(UpdateReport {
+        schema_version: 1,
+        status: "updated",
+        current_version: current_ver.bare(),
+        target_version: Some(target_ver.bare()),
+        target_tag: Some(release.tag_name),
+        release_url: Some(release.html_url),
+        asset_name: Some(asset_name),
+        sha256: Some(actual_sha256),
+        update_available: true,
+        updated: true,
+        prerelease: is_preview,
+        network_contact: true,
+        installed_path: Some(current_exe.to_path_buf()),
+        guidance: None,
+    })
+}
+
+fn fetch_release(
+    api_base: &Url,
+    http: &ReleaseHttp,
+    requested_tag: Option<&str>,
+) -> Result<GitHubRelease> {
+    let path = match requested_tag {
+        Some(tag) => format!("/repos/{REPO_SLUG}/releases/tags/{tag}"),
+        None => format!("/repos/{REPO_SLUG}/releases/latest"),
+    };
+    let url = api_base
+        .join(&path)
+        .map_err(|error| Error::new("untrusted_url", error.to_string()))?;
+    let (status, bytes) = http.get_bytes(
+        &url,
+        Some("application/vnd.github+json"),
+        MAX_RELEASE_JSON_BYTES,
+    )?;
+    if status == 404 {
+        return match requested_tag {
+            Some(tag) => Err(Error::new(
+                "release_not_found",
+                format!("release tag {tag} was not found on GitHub"),
+            )),
+            None => Err(Error::new(
+                "no_stable_release",
+                "no stable GitHub release is published yet; build from source or pass --version <tag> for an explicit published tag",
+            )),
+        };
+    }
+    if status != 200 {
+        return Err(Error::new(
+            "release_unavailable",
+            format!("GitHub releases API returned HTTP {status}"),
+        ));
+    }
+    let release: GitHubRelease = serde_json::from_slice(&bytes).map_err(|_| {
+        Error::new(
+            "release_invalid",
+            "GitHub release metadata could not be parsed",
+        )
+    })?;
+    let parsed_url = Url::parse(&release.html_url)
+        .map_err(|_| Error::new("release_invalid", "release notes URL is invalid"))?;
+    if parsed_url.scheme() != "https" || parsed_url.host_str() != Some("github.com") {
+        return Err(Error::new(
+            "release_invalid",
+            "release notes URL must point to https://github.com",
+        ));
+    }
+    Ok(release)
+}
+
+pub(crate) fn is_source_checkout(exe_path: &Path) -> bool {
+    let Some(exe_dir) = exe_path.parent() else {
+        return false;
+    };
+    let dir_name = exe_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let in_cargo_profile_dir = matches!(dir_name, "debug" | "release" | "deps");
+    for ancestor in exe_dir.ancestors().take(4) {
+        if ancestor.join("Cargo.toml").is_file() && ancestor.join("src").join("main.rs").is_file() {
+            return true;
+        }
+        if in_cargo_profile_dir
+            && (ancestor.join(".cargo-lock").is_file() || ancestor.join("CACHEDIR.TAG").is_file())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn parse_sha256sums(text: &str, asset: &str) -> Result<String> {
+    let mut found: Option<String> = None;
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((digest, name)) = line.split_once("  ") else {
+            continue;
+        };
+        if name != asset {
+            continue;
+        }
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(Error::new(
+                "checksums_invalid",
+                "release checksum entry is invalid",
+            ));
+        }
+        if found.replace(digest.to_owned()).is_some() {
+            return Err(Error::new(
+                "checksums_invalid",
+                "release checksum entry is duplicated",
+            ));
+        }
+    }
+    found.ok_or_else(|| {
+        Error::new(
+            "checksums_invalid",
+            format!("release checksum entry for {asset} is missing"),
+        )
+    })
+}
+
+fn prompt_terminal_confirmation(prompt: &str) -> Result<bool> {
+    if !io::stdin().is_terminal() {
+        return Err(Error::new(
+            "confirmation_required",
+            "update requires confirmation; rerun in a terminal or pass --yes",
+        ));
+    }
+    let mut stderr = io::stderr().lock();
+    write!(stderr, "{prompt}")
+        .and_then(|()| stderr.flush())
+        .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+    let mut answer = String::new();
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+    let trimmed = answer.trim();
+    Ok(trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes"))
+}
+
+fn extract_verified_archive(
+    archive: &Path,
+    output_dir: &Path,
+    target: PlatformTarget,
+) -> Result<()> {
+    #[cfg(windows)]
+    {
+        extract_zip(archive, output_dir, target.binary_name)
+    }
+    #[cfg(not(windows))]
+    {
+        extract_tar_gz(archive, output_dir, target.binary_name)
+    }
+}
+
+#[cfg(windows)]
+fn extract_zip(archive: &Path, output_dir: &Path, binary_name: &str) -> Result<()> {
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Path]::GetFullPath($env:MP_ARCHIVE)
+$out = [IO.Path]::GetFullPath($env:MP_OUT)
+$bin = $env:MP_BIN
+$zip = [IO.Compression.ZipFile]::OpenRead($archive)
+try {
+    $expected = (@('LICENSE', $bin) | Sort-Object) -join ','
+    $names = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+    if ($zip.Entries.Count -ne 2 -or ($names -join ',') -cne $expected) {
+        throw "Archive must contain exactly $bin and LICENSE."
+    }
+    foreach ($entry in $zip.Entries) {
+        $kind = ($entry.ExternalAttributes -shr 16) -band 0xF000
+        if ($kind -ne 0 -and $kind -ne 0x8000) {
+            throw 'Archive entries must be regular files.'
+        }
+        if ($entry.Length -gt 134217728) {
+            throw 'Archive entry exceeds the 128 MiB installer limit.'
+        }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $out $entry.FullName), $false)
+    }
+} finally {
+    $zip.Dispose()
+}
+"#;
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .env("MP_ARCHIVE", archive)
+        .env("MP_OUT", output_dir)
+        .env("MP_BIN", binary_name)
+        .output()
+        .map_err(|error| Error::new("archive_invalid", error.to_string()))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::new(
+            "archive_invalid",
+            format!(
+                "archive verification failed: {}",
+                detail.lines().next().unwrap_or("invalid zip archive")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn extract_tar_gz(archive: &Path, output_dir: &Path, binary_name: &str) -> Result<()> {
+    let listed = Command::new("tar")
+        .arg("-tzf")
+        .arg(archive)
+        .output()
+        .map_err(|error| Error::new("archive_invalid", error.to_string()))?;
+    if !listed.status.success() {
+        return Err(Error::new("archive_invalid", "archive listing failed"));
+    }
+    let mut names: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    let mut expected = vec!["LICENSE".to_owned(), binary_name.to_owned()];
+    expected.sort();
+    if names != expected {
+        return Err(Error::new(
+            "archive_invalid",
+            format!("archive must contain exactly {binary_name} and LICENSE"),
+        ));
+    }
+
+    let details = Command::new("tar")
+        .arg("-tvzf")
+        .arg(archive)
+        .output()
+        .map_err(|error| Error::new("archive_invalid", error.to_string()))?;
+    if !details.status.success() {
+        return Err(Error::new("archive_invalid", "archive inspection failed"));
+    }
+    let details_text = String::from_utf8_lossy(&details.stdout);
+    let detail_lines: Vec<&str> = details_text
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if detail_lines.len() != 2 || !detail_lines.iter().all(|line| line.starts_with('-')) {
+        return Err(Error::new(
+            "archive_invalid",
+            "archive entries must be regular files",
+        ));
+    }
+
+    for entry in ["LICENSE", binary_name] {
+        let mut child = Command::new("tar")
+            .arg("-xOzf")
+            .arg(archive)
+            .arg(entry)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| Error::new("archive_invalid", error.to_string()))?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| Error::new("archive_invalid", "archive extraction pipe unavailable"))?;
+        let out_path = output_dir.join(entry);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&out_path)
+            .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+        let mut buf = vec![0u8; APPLICATION_READ_BYTES];
+        let mut written = 0u64;
+        loop {
+            let read = stdout
+                .read(&mut buf)
+                .map_err(|error| Error::new("archive_invalid", error.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            written = written.saturating_add(read as u64);
+            if written > MAX_ARCHIVE_BYTES {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::new(
+                    "archive_too_large",
+                    "archive entry exceeds the 128 MiB installer limit",
+                ));
+            }
+            file.write_all(&buf[..read])
+                .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|error| Error::new("archive_invalid", error.to_string()))?;
+        if !status.success() {
+            return Err(Error::new("archive_invalid", "archive extraction failed"));
+        }
+        file.sync_all()
+            .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+    }
+    set_executable_mode(&output_dir.join(binary_name))?;
+    Ok(())
+}
+
+fn verify_extracted_binary(binary: &Path, expected_version: &str) -> Result<()> {
+    let output = Command::new(binary)
+        .arg("--version")
+        .output()
+        .map_err(|error| Error::new("version_mismatch", error.to_string()))?;
+    let observed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let expected = format!("modelprepper {expected_version}");
+    if !output.status.success() || observed != expected {
+        return Err(Error::new(
+            "version_mismatch",
+            "extracted binary version does not match release tag; existing installation was retained",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_install_destination(destination: &Path) -> Result<()> {
+    let install_dir = destination.parent().ok_or_else(|| {
+        Error::new(
+            "update_io_failed",
+            "executable path has no parent directory",
+        )
+    })?;
+    for ancestor in install_dir.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(ancestor)
+            && is_link_or_reparse(&meta)
+        {
+            return Err(Error::new(
+                "symlink_rejected",
+                "install directory cannot have symlink or reparse-point ancestors",
+            ));
+        }
+    }
+    for path in [destination, &install_dir.join("modelprepper.LICENSE")] {
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && is_link_or_reparse(&meta)
+        {
+            return Err(Error::new(
+                "symlink_rejected",
+                "existing executable or license cannot be a symlink or reparse point",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn install_verified_files(
+    extracted_bin: &Path,
+    extracted_license: &Path,
+    destination: &Path,
+) -> Result<()> {
+    let install_dir = destination.parent().ok_or_else(|| {
+        Error::new(
+            "update_io_failed",
+            "executable path has no parent directory",
+        )
+    })?;
+    cleanup_stale_backups(install_dir);
+
+    let license_tmp = install_dir.join(format!(".modelprepper-license-{}", Uuid::new_v4()));
+    copy_synced(extracted_license, &license_tmp)?;
+    let license_dest = install_dir.join("modelprepper.LICENSE");
+    if let Err(error) = replace_file(&license_tmp, &license_dest) {
+        let _ = fs::remove_file(&license_tmp);
+        return Err(error);
+    }
+
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
+    let candidate = install_dir.join(format!(".modelprepper-update-{}{suffix}", Uuid::new_v4()));
+    if let Err(error) = copy_synced(extracted_bin, &candidate) {
+        let _ = fs::remove_file(&candidate);
+        return Err(error);
+    }
+    if let Err(error) = set_executable_mode(&candidate) {
+        let _ = fs::remove_file(&candidate);
+        return Err(error);
+    }
+
+    #[cfg(windows)]
+    {
+        if destination.exists() {
+            let backup = install_dir.join(format!(".modelprepper-old-{}.exe", Uuid::new_v4()));
+            fs::rename(destination, &backup).map_err(|error| {
+                let _ = fs::remove_file(&candidate);
+                Error::new("update_io_failed", error.to_string())
+            })?;
+            if let Err(error) = fs::rename(&candidate, destination) {
+                let _ = fs::rename(&backup, destination);
+                let _ = fs::remove_file(&candidate);
+                return Err(Error::new("update_io_failed", error.to_string()));
+            }
+            let _ = fs::remove_file(&backup);
+        } else if let Err(error) = fs::rename(&candidate, destination) {
+            let _ = fs::remove_file(&candidate);
+            return Err(Error::new("update_io_failed", error.to_string()));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Err(error) = fs::rename(&candidate, destination) {
+            let _ = fs::remove_file(&candidate);
+            return Err(Error::new("update_io_failed", error.to_string()));
+        }
+    }
+    Ok(())
+}
+
+fn replace_file(source: &Path, destination: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        if destination.exists() {
+            fs::remove_file(destination)
+                .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+        }
+    }
+    fs::rename(source, destination)
+        .map_err(|error| Error::new("update_io_failed", error.to_string()))
+}
+
+fn copy_synced(source: &Path, destination: &Path) -> Result<()> {
+    let mut input =
+        File::open(source).map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+    io::copy(&mut input, &mut output)
+        .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+    output
+        .sync_all()
+        .map_err(|error| Error::new("update_io_failed", error.to_string()))
+}
+
+fn cleanup_stale_backups(install_dir: &Path) {
+    let Ok(entries) = fs::read_dir(install_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(".modelprepper-old-") && name.ends_with(".exe") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn set_executable_mode(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+            .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;
