@@ -68,6 +68,30 @@ pub(crate) fn admit(path: &Path, purpose: Purpose) -> Result<()> {
     )
 }
 
+/// True when two paths resolve to the same underlying filesystem or volume.
+pub(crate) fn same_filesystem(left: &Path, right: &Path) -> Result<bool> {
+    let left = existing_ancestor(left).map_err(unreadable)?;
+    let right = existing_ancestor(right).map_err(unreadable)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let left_meta = fs::metadata(&left).map_err(unreadable)?;
+        let right_meta = fs::metadata(&right).map_err(unreadable)?;
+        Ok(left_meta.dev() == right_meta.dev())
+    }
+    #[cfg(windows)]
+    {
+        let left_vol = volume_kind::probe(&left).map_err(unreadable)?;
+        let right_vol = volume_kind::probe(&right).map_err(unreadable)?;
+        Ok(left_vol.serial == right_vol.serial && left_vol.root == right_vol.root)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (left, right);
+        Ok(true)
+    }
+}
+
 pub(crate) fn admit_observed(
     kind: &str,
     read_only: bool,
@@ -533,6 +557,22 @@ broken
         );
         assert!(!offline.volumes[0].read_only);
         fs::rename(&renamed, &volume.path).unwrap();
+    }
+
+    #[test]
+    fn same_filesystem_matches_siblings_and_rejects_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let first = root.join("stage");
+        let second = root.join("volume");
+        fs::create_dir_all(&second).unwrap();
+        assert!(same_filesystem(&first, &second).unwrap());
+        assert_eq!(
+            same_filesystem(Path::new("relative"), &second)
+                .unwrap_err()
+                .code,
+            "filesystem_unreadable"
+        );
     }
 
     #[cfg(unix)]

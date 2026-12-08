@@ -11,9 +11,16 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 pub(super) const BUNDLE_NAME: &str = "modelprepper-bundle.json";
+/// Bounded per-segment range size for ranged fetches (256 MiB).
+pub(super) const FETCH_SEGMENT_BYTES: u64 = 256 * 1024 * 1024;
+/// Bounded in-run retries per segment for transient body interruptions.
+pub(super) const DEFAULT_SEGMENT_RETRIES: usize = 3;
+/// Base backoff between transient in-run segment retries.
+pub(super) const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 
 pub(super) const BUNDLE_CAP: u64 = 1024 * 1024;
 const RESERVATION_CAP: u64 = 64 * 1024;
@@ -93,6 +100,7 @@ pub(crate) struct PublishedBundle {
     pub bundle_id: String,
     pub repo_id: String,
     pub resolved_revision: String,
+    pub profile: String,
     pub provenance: String,
     pub files: Vec<PublishedFile>,
 }
@@ -117,8 +125,11 @@ struct Prepared {
     policy_digest: String,
     volume_id: String,
     volume_label: String,
+    volume_path: PathBuf,
     available: u64,
     published: PathBuf,
+    legacy_published: PathBuf,
+    relative: String,
     copy_root: PathBuf,
     reservation: PathBuf,
     layout: String,
@@ -157,6 +168,13 @@ pub(crate) fn fetch_with(
             base,
             kernel,
             stop,
+            segment_bytes: FETCH_SEGMENT_BYTES,
+            max_segment_retries: DEFAULT_SEGMENT_RETRIES,
+            retry_backoff: if cfg!(test) {
+                Duration::ZERO
+            } else {
+                DEFAULT_RETRY_BACKOFF
+            },
         },
     )
 }
@@ -173,6 +191,9 @@ pub(super) fn fetch_in_period(
         base,
         kernel,
         stop,
+        segment_bytes,
+        max_segment_retries,
+        retry_backoff,
     } = *io;
     let prepared = prepare(config, plan_id, kernel)?;
     let stage_root = checked_stage(config, stage)?;
@@ -183,39 +204,87 @@ pub(super) fn fetch_in_period(
     }
     check_storage_ceiling(config, &prepared)?;
     check_bundle_paths(prepared.selected.iter().map(|file| file.path.as_str()))?;
-    if !stage_root.exists() {
-        fs::create_dir_all(&stage_root).map_err(super::io)?;
-    }
+    crate::filesystem::admit(&stage_root, crate::filesystem::Purpose::Staging)?;
     check_path(&plan_stage)?;
     let files = prepared.selected.clone();
+    let bound = crate::transfer::revision_disk_bound(files.len())?;
+    let overhead = bound
+        .side_file_bytes
+        .checked_add(bound.manifest_bytes)
+        .ok_or_else(|| Error::new("size_overflow", "staging overhead exceeds u64 capacity"))?;
+    let remaining_copy = remaining_copy_bytes(&prepared.copy_root, &prepared.selected)?;
+    let stage_available = available_space_for(&stage_root)?;
+    let same_device = crate::filesystem::same_filesystem(&stage_root, &prepared.volume_path)?;
+    let period = watch::week_start(i64::try_from(now).unwrap_or(i64::MAX));
     let mut session = if plan_stage.exists() {
-        RevisionStage::open(&plan_stage, &prepared.source, &files)?
+        let session = RevisionStage::open(&plan_stage, &prepared.source, &files)?;
+        let remaining_bytes = session.remaining_bytes()?;
+        if remaining_bytes > 0 {
+            workspace_admission_fits(
+                same_device,
+                stage_available,
+                prepared.available,
+                remaining_bytes,
+                remaining_copy,
+                overhead,
+                prepared.min_free_bytes,
+            )?;
+            if !watch::reserve_remaining_charge(
+                config,
+                &period,
+                plan_id,
+                remaining_bytes,
+                config.transfer.max_transfer_bytes_per_period,
+            )? {
+                return Err(Error::new(
+                    "period_budget_exhausted",
+                    "the utc-week transfer ceiling leaves no room for this revision",
+                ));
+            }
+        }
+        session
     } else {
+        workspace_admission_fits(
+            same_device,
+            stage_available,
+            prepared.available,
+            prepared.payload_bytes,
+            remaining_copy,
+            overhead,
+            prepared.min_free_bytes,
+        )?;
+        if prepared.payload_bytes > 0
+            && !watch::reserve_remaining_charge(
+                config,
+                &period,
+                plan_id,
+                prepared.payload_bytes,
+                config.transfer.max_transfer_bytes_per_period,
+            )?
+        {
+            return Err(Error::new(
+                "period_budget_exhausted",
+                "the utc-week transfer ceiling leaves no room for this revision",
+            ));
+        }
+        if !stage_root.exists() {
+            fs::create_dir_all(&stage_root).map_err(super::io)?;
+        }
         RevisionStage::create(&plan_stage, &prepared.source, &files)?
     };
-    let remaining_bytes = session.remaining_bytes()?;
-    if remaining_bytes > 0
-        && !watch::reserve_remaining_charge(
-            config,
-            &watch::week_start(i64::try_from(now).unwrap_or(i64::MAX)),
-            plan_id,
-            remaining_bytes,
-            config.transfer.max_transfer_bytes_per_period,
-        )?
-    {
-        return Err(Error::new(
-            "period_budget_exhausted",
-            "the utc-week transfer ceiling leaves no room for this revision",
-        ));
-    }
-    let allowance = files
-        .iter()
-        .map(|file| file.size_bytes)
-        .max()
-        .unwrap_or(1)
+    let allowance = segment_bytes.max(1);
+    let planned_segments = files.iter().fold(0usize, |sum, file| {
+        let chunks =
+            usize::try_from(file.size_bytes.div_ceil(allowance).max(1)).unwrap_or(usize::MAX);
+        sum.saturating_add(chunks)
+    });
+    let retry_headroom = planned_segments.saturating_mul(max_segment_retries);
+    let cap = planned_segments
+        .saturating_add(retry_headroom)
+        .saturating_add(files.len().saturating_mul(2))
         .max(1);
-    let cap = files.len().saturating_mul(8).max(1);
     let mut steps = 0usize;
+    let mut consecutive_retries = 0usize;
     while !session.is_staged()? {
         if steps >= cap {
             return Err(Error::new(
@@ -224,9 +293,25 @@ pub(super) fn fetch_in_period(
             ));
         }
         steps += 1;
-        let segment = session.stage_next_with(http, base, allowance)?;
-        if segment.staged {
-            break;
+        match session.stage_next_with(http, base, allowance) {
+            Ok(segment) => {
+                consecutive_retries = 0;
+                if segment.staged {
+                    break;
+                }
+            }
+            Err(error)
+                if is_retryable_segment_error(&error)
+                    && consecutive_retries < max_segment_retries
+                    && steps < cap =>
+            {
+                consecutive_retries += 1;
+                if !retry_backoff.is_zero() {
+                    let shift = u32::try_from(consecutive_retries - 1).unwrap_or(4).min(4);
+                    std::thread::sleep(retry_backoff.saturating_mul(1u32 << shift));
+                }
+            }
+            Err(error) => return Err(error),
         }
     }
     let seal = copy_and_publish(config, plan_id, kernel, &session, stop)?;
@@ -254,6 +339,52 @@ pub(crate) fn seal_staged_with(
     stop: Option<SealStop>,
 ) -> Result<Seal> {
     copy_and_publish(config, plan_id, kernel, stage, stop)
+}
+
+/// Check stage and destination space before opening a payload socket.
+/// When stage and destination share a filesystem, both remaining copies,
+/// staging overhead, and the free-space reserve must fit together.
+pub(crate) fn workspace_admission_fits(
+    same_device: bool,
+    stage_available: u64,
+    dest_available: u64,
+    remaining_stage: u64,
+    remaining_copy: u64,
+    overhead: u64,
+    min_free: u64,
+) -> Result<()> {
+    let stage_need = remaining_stage.checked_add(overhead).ok_or_else(|| {
+        Error::new(
+            "size_overflow",
+            "staged payload and side-file bounds exceed u64 capacity",
+        )
+    })?;
+    if same_device {
+        let total = stage_need
+            .checked_add(remaining_copy)
+            .and_then(|sum| sum.checked_add(min_free))
+            .ok_or_else(|| {
+                Error::new(
+                    "size_overflow",
+                    "shared staging and publication space exceeds u64 capacity",
+                )
+            })?;
+        let available = stage_available.min(dest_available);
+        if available < total {
+            return Err(Error::new(
+                "insufficient_space",
+                "the shared filesystem does not have room for staging, publication, and the configured free reserve",
+            ));
+        }
+        return Ok(());
+    }
+    if stage_available < stage_need {
+        return Err(Error::new(
+            "insufficient_space",
+            "the staging filesystem does not have room for the remaining payload and checkpoint files",
+        ));
+    }
+    reservation_fits(dest_available, remaining_copy, min_free)
 }
 
 /// Payload plus the configured free reserve must fit. This is not `workspace_bytes`.
@@ -321,7 +452,14 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
     let volume_path = fs::canonicalize(&volume.path).map_err(super::io)?;
     let repo = proposal.review.inventory.source.repo_id.clone();
     let revision = proposal.review.inventory.source.resolved_revision.clone();
-    let published = adoption::publish_dir(&volume_path, &repo, &revision);
+    let mut selected = proposal.review.selected_files.clone();
+    selected.sort_by(|left, right| left.path.cmp(&right.path));
+    let layout = proposal.review.inventory.layout.clone();
+    let paths: Vec<&str> = selected.iter().map(|file| file.path.as_str()).collect();
+    let selection = adoption::selection_id(&layout, &paths);
+    let legacy_published = adoption::publish_dir(&volume_path, &repo, &revision);
+    let published = adoption::selection_publish_dir(&volume_path, &repo, &revision, &selection);
+    let relative = adoption::selection_relative_dir(&repo, &revision, &selection);
     let copy_root = volume_path.join(".modelprepper-adopt").join(plan_id);
     let reservation = volume_path
         .join(".modelprepper-adopt")
@@ -329,8 +467,6 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
     check_path(&published)?;
     check_path(&copy_root)?;
     check_path(&reservation)?;
-    let mut selected = proposal.review.selected_files.clone();
-    selected.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(Prepared {
         plan_id: proposal.plan_id,
         repo,
@@ -344,29 +480,56 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
         policy_digest: proposal.review.policy_digest.clone(),
         volume_id: proposal.review.volume_id.clone(),
         volume_label: volume.label.clone(),
+        volume_path,
         available,
         published,
+        legacy_published,
+        relative,
         copy_root,
         reservation,
-        layout: proposal.review.inventory.layout.clone(),
+        layout,
     })
 }
 
 fn recover(prepared: &Prepared, config: &Config) -> Result<Option<Seal>> {
-    if !directory_exists(&prepared.published)? {
-        return Ok(None);
+    if directory_exists(&prepared.published)? {
+        let bundle_path = prepared.published.join(BUNDLE_NAME);
+        if read_bundle(&bundle_path)?.is_none() {
+            return Err(Error::new(
+                "not_sealed",
+                "a renamed directory is not a seal",
+            ));
+        }
+        let hashes = hash_selected(&prepared.published, &prepared.selected)?;
+        bundle_agrees(&bundle_path, prepared, &hashes)?;
+        finish_catalog(
+            config,
+            prepared,
+            &prepared.published,
+            &prepared.relative,
+            &hashes,
+        )?;
+        return Ok(Some(view(prepared, prepared.published.clone())));
     }
-    let bundle_path = prepared.published.join(BUNDLE_NAME);
-    if read_bundle(&bundle_path)?.is_none() {
-        return Err(Error::new(
-            "not_sealed",
-            "a renamed directory is not a seal",
-        ));
+    if directory_exists(&prepared.legacy_published)? {
+        let legacy_bundle = prepared.legacy_published.join(BUNDLE_NAME);
+        if let Some(document) = read_bundle(&legacy_bundle)?
+            && document.bundle_id == prepared.plan_id
+        {
+            let hashes = hash_selected(&prepared.legacy_published, &prepared.selected)?;
+            bundle_agrees(&legacy_bundle, prepared, &hashes)?;
+            let legacy_relative = adoption::relative_dir(&prepared.repo, &prepared.revision);
+            finish_catalog(
+                config,
+                prepared,
+                &prepared.legacy_published,
+                &legacy_relative,
+                &hashes,
+            )?;
+            return Ok(Some(view(prepared, prepared.legacy_published.clone())));
+        }
     }
-    let hashes = hash_selected(&prepared.published, &prepared.selected)?;
-    bundle_agrees(&bundle_path, prepared, &hashes)?;
-    finish_catalog(config, prepared, &hashes)?;
-    Ok(Some(view(prepared, prepared.published.clone())))
+    Ok(None)
 }
 
 fn copy_and_publish(
@@ -444,17 +607,25 @@ fn copy_and_publish(
     }
     // The grant can expire while bytes are in flight. Recheck before the catalog write.
     grant::current_grant_with(config, plan_id, kernel)?;
-    finish_catalog(config, &prepared, &hashes)?;
+    finish_catalog(
+        config,
+        &prepared,
+        &prepared.published,
+        &prepared.relative,
+        &hashes,
+    )?;
     Ok(view(&prepared, prepared.published.clone()))
 }
 
 fn finish_catalog(
     config: &Config,
     prepared: &Prepared,
+    published: &Path,
+    relative: &str,
     hashes: &[(String, u64, String)],
 ) -> Result<()> {
-    let manifest = adoption::manifest_from_tree(&prepared.published, &prepared.selected)?;
-    let fresh = hash_selected(&prepared.published, &prepared.selected)?;
+    let manifest = adoption::manifest_from_tree(published, &prepared.selected)?;
+    let fresh = hash_selected(published, &prepared.selected)?;
     if fresh != hashes {
         return Err(conflict());
     }
@@ -463,7 +634,6 @@ fn finish_catalog(
         Some(stored) if stored != manifest => return Err(conflict()),
         Some(_) => {}
         None => {
-            let relative = adoption::relative_dir(&prepared.repo, &prepared.revision);
             adoption::record_custody(
                 &catalog,
                 &adoption::CustodyRecord {
@@ -472,7 +642,7 @@ fn finish_catalog(
                     revision: &prepared.revision,
                     provenance: PROVENANCE_RANGED_HTTPS,
                     volume_label: &prepared.volume_label,
-                    relative: &relative,
+                    relative,
                     manifest: &manifest,
                 },
             )?;
@@ -802,6 +972,7 @@ pub(super) fn parse_published_bundle(bytes: &[u8]) -> Result<PublishedBundle> {
         bundle_id: document.bundle_id,
         repo_id: document.source.repo_id,
         resolved_revision: document.source.resolved_revision,
+        profile: document.profile,
         provenance: document.provenance,
         files,
     })
@@ -885,6 +1056,20 @@ fn directory_exists(path: &Path) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(super::io(error)),
     }
+}
+
+fn available_space_for(path: &Path) -> Result<u64> {
+    let probe = if path.exists() {
+        path
+    } else {
+        path.parent().ok_or_else(|| {
+            Error::new(
+                "unsafe_staging_path",
+                "use an absolute staging directory without dot segments",
+            )
+        })?
+    };
+    fs4::available_space(probe).map_err(super::io)
 }
 
 fn remove_file_if_present(path: &Path) -> Result<()> {
@@ -1008,6 +1193,13 @@ pub(crate) fn checked_stage(config: &Config, stage: &Path) -> Result<PathBuf> {
         }
     }
     Ok(stage)
+}
+
+fn is_retryable_segment_error(error: &Error) -> bool {
+    matches!(
+        error.code,
+        "source_read_failed" | "size_mismatch" | "source_unreachable"
+    )
 }
 
 fn conflict() -> Error {

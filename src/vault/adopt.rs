@@ -653,6 +653,38 @@ fn rollback(staging: &Path, journal: &Path) {
     let _ = fs::remove_file(journal);
 }
 
+pub(crate) fn selection_id(profile: &str, paths: &[&str]) -> String {
+    let mut sorted = paths.to_vec();
+    sorted.sort_unstable();
+    let bytes = serde_json::to_vec(&("modelprepper.selection.v1", profile, sorted))
+        .expect("selection identity serializes");
+    crate::plan::digest(&bytes)[..16].to_owned()
+}
+
+pub(crate) fn selection_publish_dir(
+    volume: &Path,
+    repo: &str,
+    revision: &str,
+    selection: &str,
+) -> PathBuf {
+    publish_dir(volume, repo, revision).join(selection)
+}
+
+pub(crate) fn selection_relative_dir(repo: &str, revision: &str, selection: &str) -> String {
+    format!("preserved/{repo}/{revision}/{selection}")
+}
+
+pub(crate) fn valid_relative_dir(repo: &str, revision: &str, relative: &str) -> bool {
+    let legacy = relative_dir(repo, revision);
+    if relative == legacy {
+        return true;
+    }
+    let Some(tail) = relative.strip_prefix(&format!("{legacy}/")) else {
+        return false;
+    };
+    !tail.contains('/') && crate::validation::validate_hex(tail, 16).is_ok()
+}
+
 pub(crate) fn publish_dir(volume: &Path, repo: &str, revision: &str) -> PathBuf {
     let mut path = volume.join("preserved");
     for part in repo.split('/') {

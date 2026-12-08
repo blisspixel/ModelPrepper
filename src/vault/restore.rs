@@ -136,7 +136,7 @@ pub(crate) fn replica_with(
     check_path(&source_root)?;
     check_path(&dest_root)?;
     crate::filesystem::admit(&destination.path, crate::filesystem::Purpose::Payload)?;
-    if row.relative != adoption::relative_dir(&row.repo, &row.revision)
+    if !adoption::valid_relative_dir(&row.repo, &row.revision, &row.relative)
         || !safe_relative(&row.relative)
     {
         return Err(conflict());
@@ -178,7 +178,7 @@ pub(crate) fn replica_with(
         Some(size) => size,
         None => sweep(&source, &files)?,
     };
-    let published = adoption::publish_dir(&dest_root, &row.repo, &row.revision);
+    let published = dest_root.join(&row.relative);
     let staging = dest_root.join(".modelprepper-adopt").join(&row.plan_id);
     check_path(&published)?;
     check_path(&staging)?;
@@ -635,7 +635,7 @@ fn record_replica(catalog: &Catalog, row: &CustodyRow, volume_label: &str) -> Re
         catalog,
         &row.plan_id,
         volume_label,
-        &adoption::relative_dir(&row.repo, &row.revision),
+        &row.relative,
         &row.manifest,
     )
 }
@@ -770,12 +770,18 @@ pub fn verify_sealed_on_volume(
         .ok_or_else(|| Error::new("unknown_volume", "the named volume is not in this vault"))?;
     let is_replica = label != row.volume_label;
     let kind = if is_replica { "replica" } else { "custody" };
-    let expected_relative = adoption::relative_dir(&row.repo, &row.revision);
     if normalize_repo(&row.repo).as_deref().ok() != Some(row.repo.as_str())
         || crate::validation::validate_hex(&row.revision, 40).is_err()
     {
         return Err(conflict());
     }
+    let expected_relative = if adoption::valid_relative_dir(&row.repo, &row.revision, &row.relative)
+        && safe_relative(&row.relative)
+    {
+        row.relative.clone()
+    } else {
+        adoption::relative_dir(&row.repo, &row.revision)
+    };
     let files = parse_manifest(&row.manifest)?;
     if is_replica {
         let (relative, manifest): (String, String) = catalog
@@ -921,15 +927,30 @@ fn inspect(root: &Path, label: &str, bundle_path: &Path) -> Result<Found> {
     let directory = bundle_path
         .parent()
         .ok_or_else(|| Error::new("not_sealed", "the bundle manifest is missing or unreadable"))?;
-    let expected = adoption::publish_dir(root, &bundle.repo_id, &bundle.resolved_revision);
-    if normalize_repo(&bundle.repo_id).as_deref().ok() != Some(bundle.repo_id.as_str())
-        || directory != expected
+    let legacy_dir = adoption::publish_dir(root, &bundle.repo_id, &bundle.resolved_revision);
+    let paths: Vec<&str> = bundle.files.iter().map(|file| file.path.as_str()).collect();
+    let selection = adoption::selection_id(&bundle.profile, &paths);
+    let selection_dir = adoption::selection_publish_dir(
+        root,
+        &bundle.repo_id,
+        &bundle.resolved_revision,
+        &selection,
+    );
+    let relative = if normalize_repo(&bundle.repo_id).as_deref().ok()
+        == Some(bundle.repo_id.as_str())
+        && directory == legacy_dir
     {
+        adoption::relative_dir(&bundle.repo_id, &bundle.resolved_revision)
+    } else if normalize_repo(&bundle.repo_id).as_deref().ok() == Some(bundle.repo_id.as_str())
+        && directory == selection_dir
+    {
+        adoption::selection_relative_dir(&bundle.repo_id, &bundle.resolved_revision, &selection)
+    } else {
         return Err(Error::new(
             "not_sealed",
             "a bundle outside its revision directory is not a seal",
         ));
-    }
+    };
     let files = bundle
         .files
         .iter()
@@ -950,7 +971,6 @@ fn inspect(root: &Path, label: &str, bundle_path: &Path) -> Result<Found> {
     } else {
         bundle.provenance
     };
-    let relative = adoption::relative_dir(&bundle.repo_id, &bundle.resolved_revision);
     Ok(Found {
         bundle_id: bundle.bundle_id,
         repo: bundle.repo_id,
@@ -996,9 +1016,35 @@ fn find_bundles(
                 .file_name()
                 .and_then(|v| v.to_str())
                 .is_some_and(|v| crate::validation::validate_hex(v, 40).is_ok());
-        if revision_root && fully_listed && entries.binary_search(&dir.join(BUNDLE_NAME)).is_err() {
+        let has_direct_bundle = entries.binary_search(&dir.join(BUNDLE_NAME)).is_ok();
+        let has_selection_bundle = revision_root
+            && entries.iter().any(|entry| {
+                entry
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| crate::validation::validate_hex(name, 16).is_ok())
+                    && fs::symlink_metadata(entry).is_ok_and(|meta| !linked(&meta) && meta.is_dir())
+                    && entry.join(BUNDLE_NAME).is_file()
+            });
+        if revision_root && fully_listed && !has_direct_bundle && !has_selection_bundle {
             unbundled.push(format!("{label}:{}", dir.display()));
         }
+        let selection_root = !revision_root
+            && dir
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                == Some(preserved)
+            && dir
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|v| v.to_str())
+                .is_some_and(|v| crate::validation::validate_hex(v, 40).is_ok())
+            && dir
+                .file_name()
+                .and_then(|v| v.to_str())
+                .is_some_and(|v| crate::validation::validate_hex(v, 16).is_ok());
         for path in entries {
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 damaged.push(format!("{label}:{}", path.display()));
@@ -1009,10 +1055,18 @@ fn find_bundles(
                 continue;
             }
             let bundle_name = path.file_name().and_then(|name| name.to_str()) == Some(BUNDLE_NAME);
-            // Only the revision root reserves this filename. An owner or repo
-            // directory can legally use it, as can files nested in a payload.
-            if meta.is_dir() && !(revision_root && bundle_name) {
-                stack.push((path, inside_payload || revision_root));
+            let is_selection_child = revision_root
+                && !has_direct_bundle
+                && meta.is_dir()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| crate::validation::validate_hex(name, 16).is_ok());
+            // Revision roots and per-selection roots reserve `modelprepper-bundle.json`.
+            if meta.is_dir() && !((revision_root || selection_root) && bundle_name) {
+                let child_inside_payload =
+                    inside_payload || selection_root || (revision_root && !is_selection_child);
+                stack.push((path, child_inside_payload));
             } else if !inside_payload && bundle_name {
                 if meta.is_file() {
                     found.push(path);

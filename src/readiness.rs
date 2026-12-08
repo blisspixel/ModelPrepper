@@ -228,6 +228,8 @@ pub struct Report {
     pub runtime_retention: &'static str,
     pub hashed_files: u32,
     pub unverified_files: u32,
+    pub verified_bytes: u64,
+    pub unverified_bytes: u64,
     pub recorded_drill: Option<DrillRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence_log: Option<EvidenceLog>,
@@ -253,6 +255,8 @@ pub struct CapabilityReport {
     pub integrity: &'static str,
     pub id: String,
     pub closure: &'static str,
+    pub verified_bytes: u64,
+    pub unverified_bytes: u64,
     pub blocked_by: Vec<String>,
     pub excluded: Vec<String>,
 }
@@ -475,6 +479,8 @@ pub fn preflight(
     let available = directory_available(path)?;
     let mut hashed_files = 0_u32;
     let mut unverified_files = 0_u32;
+    let mut verified_bytes = 0_u64;
+    let mut unverified_bytes = 0_u64;
     let mut findings = Vec::new();
     if available {
         for file in &recipe.model.files {
@@ -485,6 +491,8 @@ pub fn preflight(
                 &mut hashed_files,
                 &mut unverified_files,
             )?;
+            verified_bytes = verified_bytes.saturating_add(finding.verified_bytes);
+            unverified_bytes = unverified_bytes.saturating_add(finding.unverified_bytes);
             findings.push(finding);
         }
     }
@@ -505,13 +513,16 @@ pub fn preflight(
             base: None,
             locator: None,
         };
-        Some(inspect_retained(
+        let finding = inspect_retained(
             runtime_root.unwrap_or(path),
             &runtime_file,
             full_hash,
             &mut hashed_files,
             &mut unverified_files,
-        )?)
+        )?;
+        verified_bytes = verified_bytes.saturating_add(finding.verified_bytes);
+        unverified_bytes = unverified_bytes.saturating_add(finding.unverified_bytes);
+        Some(finding)
     } else {
         None
     };
@@ -584,6 +595,8 @@ pub fn preflight(
         runtime_retention,
         hashed_files,
         unverified_files,
+        verified_bytes,
+        unverified_bytes,
         recorded_drill: recipe.recorded_drill.clone(),
         evidence_log,
         offline_readiness,
@@ -598,6 +611,8 @@ struct Finding {
     damaged: bool,
     unverified: bool,
     optional_absent: bool,
+    verified_bytes: u64,
+    unverified_bytes: u64,
     reason: String,
 }
 
@@ -630,6 +645,8 @@ fn capability_report(id: &str, files: &[RecipeFile], findings: &[Finding]) -> Ca
     let mut unknown = false;
     let mut missing = false;
     let mut unverified = false;
+    let mut verified_bytes = 0_u64;
+    let mut unverified_bytes = 0_u64;
     // Available model files produce one finding each in declaration order.
     let assets = files
         .iter()
@@ -641,6 +658,10 @@ fn capability_report(id: &str, files: &[RecipeFile], findings: &[Finding]) -> Ca
         assets.clone().filter_map(|(_, finding)| finding),
     );
     for (file, finding) in assets {
+        if let Some(finding) = finding {
+            verified_bytes = verified_bytes.saturating_add(finding.verified_bytes);
+            unverified_bytes = unverified_bytes.saturating_add(finding.unverified_bytes);
+        }
         if file.need == Need::Unknown {
             unknown = true;
             blocked_by.push(format!("{} unknown", file.path));
@@ -691,6 +712,8 @@ fn capability_report(id: &str, files: &[RecipeFile], findings: &[Finding]) -> Ca
         integrity,
         id: id.to_owned(),
         closure,
+        verified_bytes,
+        unverified_bytes,
         blocked_by,
         excluded,
     }
@@ -880,6 +903,8 @@ fn inspect_retained(
         damaged: false,
         unverified: false,
         optional_absent: false,
+        verified_bytes: 0,
+        unverified_bytes: 0,
         reason: String::new(),
     };
     if file.need == Need::Unknown {
@@ -921,6 +946,7 @@ fn inspect_retained(
     }
     if !full_hash && declared > HASH_LIMIT {
         finding.unverified = true;
+        finding.unverified_bytes = declared;
         *unverified_files += 1;
         finding.reason = "unverified".into();
         return Ok(finding);
@@ -939,6 +965,7 @@ fn inspect_retained(
         return Ok(finding);
     }
     finding.satisfied = true;
+    finding.verified_bytes = declared;
     Ok(finding)
 }
 
@@ -2318,5 +2345,32 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         let error = opened.unwrap_err();
         assert_eq!(error.code, "input_read_failed", "{}", error.message);
+    }
+
+    #[test]
+    fn report_tracks_verified_and_unverified_bytes_per_capability() {
+        let (_temp, dir, mut recipe) = prepared_runtime();
+        let big = vec![b'x'; (HASH_LIMIT + 1024) as usize];
+        fs::write(dir.join("model.safetensors"), &big).unwrap();
+        let weight = recipe
+            .model
+            .files
+            .iter_mut()
+            .find(|item| item.path == "model.safetensors")
+            .unwrap();
+        weight.size_bytes = Some(big.len() as u64);
+        weight.sha256 = Some(digest(&big));
+        let ordinary = preflight(&recipe, &dir).unwrap();
+        assert_eq!(ordinary.unverified_bytes, big.len() as u64);
+        assert!(ordinary.verified_bytes > 0);
+        assert_eq!(ordinary.capabilities[0].unverified_bytes, big.len() as u64);
+        assert!(ordinary.capabilities[0].verified_bytes > 0);
+        let full = super::preflight(&recipe, &dir, None, true, None).unwrap();
+        assert_eq!(full.unverified_bytes, 0);
+        assert_eq!(full.capabilities[0].unverified_bytes, 0);
+        assert_eq!(
+            full.verified_bytes,
+            ordinary.verified_bytes + ordinary.unverified_bytes
+        );
     }
 }

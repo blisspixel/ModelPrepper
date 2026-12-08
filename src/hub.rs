@@ -261,10 +261,7 @@ fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<R
     } else if gguf_only(&inventory) {
         inventory.layout = "gguf-v1".into();
         for file in &mut inventory.files {
-            if file.role == Role::Weight
-                && !file.path.contains('/')
-                && file.path.to_ascii_lowercase().ends_with(".gguf")
-            {
+            if file.role == Role::Weight && file.path.to_ascii_lowercase().ends_with(".gguf") {
                 file.required = true;
             }
         }
@@ -328,6 +325,13 @@ fn classify(path: &str) -> Role {
     if matches!(name.as_str(), "notice" | "notice.txt" | "notice.md") {
         return Role::Notice;
     }
+    if name.ends_with(".gguf") {
+        return if name.contains("mmproj") {
+            Role::Projector
+        } else {
+            Role::Weight
+        };
+    }
     if path.contains('/') {
         return Role::Other;
     }
@@ -364,7 +368,7 @@ fn gguf_only(inventory: &Inventory) -> bool {
         if name.ends_with(".safetensors") {
             return false;
         }
-        if name.ends_with(".gguf") && !file.path.contains('/') {
+        if name.ends_with(".gguf") {
             gguf = true;
         }
     }
@@ -426,7 +430,11 @@ fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<bo
     let weights: BTreeSet<_> = inventory
         .files
         .iter()
-        .filter(|f| f.role == Role::Weight)
+        .filter(|f| {
+            f.role == Role::Weight
+                && !f.path.contains('/')
+                && f.path.to_ascii_lowercase().ends_with(".safetensors")
+        })
         .map(|f| f.path.as_str())
         .collect();
     let index = inventory

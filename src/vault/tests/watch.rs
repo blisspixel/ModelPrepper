@@ -131,11 +131,17 @@ fn inventory(revision: &str) -> Inventory {
 }
 
 fn resolution(revision: &str) -> Resolution {
+    resolution_for("example/model", revision)
+}
+
+fn resolution_for(repo: &str, revision: &str) -> Resolution {
+    let mut inv = inventory(revision);
+    inv.source.repo_id = repo.into();
     Resolution {
         schema_version: 1,
         mode: "resolved_inventory",
         transfer_authorized: false,
-        inventory: inventory(revision),
+        inventory: inv,
         evidence: vec![CapturedEvidence {
             path: "LICENSE".into(),
             sha256: digest(LICENSE),
@@ -160,6 +166,9 @@ fn io<'a>(
         base,
         kernel: kernel(),
         stop,
+        segment_bytes: seal::FETCH_SEGMENT_BYTES,
+        max_segment_retries: 0,
+        retry_backoff: Duration::ZERO,
     }
 }
 
@@ -203,12 +212,14 @@ fn reserved(config: &crate::Config, plan: &str) -> PathBuf {
 }
 
 fn published(config: &crate::Config, revision: &str) -> PathBuf {
-    config.volumes[0]
-        .path
-        .join("preserved")
-        .join("example")
-        .join("model")
-        .join(revision)
+    let names: Vec<&str> = bodies().into_iter().map(|(name, _, _)| name).collect();
+    let selection = super::super::adoption::selection_id("transformers-safetensors-v1", &names);
+    super::super::adoption::selection_publish_dir(
+        &config.volumes[0].path,
+        "example/model",
+        revision,
+        &selection,
+    )
 }
 
 fn assert_closed(report: &WatchReport) {
@@ -1072,4 +1083,150 @@ fn storage_ceiling_counts_existing_sealed_custody_and_pre_epoch_clock_fails_clos
         r2.entries[0].detail
     );
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
+}
+
+#[test]
+fn bounded_segments_and_in_run_retries_complete_within_one_watch_pass() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let http = closed();
+    let proposed = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    let plan = proposed.entries[0].plan_id.clone().unwrap();
+    grant(&config, &plan);
+
+    // Stage with 256-byte segments, injecting one truncated segment on the first file.
+    let seg_size = 256usize;
+    let mut script = Vec::new();
+    let mut injected = false;
+    for (_, body, _) in bodies() {
+        let mut offset = 0usize;
+        while offset < body.len() {
+            let end = (offset + seg_size).min(body.len());
+            let chunk = &body[offset..end];
+            let headers = format!(
+                "Content-Range: bytes {}-{}/{}\r\n",
+                offset,
+                end - 1,
+                body.len()
+            );
+            if !injected && chunk.len() > 10 {
+                injected = true;
+                let mut truncated = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    offset,
+                    end - 1,
+                    body.len(),
+                    chunk.len()
+                )
+                .into_bytes();
+                truncated.extend_from_slice(&chunk[..5]);
+                script.push(truncated);
+            }
+            script.push(response(206, &headers, chunk));
+            offset = end;
+        }
+    }
+    assert!(injected);
+    let server = Server::new(script);
+    let origin = server.origin.clone();
+    let live = crate::http::Http::fixture(&origin);
+    let mut watch_io = io(&live, &origin, NOW, None);
+    watch_io.segment_bytes = seg_size as u64;
+    watch_io.max_segment_retries = 2;
+    let done = run_with(&config, &stage, |_, _| Ok(resolution(REVISION)), &watch_io).unwrap();
+    server.finish();
+    assert!(done.ok);
+    assert_eq!(done.entries[0].action, "fetched");
+    assert!(!stage.join(&plan).exists());
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
+}
+
+#[test]
+fn unrelated_config_edits_preserve_grants_and_sealed_status_while_policy_drop_is_reported() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let http = closed();
+    let proposed = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    let plan = proposed.entries[0].plan_id.clone().unwrap();
+    grant(&config, &plan);
+
+    // Adding a second watch and changing reserved max_parallel_files keeps the grant valid.
+    let mut expanded = config.clone();
+    expanded.watches.push(watch("example/other"));
+    expanded.transfer.max_parallel_files = 4;
+    let kept = super::super::grant::current_grant_with(&expanded, &plan, kernel()).unwrap();
+    assert_eq!(kept.plan_id, plan);
+
+    // Sealing with the original config, then running watch with the extra watch and
+    // max_parallel_files change still sees the sealed revision as unchanged.
+    let server = Server::new(responses());
+    let origin = server.origin.clone();
+    let live = crate::http::Http::fixture(&origin);
+    let fetched = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&live, &origin, NOW, None),
+    )
+    .unwrap();
+    server.finish();
+    assert_eq!(fetched.entries[0].action, "fetched");
+
+    let again = run_with(
+        &expanded,
+        &stage,
+        |repo, _| {
+            if repo == "example/model" {
+                Ok(resolution(REVISION))
+            } else {
+                Ok(resolution_for(repo, NEXT))
+            }
+        },
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_eq!(again.entries[0].action, "unchanged");
+    assert_eq!(again.entries[0].plan_id.as_deref(), Some(plan.as_str()));
+    assert_eq!(again.entries[1].action, "proposed");
+
+    // When a grant IS dropped (for example kernel buffer change), watch reports the drop reason.
+    let second_plan = again.entries[1].plan_id.clone().unwrap();
+    grant(&expanded, &second_plan);
+    let mut dropped_io = io(&http, "http://127.0.0.1:1", NOW, None);
+    dropped_io.kernel.receive_bytes += 1;
+    let dropped_report = run_with(
+        &expanded,
+        &stage,
+        |repo, _| {
+            if repo == "example/model" {
+                Ok(resolution(REVISION))
+            } else {
+                Ok(resolution_for(repo, NEXT))
+            }
+        },
+        &dropped_io,
+    )
+    .unwrap();
+    assert_eq!(dropped_report.entries[1].action, "proposed");
+    assert!(
+        dropped_report.entries[1]
+            .detail
+            .contains("grant was dropped"),
+        "{}",
+        dropped_report.entries[1].detail
+    );
+    let rendered = crate::present::render_watch(&dropped_report, false, 120);
+    assert!(rendered.contains("grant was dropped"), "{rendered}");
 }

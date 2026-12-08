@@ -15,11 +15,11 @@ fn version_one_fixture_has_a_stable_identity() {
     let plan = build_plan(&config(), &inventory(), 500_000_000_000).unwrap();
     assert_eq!(
         plan.plan_id,
-        "1cf5f58c1b7819a7f5104edbdf7de51168ca25ca37797e8e48e1f4a9a14d2795"
+        "c9c449a02d66162046e74a462431920e0db1e90d3176aa282a15fe49d9b74216"
     );
     assert_eq!(
         plan.policy_digest,
-        "3a30ff35811c93095815ea8a4a21fcda725b5c0f9201bf2d33d968d2145a60dc"
+        "8910cab8a53ac6f8c51aa1eb85eabc03e04e8f49fb05895973c293339b1865c4"
     );
 }
 fn inventory() -> Inventory {
@@ -373,7 +373,29 @@ fn canonical_identity_ignores_set_order_and_space_observation_but_binds_content_
             build_plan(&cfg, &changed, u64::MAX).unwrap().plan_id
         );
     }
-    cfg.volumes[0].path = "relocated".into();
+    // Non-policy edits (watches, catalog_path, non-default volumes, reserved max_parallel_files)
+    // do not change the v2 policy digest or plan id.
+    let mut unrelated = cfg.clone();
+    unrelated.catalog_path = "other-catalog".into();
+    unrelated.transfer.max_parallel_files = 4;
+    unrelated.volumes.push(Volume {
+        label: "archive".into(),
+        path: "archive".into(),
+    });
+    unrelated.watches.push(Watch {
+        repo_id: "example/third".into(),
+        ..unrelated.watches[0].clone()
+    });
+    let same = build_plan(&unrelated, &inv, u64::MAX).unwrap();
+    assert_eq!(original.policy_digest, same.policy_digest);
+    assert_eq!(original.plan_id, same.plan_id);
+
+    // Changing the default volume's path changes both policy_digest and plan_id.
+    cfg.volumes
+        .iter_mut()
+        .find(|v| v.label == cfg.storage.default_volume)
+        .unwrap()
+        .path = "relocated".into();
     assert_ne!(
         original.plan_id,
         build_plan(&cfg, &inv, u64::MAX).unwrap().plan_id

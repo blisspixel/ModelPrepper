@@ -209,12 +209,14 @@ fn custody_count(config: &crate::Config) -> i64 {
 fn published(config: &crate::Config) -> PathBuf {
     let catalog = super::super::open_catalog(config, false).unwrap();
     let status = super::super::report(&catalog, config).unwrap();
-    status.volumes[0]
-        .path
-        .join("preserved")
-        .join("example")
-        .join("model")
-        .join(REVISION)
+    let names: Vec<&str> = bodies().into_iter().map(|(name, _, _)| name).collect();
+    let selection = adoption::selection_id("transformers-safetensors-v1", &names);
+    adoption::selection_publish_dir(
+        &status.volumes[0].path,
+        "example/model",
+        REVISION,
+        &selection,
+    )
 }
 
 #[test]
@@ -226,6 +228,45 @@ fn reservation_space_rejects_a_reserve_that_does_not_fit() {
     );
     assert_eq!(
         reservation_fits(1, u64::MAX, 1).err().unwrap().code,
+        "size_overflow"
+    );
+    // Separate filesystems check stage overhead and destination reserve independently.
+    assert!(workspace_admission_fits(false, 12, 15, 10, 10, 2, 5).is_ok());
+    assert_eq!(
+        workspace_admission_fits(false, 11, 15, 10, 10, 2, 5)
+            .err()
+            .unwrap()
+            .code,
+        "insufficient_space"
+    );
+    assert_eq!(
+        workspace_admission_fits(false, 12, 14, 10, 10, 2, 5)
+            .err()
+            .unwrap()
+            .code,
+        "insufficient_space"
+    );
+    // Shared filesystem requires remaining stage + copy + overhead + reserve together.
+    assert!(workspace_admission_fits(true, 27, 27, 10, 10, 2, 5).is_ok());
+    assert_eq!(
+        workspace_admission_fits(true, 26, 26, 10, 10, 2, 5)
+            .err()
+            .unwrap()
+            .code,
+        "insufficient_space"
+    );
+    assert_eq!(
+        workspace_admission_fits(true, 100, 100, u64::MAX, 1, 0, 0)
+            .err()
+            .unwrap()
+            .code,
+        "size_overflow"
+    );
+    assert_eq!(
+        workspace_admission_fits(false, 100, 100, u64::MAX, 1, 1, 0)
+            .err()
+            .unwrap()
+            .code,
         "size_overflow"
     );
 }
@@ -614,4 +655,88 @@ fn interrupted_rename_and_catalog_retries_leave_one_custody_row() {
             .is_file()
     );
     assert_eq!(custody_count(&config), 0);
+}
+
+#[test]
+fn two_selections_from_one_revision_coexist_without_collision() {
+    let (_dir, config, stage) = setup();
+    let proposal = granted(&config);
+    let order: Vec<&[u8]> = bodies().into_iter().map(|(_, body, _)| body).collect();
+    let server = Server::new(order.iter().copied().map(ranged).collect());
+    let first = fetch_with(
+        &config,
+        &proposal.plan_id,
+        &stage,
+        &crate::http::Http::fixture(&server.origin),
+        &server.origin,
+        kernel(),
+        None,
+    )
+    .unwrap();
+    server.finish();
+    assert!(first.path.join("modelprepper-bundle.json").is_file());
+
+    // Seal a second distinct selection of the SAME revision.
+    let mut alt_inventory = inventory();
+    alt_inventory
+        .files
+        .retain(|file| file.path != "chat_template.jinja");
+    let catalog = super::super::open_catalog(&config, false).unwrap();
+    let status = super::super::report(&catalog, &config).unwrap();
+    let volume = &status.volumes[0];
+    let text = String::from_utf8(LICENSE.to_vec()).unwrap();
+    let alt_proposal = super::super::review::save(
+        &catalog,
+        &config,
+        Resolution {
+            schema_version: 1,
+            mode: "resolved_inventory",
+            transfer_authorized: false,
+            inventory: alt_inventory,
+            evidence: vec![CapturedEvidence {
+                path: "LICENSE".into(),
+                sha256: digest(LICENSE),
+                text,
+            }],
+        },
+        (
+            status.vault_id,
+            volume.volume_id.clone(),
+            volume.available_bytes.unwrap(),
+        ),
+    )
+    .unwrap();
+    drop(catalog);
+    super::super::grant::record_grant_with(&config, &alt_proposal.plan_id, kernel()).unwrap();
+    let alt_order: Vec<&[u8]> = bodies()
+        .into_iter()
+        .filter(|(name, _, _)| *name != "chat_template.jinja")
+        .map(|(_, body, _)| body)
+        .collect();
+    let server = Server::new(alt_order.iter().copied().map(ranged).collect());
+    let second = fetch_with(
+        &config,
+        &alt_proposal.plan_id,
+        &stage,
+        &crate::http::Http::fixture(&server.origin),
+        &server.origin,
+        kernel(),
+        None,
+    )
+    .unwrap();
+    server.finish();
+    assert_ne!(first.path, second.path);
+    assert!(first.path.join("modelprepper-bundle.json").is_file());
+    assert!(second.path.join("modelprepper-bundle.json").is_file());
+    assert_eq!(custody_count(&config), 2);
+    assert!(
+        crate::vault::verify_sealed(&config, &proposal.plan_id)
+            .unwrap()
+            .matched
+    );
+    assert!(
+        crate::vault::verify_sealed(&config, &alt_proposal.plan_id)
+            .unwrap()
+            .matched
+    );
 }

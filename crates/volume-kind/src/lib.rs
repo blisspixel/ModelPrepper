@@ -8,6 +8,8 @@ pub struct WindowsVolume {
     pub kind: String,
     pub read_only: bool,
     pub remote: bool,
+    pub root: String,
+    pub serial: u32,
 }
 
 #[cfg(windows)]
@@ -51,13 +53,14 @@ pub fn probe(path: &Path) -> std::io::Result<WindowsVolume> {
         ));
     }
     let mut name = [0u16; 64];
+    let mut serial = 0u32;
     let mut flags = 0u32;
     let described = unsafe {
         GetVolumeInformationW(
             root.as_ptr(),
             std::ptr::null_mut(),
             0,
-            std::ptr::null_mut(),
+            &mut serial,
             std::ptr::null_mut(),
             &mut flags,
             name.as_mut_ptr(),
@@ -84,10 +87,15 @@ pub fn probe(path: &Path) -> std::io::Result<WindowsVolume> {
         ));
     }
     let drive = unsafe { GetDriveTypeW(root.as_ptr()) };
+    let root_text = std::ffi::OsString::from_wide(&root[..root_len])
+        .to_string_lossy()
+        .to_ascii_lowercase();
     Ok(WindowsVolume {
         kind,
         read_only: flags & FILE_READ_ONLY_VOLUME != 0,
         remote: drive == DRIVE_REMOTE,
+        root: root_text,
+        serial,
     })
 }
 

@@ -3,7 +3,11 @@
 //! `spent` is the sum of segment allowances charged before each request. It is
 //! not reduced when recovery discards a tail, and it is not a bandwidth
 //! measurement or a vault reservation.
-use super::{Checkpoint, Segment, disk, file_identity, recover_stage, stage_with};
+#[cfg(test)]
+use super::stage_with;
+use super::{
+    Checkpoint, Segment, disk, file_identity, recover_stage_with_hasher, stage_with_hasher,
+};
 use crate::{
     Error, Result,
     http::Http,
@@ -14,6 +18,7 @@ use crate::{
     writer_lock::WriterLock,
 };
 use rusqlite::{Connection, OpenFlags, params};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     path::Path,
@@ -115,6 +120,9 @@ pub struct StagingSession {
     expected: SourceFile,
     identity: String,
     recovered_bytes: u64,
+    /// Running SHA-256 state for the committed prefix `[0, hashed_bytes)` in this run.
+    prefix_hasher: Sha256,
+    hashed_bytes: u64,
 }
 
 impl StagingSession {
@@ -170,6 +178,8 @@ impl StagingSession {
             expected: expected.clone(),
             identity,
             recovered_bytes: 0,
+            prefix_hasher: Sha256::new(),
+            hashed_bytes: 0,
         })
     }
 
@@ -215,11 +225,17 @@ impl StagingSession {
             expected: expected.clone(),
             identity,
             recovered_bytes: 0,
+            prefix_hasher: Sha256::new(),
+            hashed_bytes: 0,
         };
         // Reject a corrupt charge before recovery can truncate the payload.
         session.spent_bytes()?;
         let checkpoint = session.checkpoint()?;
-        session.recovered_bytes = recover_stage(source, expected, &mut session.file, &checkpoint)?;
+        let (discarded, hasher) =
+            recover_stage_with_hasher(source, expected, &mut session.file, &checkpoint)?;
+        session.recovered_bytes = discarded;
+        session.prefix_hasher = hasher;
+        session.hashed_bytes = checkpoint.bytes;
         Ok(session)
     }
 
@@ -250,6 +266,15 @@ impl StagingSession {
             bytes,
             prefix_sha256,
         })
+    }
+
+    /// Bytes not yet committed to this file's checkpoint.
+    pub fn remaining_bytes(&self) -> Result<u64> {
+        let checkpoint = self.checkpoint()?;
+        self.expected
+            .size_bytes
+            .checked_sub(checkpoint.bytes)
+            .ok_or_else(invalid)
     }
 
     /// Bytes discarded during the most recent open or pre-segment recovery.
@@ -322,8 +347,20 @@ impl StagingSession {
         // Validate the charge before recovery so a bad journal cannot truncate.
         self.spent_bytes()?;
         let checkpoint = self.checkpoint()?;
-        self.recovered_bytes =
-            recover_stage(&self.source, &self.expected, &mut self.file, &checkpoint)?;
+        let disk_len = self.file.metadata().map_err(disk)?.len();
+        if disk_len != checkpoint.bytes || self.hashed_bytes != checkpoint.bytes {
+            let (discarded, hasher) = recover_stage_with_hasher(
+                &self.source,
+                &self.expected,
+                &mut self.file,
+                &checkpoint,
+            )?;
+            self.recovered_bytes = discarded;
+            self.prefix_hasher = hasher;
+            self.hashed_bytes = checkpoint.bytes;
+        } else {
+            self.recovered_bytes = 0;
+        }
         let remaining = self
             .expected
             .size_bytes
@@ -333,16 +370,20 @@ impl StagingSession {
         if count > 0 {
             self.reserve(count)?;
         }
-        let segment = stage_with(
+        let mut working_hasher = self.prefix_hasher.clone();
+        let segment = stage_with_hasher(
             http,
             base,
             &self.source,
             &self.expected,
             &mut self.file,
             Some(&checkpoint),
+            &mut working_hasher,
             allowance,
         )?;
         self.commit(&segment.checkpoint)?;
+        self.prefix_hasher = working_hasher;
+        self.hashed_bytes = segment.checkpoint.bytes;
         Ok(segment)
     }
 

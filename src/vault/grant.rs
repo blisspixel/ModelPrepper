@@ -142,8 +142,19 @@ pub(crate) fn current_grant_with(
         }
         Err(error) => return Err(error),
     };
-    if !proposal.policy_current || document(&proposal, kernel)? != stored {
-        return drop_grant(&catalog, plan_id);
+    if !proposal.policy_current {
+        return drop_grant_with(
+            &catalog,
+            plan_id,
+            "the grant was dropped because the active policy changed",
+        );
+    }
+    if document(&proposal, kernel)? != stored {
+        return drop_grant_with(
+            &catalog,
+            plan_id,
+            "the grant was dropped because the plan, measured bounds, or volume no longer match",
+        );
     }
     let recorded_at = recorded_at(&catalog, plan_id)?;
     view(&stored, recorded_at)
@@ -274,14 +285,19 @@ fn store(catalog: &super::Catalog, plan_id: &str, document: &str) -> Result<i64>
 }
 
 fn drop_grant(catalog: &super::Catalog, plan_id: &str) -> Result<Grant> {
+    drop_grant_with(
+        catalog,
+        plan_id,
+        "the grant was dropped because the plan, measured bounds, volume, or policy no longer match",
+    )
+}
+
+fn drop_grant_with(catalog: &super::Catalog, plan_id: &str, message: &str) -> Result<Grant> {
     catalog
         .db
         .execute("DELETE FROM grants WHERE plan_id=?1", [plan_id])
         .map_err(db)?;
-    Err(Error::new(
-        "grant_dropped",
-        "the grant was dropped because the plan, measured bounds, volume, or policy no longer match",
-    ))
+    Err(Error::new("grant_dropped", message))
 }
 
 #[cfg(test)]

@@ -328,12 +328,9 @@ fn replica_and_rebuild_restore_one_revision_with_the_hub_unreachable() {
 fn a_corrupt_file_and_an_interrupted_replica_are_not_healthy() {
     let (_dir, config, stage) = setup();
     let proposal = seal(&config, &stage);
-    let published = config.volumes[0]
-        .path
-        .join("preserved")
-        .join("example")
-        .join("model")
-        .join(REVISION)
+    let published = sealed_bundle_file(&config.volumes[0].path, REVISION)
+        .parent()
+        .unwrap()
         .join("model.safetensors");
     let mut bytes = fs::read(&published).unwrap();
     bytes[0] ^= 0xff;
@@ -393,16 +390,7 @@ fn a_corrupt_file_and_an_interrupted_replica_are_not_healthy() {
         .code,
         "replica_interrupted"
     );
-    assert!(
-        config.volumes[1]
-            .path
-            .join("preserved")
-            .join("example")
-            .join("model")
-            .join(REVISION)
-            .join("modelprepper-bundle.json")
-            .is_file()
-    );
+    assert!(sealed_bundle_file(&config.volumes[1].path, REVISION).is_file());
     assert_eq!(count(&config, "SELECT COUNT(*) FROM replicas"), 0);
     replica(&config, &proposal.plan_id, "backup").unwrap();
     replica(&config, &proposal.plan_id, "backup").unwrap();
@@ -473,12 +461,10 @@ fn import_keeps_local_baseline_provenance_when_bytes_match() {
     let (_dir, config, stage) = setup();
     let proposal = seal(&config, &stage);
     let outside = stage.parent().unwrap().join("outside");
-    let published = config.volumes[0]
-        .path
-        .join("preserved")
-        .join("example")
-        .join("model")
-        .join(REVISION);
+    let published = sealed_bundle_file(&config.volumes[0].path, REVISION)
+        .parent()
+        .unwrap()
+        .to_path_buf();
     fs::create_dir_all(&outside).unwrap();
     for (name, _, _) in bodies() {
         fs::copy(published.join(name), outside.join(name)).unwrap();
@@ -571,6 +557,13 @@ fn bundle_file(volume: &Path, revision: &str) -> PathBuf {
         .join("modelprepper-bundle.json")
 }
 
+fn sealed_bundle_file(volume: &Path, revision: &str) -> PathBuf {
+    let names: Vec<&str> = bodies().into_iter().map(|(name, _, _)| name).collect();
+    let selection = super::super::adoption::selection_id("transformers-safetensors-v1", &names);
+    super::super::adoption::selection_publish_dir(volume, "example/model", revision, &selection)
+        .join("modelprepper-bundle.json")
+}
+
 fn rewrite_bundle(path: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
     let mut document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     edit(&mut document);
@@ -596,7 +589,7 @@ fn link(target: &Path, link: &Path) {
 fn replica_refuses_a_tree_that_is_not_the_sealed_revision() {
     let (_dir, config, stage) = setup();
     let proposal = seal(&config, &stage);
-    let source = bundle_file(&config.volumes[0].path, REVISION);
+    let source = sealed_bundle_file(&config.volumes[0].path, REVISION);
     let original = fs::read(&source).unwrap();
     let model = source.parent().unwrap().join("model.safetensors");
     let model_bytes = fs::read(&model).unwrap();
@@ -760,13 +753,10 @@ fn replica_refuses_a_tree_that_is_not_the_sealed_revision() {
     };
     let flipped_hash = digest(&flipped);
     for volume in [&config.volumes[0].path, &config.volumes[1].path] {
-        let folder = volume
-            .join("preserved")
-            .join("example")
-            .join("model")
-            .join(REVISION);
+        let bundle = sealed_bundle_file(volume, REVISION);
+        let folder = bundle.parent().unwrap();
         fs::write(folder.join("model.safetensors"), &flipped).unwrap();
-        rewrite_bundle(&folder.join("modelprepper-bundle.json"), |document| {
+        rewrite_bundle(&bundle, |document| {
             let files = document["files"].as_array_mut().unwrap();
             let file = files
                 .iter_mut()
@@ -783,12 +773,9 @@ fn replica_refuses_a_tree_that_is_not_the_sealed_revision() {
     );
     assert_eq!(
         fs::read(
-            config.volumes[0]
-                .path
-                .join("preserved")
-                .join("example")
-                .join("model")
-                .join(REVISION)
+            sealed_bundle_file(&config.volumes[0].path, REVISION)
+                .parent()
+                .unwrap()
                 .join("model.safetensors")
         )
         .unwrap(),
