@@ -116,7 +116,7 @@ fn a_grant_names_the_review_bounds_volume_and_policy_and_drops_when_they_change(
     let card = crate::present::render_proposal(&approved, false, 80);
     assert!(card.contains("transfer authorized (approved)"), "{card}");
     assert!(
-        card.contains("next: modelprepper fetch --config <file> --plan <id> --stage <dir>"),
+        card.contains("next: modelprepper fetch --plan <id>"),
         "{card}"
     );
 

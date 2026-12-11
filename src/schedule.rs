@@ -483,7 +483,7 @@ fn launchd(
                 format!(
                     "  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Hour</key>\n    <integer>{hour}</integer>\n    <key>Minute</key>\n    <integer>{minute}</integer>\n  </dict>\n"
                 ),
-                format!("daily {hour:02}:{minute:02} (00:05 UTC)"),
+                format!("daily {hour:02}:{minute:02} local (00:05 UTC at the current offset)"),
             )
         }
         Frequency::Hourly | Frequency::SixHours => {

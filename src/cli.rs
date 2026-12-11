@@ -579,8 +579,9 @@ pub enum LocalCommand {
 #[derive(Debug, Subcommand)]
 #[command(term_width = 80)]
 pub enum SettingsAction {
-    /// Change one setting: quota, keep-free, weekly-cap or downloads-folder.
-    /// Sizes read like 400GB, 1.5TB or 20 GB; weekly-cap also takes unlimited.
+    /// Change one setting: quota, keep-free, weekly-cap, downloads-folder or
+    /// check-frequency. Sizes read like 400GB, 1.5TB or 20 GB; weekly-cap also
+    /// takes unlimited; check-frequency takes hourly, 6h, daily or weekly.
     Set {
         /// Setting name.
         name: String,
@@ -655,8 +656,7 @@ pub(crate) fn execute_with(
             })
         }
         Command::Review(ReviewCommand::Proposals { config, command }) => {
-            let config_path = config
-                .ok_or_else(|| Error::new("invalid_usage", "proposals requires --config <file>"))?;
+            let config_path = config.unwrap_or_else(crate::settings::default_config_path);
             let config = located_config(&config_path)?;
             match command {
                 ProposalCommand::List { after, limit } => {
@@ -1137,12 +1137,7 @@ fn verify_local(
     path: PathBuf,
 ) -> Result<CommandOutput> {
     let inventory = if let Some(plan) = plan {
-        let Some(config) = config else {
-            return Err(Error::new(
-                "invalid_usage",
-                "verify-local --plan also needs --config; a saved review needs no network access",
-            ));
-        };
+        let config = config.unwrap_or_else(crate::settings::default_config_path);
         crate::vault::show_proposal(&located_config(&config)?, &plan)?
             .review
             .inventory

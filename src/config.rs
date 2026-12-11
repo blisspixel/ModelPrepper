@@ -58,7 +58,7 @@ pub struct Storage {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transfer {
-    #[serde(with = "crate::settings::size")]
+    #[serde(with = "crate::settings::size_or_unlimited")]
     pub max_transfer_bytes_per_period: u64,
     pub period: String,
     pub max_parallel_files: u32,
@@ -136,7 +136,8 @@ impl Config {
     }
 
     /// The downloads (staging) folder: `transfer.stage_path`, or
-    /// `modelprepper-stage` beside the default models folder.
+    /// `modelprepper-stage` beside the default models folder. A models folder at a
+    /// drive or filesystem root has no beside, so the folder goes beside the catalog.
     pub fn stage_dir(&self) -> PathBuf {
         if let Some(path) = &self.transfer.stage_path {
             return path.clone();
@@ -147,10 +148,12 @@ impl Config {
             .find(|volume| volume.label == self.storage.default_volume)
             .map(|volume| volume.path.as_path())
             .unwrap_or_else(|| Path::new(""));
-        volume
+        let beside = volume
             .parent()
-            .unwrap_or(volume)
-            .join(crate::settings::STAGE_DIR_NAME)
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .or_else(|| self.catalog_path.parent())
+            .unwrap_or_else(|| Path::new(""));
+        beside.join(crate::settings::STAGE_DIR_NAME)
     }
 
     pub fn parse(input: &str) -> Result<Self> {

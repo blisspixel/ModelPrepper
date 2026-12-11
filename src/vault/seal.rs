@@ -451,6 +451,7 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
             .collect();
         if let Some(held) = super::adoption::preserved_as(
             &catalog,
+            &super::adoption::config_volumes(config),
             &source.repo_id,
             &source.resolved_revision,
             &paths,

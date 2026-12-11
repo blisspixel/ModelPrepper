@@ -1101,11 +1101,17 @@ fn every_command_help_separates_global_options_after_local_options() {
         assert!(matches!(cli.color, ColorMode::Never));
     }
 
-    // `proposals list` accepts --config after the subcommand and reports missing --config clearly.
-    let missing_cfg = binary(&["proposals", "list"]);
+    // `proposals list` without --config reads the standard location like every
+    // other command, and a missing config names the next step.
+    let absent = tempfile::tempdir().unwrap();
+    let missing_cfg = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+        .args(["proposals", "list"])
+        .env("MODELPREPPER_CONFIG", absent.path().join("config.toml"))
+        .output()
+        .unwrap();
     assert!(!missing_cfg.status.success());
     let err: serde_json::Value = serde_json::from_slice(&missing_cfg.stderr).unwrap();
-    assert_eq!(err["error"]["code"], "invalid_usage");
+    assert_eq!(err["error"]["code"], "config_not_found");
 
     // `kit` rejects directory and missing evidence paths safely without reading outside kit_dir.
     let kit_dir = tempfile::tempdir().unwrap();

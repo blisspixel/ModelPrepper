@@ -17,7 +17,7 @@ cargo run --locked --release -- init --config config.local.toml
 cargo run --locked --release -- status --config config.local.toml
 ```
 
-Without `--output`, `config init` writes the standard location (`~/.config/modelprepper/config.toml` on Linux, `~/Library/Application Support/ModelPrepper` on macOS, `%APPDATA%\ModelPrepper` on Windows, or `MODELPREPPER_CONFIG`), and later commands find it without `--config`. The generator refuses to overwrite its output. Catalog and volume paths resolve relative to the config file, even from another working directory. Absolute paths are supported.
+Without `--output`, `config init` writes the standard location (`$XDG_CONFIG_HOME/modelprepper/config.toml`, else `~/.config/modelprepper/config.toml`, on Linux, `~/Library/Application Support/ModelPrepper` on macOS, `%APPDATA%\ModelPrepper` on Windows, or `MODELPREPPER_CONFIG`), and later commands find it without `--config`. The generator refuses to overwrite its output. Catalog and volume paths resolve relative to the config file, even from another working directory. Absolute paths are supported.
 
 On macOS, some system paths such as /var and /tmp are symlink aliases. Relative paths resolve against the canonical config location. For explicit absolute paths, use the real filesystem location; ownership checks reject symlink ancestors.
 

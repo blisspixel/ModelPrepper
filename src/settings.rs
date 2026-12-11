@@ -93,7 +93,7 @@ pub fn parse_size(input: &str, allow_unlimited: bool) -> Result<u64> {
     };
     let mut bytes = whole.checked_mul(multiplier).ok_or_else(invalid)?;
     if !fraction.is_empty() {
-        if fraction.len() > 9 {
+        if multiplier == 1 || fraction.len() > 9 {
             return Err(invalid());
         }
         let digits: u64 = fraction.parse().map_err(|_| invalid())?;
@@ -157,21 +157,38 @@ pub mod size {
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<u64, D::Error> {
+        parse(deserializer, false)
+    }
+
+    pub fn serialize<S: Serializer>(
+        value: &u64,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        write(value, serializer)
+    }
+
+    pub(super) fn parse<'de, D: Deserializer<'de>>(
+        deserializer: D,
+        allow_unlimited: bool,
+    ) -> std::result::Result<u64, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Raw {
             Number(u64),
             Text(String),
         }
-        match Raw::deserialize(deserializer)? {
+        match Raw::deserialize(deserializer).map_err(|_| {
+            serde::de::Error::custom(
+                "expected a size such as \"400 GB\" or a whole number of bytes",
+            )
+        })? {
             Raw::Number(value) => Ok(value),
-            Raw::Text(text) => {
-                parse_size(&text, true).map_err(|error| serde::de::Error::custom(error.message))
-            }
+            Raw::Text(text) => parse_size(&text, allow_unlimited)
+                .map_err(|error| serde::de::Error::custom(error.message)),
         }
     }
 
-    pub fn serialize<S: Serializer>(
+    pub(super) fn write<S: Serializer>(
         value: &u64,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
@@ -179,6 +196,24 @@ pub mod size {
             Some(text) => serializer.serialize_str(&text),
             None => serializer.serialize_u64(*value),
         }
+    }
+}
+
+/// Serde for the weekly cap, which also accepts `"unlimited"`.
+pub mod size_or_unlimited {
+    use super::*;
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<u64, D::Error> {
+        size::parse(deserializer, true)
+    }
+
+    pub fn serialize<S: Serializer>(
+        value: &u64,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        size::write(value, serializer)
     }
 }
 
@@ -530,8 +565,11 @@ pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
         policy_changed,
         note: if policy_changed {
             Some("reviews saved before this change need approval again before they download; copies already saved stay saved and are still recognized".into())
-        } else if key.kind == Kind::Frequency {
-            Some("run modelprepper schedule install to apply it to the installed timer".into())
+        } else if matches!(key.kind, Kind::Frequency | Kind::Folder) {
+            Some(
+                "if the check timer is installed, run modelprepper schedule install to apply it"
+                    .into(),
+            )
         } else {
             None
         },
@@ -586,17 +624,18 @@ pub(crate) fn set_in_toml(text: &str, table: &str, field: &str, value: &str) -> 
 
 /// The line up to an unquoted `#`.
 fn strip_comment(line: &str) -> &str {
-    let mut in_string = false;
+    // Basic strings ("...") honor backslash escapes; literal strings ('...') do not.
+    let mut quote: Option<char> = None;
     let mut escaped = false;
     for (index, c) in line.char_indices() {
-        match c {
-            '\\' if in_string => escaped = !escaped,
-            '"' if !escaped => in_string = !in_string,
-            '#' if !in_string => return &line[..index],
-            _ => escaped = false,
-        }
-        if c != '\\' {
-            escaped = false;
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' => return &line[..index],
+            None => {}
         }
     }
     line
@@ -668,6 +707,10 @@ mod tests {
         ] {
             assert!(parse_size(bad, false).is_err(), "{bad}");
         }
+        assert!(parse_size("1.5", false).is_err(), "bytes have no fraction");
+        assert_eq!(strip_comment("a = '/x#y' # c"), "a = '/x#y' ");
+        assert_eq!(strip_comment("a = 'q\"r' # c"), "a = 'q\"r' ");
+        assert_eq!(strip_comment("a = \"x\\\"#\" # c"), "a = \"x\\\"#\" ");
         assert_eq!(format_size(400_000_000_000), "400 GB");
         assert_eq!(format_size(1_500_000_000_000), "1.5 TB");
         assert_eq!(format_size(61_079_793_662), "61.1 GB");
@@ -803,6 +846,53 @@ mod tests {
             "unknown_setting"
         );
         assert!(Config::parse(&std::fs::read_to_string(&path).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn unlimited_is_only_a_weekly_cap_and_a_root_volume_stages_beside_the_catalog() {
+        let text = include_str!("../examples/config.toml");
+        let quota = text.replace(
+            "max_stored_bytes = \"500 GB\"",
+            "max_stored_bytes = \"unlimited\"",
+        );
+        assert_eq!(Config::parse(&quota).unwrap_err().code, "invalid_config");
+        let cap = text.replace(
+            "max_transfer_bytes_per_period = \"5 TB\"",
+            "max_transfer_bytes_per_period = \"unlimited\"",
+        );
+        assert_eq!(
+            Config::parse(&cap)
+                .unwrap()
+                .transfer
+                .max_transfer_bytes_per_period,
+            UNLIMITED
+        );
+
+        let root = if cfg!(windows) { "D:\\" } else { "/" };
+        let mut config = Config::default_for(
+            PathBuf::from(if cfg!(windows) {
+                "C:\\vault\\catalog"
+            } else {
+                "/vault/catalog"
+            }),
+            PathBuf::from(root),
+        );
+        let stage = config.stage_dir();
+        assert!(
+            !stage.starts_with(root) || stage.starts_with(config.catalog_path.parent().unwrap()),
+            "{}",
+            stage.display()
+        );
+        assert!(stage.ends_with(STAGE_DIR_NAME));
+        config.volumes[0].path = PathBuf::from(if cfg!(windows) {
+            "D:\\models"
+        } else {
+            "/data/models"
+        });
+        assert_eq!(
+            config.stage_dir(),
+            PathBuf::from(if cfg!(windows) { "D:\\" } else { "/data" }).join(STAGE_DIR_NAME)
+        );
     }
 
     #[test]

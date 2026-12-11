@@ -1266,6 +1266,51 @@ fn unrelated_config_edits_preserve_grants_and_sealed_status_while_policy_drop_is
     let refused = crate::vault::fetch(&raised, &new_plan, &stage).unwrap_err();
     assert_eq!(refused.code, "already_preserved");
     assert_eq!(count(&raised, "SELECT COUNT(*) FROM custody"), 1);
+
+    // A local-baseline record with the same labels is not an upstream copy, and a
+    // copy on a volume the config no longer names does not count either.
+    let catalog = super::open_catalog(&raised, false).unwrap();
+    catalog
+        .db
+        .execute(
+            "UPDATE custody SET provenance='local-baseline' WHERE plan_id=?1",
+            [&plan],
+        )
+        .unwrap();
+    drop(catalog);
+    let baseline = run_with(
+        &raised,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_ne!(
+        baseline.entries[0].action, "unchanged",
+        "{:?}",
+        baseline.entries[0]
+    );
+    let catalog = super::open_catalog(&raised, false).unwrap();
+    catalog
+        .db
+        .execute(
+            "UPDATE custody SET provenance='upstream-verified (ranged https)', volume_label='gone' WHERE plan_id=?1",
+            [&plan],
+        )
+        .unwrap();
+    drop(catalog);
+    let elsewhere = run_with(
+        &raised,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_ne!(
+        elsewhere.entries[0].action, "unchanged",
+        "{:?}",
+        elsewhere.entries[0]
+    );
 }
 
 fn keep_copy(config: &crate::Config, repo: &str, plan: &str) {

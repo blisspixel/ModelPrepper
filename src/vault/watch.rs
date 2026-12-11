@@ -335,7 +335,13 @@ fn preserved(config: &Config, proposal: &review::Proposal) -> Result<Option<Stri
         .iter()
         .map(|file| file.path.as_str())
         .collect();
-    super::adoption::preserved_as(&catalog, &source.repo_id, &source.resolved_revision, &paths)
+    super::adoption::preserved_as(
+        &catalog,
+        &super::adoption::config_volumes(config),
+        &source.repo_id,
+        &source.resolved_revision,
+        &paths,
+    )
 }
 
 fn sealed(config: &Config, plan_id: &str) -> Result<bool> {

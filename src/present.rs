@@ -278,7 +278,7 @@ fn next_for(error: &Error) -> String {
             "put the checkpoint directory on a local disk, not a network share".into()
         }
         "schedule_preview_mismatch" => {
-            "modelprepper schedule preview --config <file> --stage <dir>".into()
+            "modelprepper schedule preview".into()
         }
         "schedule_install_failed" => {
             "the timer was not left behind; rerun schedule preview".into()
@@ -637,10 +637,10 @@ pub fn render_settings(
                 .as_deref()
                 .map(|value| format!(", default {value}"))
                 .unwrap_or_default();
-            let placeholder = if key == "downloads-folder" {
-                "<folder>"
-            } else {
-                "<size>"
+            let placeholder = match key {
+                "downloads-folder" => "<folder>",
+                "check-frequency" => "<frequency>",
+                _ => "<size>",
             };
             let change = format!("change: settings set {key} {placeholder}{default}");
             about = if about.is_empty() {
@@ -1233,11 +1233,9 @@ pub fn render_schedule(
         lines.push(field(columns, "preview", &report.preview));
     }
     let next = match report.action.as_str() {
-        "preview" => {
-            "modelprepper schedule install --config <file> --stage <dir> --preview <digest>"
-        }
+        "preview" => "modelprepper schedule install --preview <digest>",
         "installed" => "modelprepper schedule remove",
-        _ => "modelprepper schedule preview --config <file> --stage <dir>",
+        _ => "modelprepper schedule preview",
     };
     lines.push(next_line(color, columns, next));
     lines.join("\n")
@@ -1768,9 +1766,7 @@ pub fn render_proposal(proposal: &crate::vault::Proposal, color: bool, columns: 
         .into(),
     );
     let next = match proposal.decision {
-        crate::vault::Decision::Approved => {
-            "modelprepper fetch --config <file> --plan <id> --stage <dir>"
-        }
+        crate::vault::Decision::Approved => "modelprepper fetch --plan <id>",
         crate::vault::Decision::Pending if approvable => {
             "modelprepper decide --config <file> --plan <id> --decision approve"
         }
