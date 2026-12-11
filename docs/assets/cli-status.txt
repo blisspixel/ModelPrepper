@@ -1,5 +1,5 @@
-ready  vault f22a1350
-  primary  mounted  ntfs  118.2 GB (110.1 GiB) free
-  path  C:\Temp\mp-cap\modelprepper-demo-yh3qntz8\models
+ready  vault 4ef0d210
+  primary  mounted  ext4  30.1 GB (28.1 GiB) free
+  path  /home/prepper/.cache/capture-tmp/modelprepper-demo-gkbm_6bj/models
   preserved  none yet
 next: modelprepper resolve --repo <org/model>
