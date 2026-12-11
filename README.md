@@ -4,6 +4,8 @@
 
 **Keep the models you care about on disks you control.**
 
+> A library for the age of AI: find, verify, and keep the models that carry human knowledge, so no one can burn them.
+
 ModelPrepper is a native Rust utility being built for personal preservation of open-weight AI models. Its goal is complete, verified copies that remain inspectable when a publisher disappears, a host changes its terms, or access is restricted.
 
 Local custody, portable data, and user control are central. The project rejects censorship and authoritarian concentration of AI access. Read the [project principles](intent.md) and [user experience plan](docs/user-experience.md).
