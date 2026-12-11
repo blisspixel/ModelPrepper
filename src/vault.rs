@@ -143,7 +143,9 @@ pub(crate) fn harden_sqlite(connection: &Connection) -> Result<()> {
 /// Absolute paths are relative to the configuration file, never the caller's cwd.
 pub fn locate(config: &Config, config_file: &Path) -> Result<Config> {
     // Verbatim Windows PathBuf joins normalize dots, so inspect input first.
-    for path in std::iter::once(&config.catalog_path).chain(config.volumes.iter().map(|v| &v.path))
+    for path in std::iter::once(&config.catalog_path)
+        .chain(config.volumes.iter().map(|v| &v.path))
+        .chain(config.transfer.stage_path.iter())
     {
         if path
             .to_string_lossy()
@@ -163,6 +165,11 @@ pub fn locate(config: &Config, config_file: &Path) -> Result<Config> {
     let mut located = config.clone();
     if located.catalog_path.is_relative() {
         located.catalog_path = base.join(&located.catalog_path);
+    }
+    if let Some(stage) = &mut located.transfer.stage_path
+        && stage.is_relative()
+    {
+        *stage = base.join(&*stage);
     }
     for volume in &mut located.volumes {
         if volume.path.is_relative() {
@@ -738,6 +745,30 @@ pub fn initialize(config: &Config) -> Result<Status> {
             .map_err(db)?;
     }
     report(&catalog, config)
+}
+
+/// Bytes that sealed copies on the default volume occupy, as `storage.max_stored_bytes`
+/// counts them.
+pub fn stored_bytes(config: &Config) -> Result<u64> {
+    let catalog = open_catalog(config, false)?;
+    let mut statement = catalog
+        .db
+        .prepare("SELECT manifest FROM custody WHERE volume_label = ?1")
+        .map_err(db)?;
+    let rows = statement
+        .query_map([&config.storage.default_volume], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(db)?;
+    let mut total = 0u64;
+    for row in rows {
+        let bytes = crate::collection::measured_total(&row.map_err(db)?)
+            .ok_or_else(|| Error::new("catalog_failed", "a custody manifest cannot be measured"))?;
+        total = total
+            .checked_add(bytes)
+            .ok_or_else(|| Error::new("size_overflow", "sealed custody total exceeds u64"))?;
+    }
+    Ok(total)
 }
 
 pub fn status(config: &Config) -> Result<Status> {

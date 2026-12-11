@@ -31,16 +31,23 @@ pub struct Licenses {
 #[serde(deny_unknown_fields)]
 pub struct Storage {
     pub default_volume: String,
+    #[serde(with = "crate::settings::size")]
     pub max_stored_bytes: u64,
+    #[serde(with = "crate::settings::size")]
     pub min_free_bytes: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transfer {
+    #[serde(with = "crate::settings::size")]
     pub max_transfer_bytes_per_period: u64,
     pub period: String,
     pub max_parallel_files: u32,
+    /// Where partial downloads wait. Defaults to `modelprepper-stage` beside the
+    /// default models folder. Not part of the policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -91,6 +98,7 @@ impl Config {
                 max_transfer_bytes_per_period: 5_000_000_000_000,
                 period: "utc-week".into(),
                 max_parallel_files: 2,
+                stage_path: None,
             },
             approval: Approval {
                 mode: "manual".into(),
@@ -106,6 +114,24 @@ impl Config {
             }],
             watches: vec![],
         }
+    }
+
+    /// The downloads (staging) folder: `transfer.stage_path`, or
+    /// `modelprepper-stage` beside the default models folder.
+    pub fn stage_dir(&self) -> PathBuf {
+        if let Some(path) = &self.transfer.stage_path {
+            return path.clone();
+        }
+        let volume = self
+            .volumes
+            .iter()
+            .find(|volume| volume.label == self.storage.default_volume)
+            .map(|volume| volume.path.as_path())
+            .unwrap_or_else(|| Path::new(""));
+        volume
+            .parent()
+            .unwrap_or(volume)
+            .join(crate::settings::STAGE_DIR_NAME)
     }
 
     pub fn parse(input: &str) -> Result<Self> {

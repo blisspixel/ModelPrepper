@@ -1,6 +1,6 @@
 # Implementation status
 
-This records executable behavior through wave 51 and the December 2026 hardening and operational preparation. It does not mark the preservation roadmap complete.
+This records executable behavior through wave 52 and the December 2026 hardening and operational preparation. It does not mark the preservation roadmap complete.
 
 ## Executable features
 
@@ -116,5 +116,6 @@ The order is the work-wave table in the [roadmap](roadmap.md), then the still-in
 49. Added user-run `update` and `update --check` with dual `SHA256SUMS`/`SHA512SUMS` verification, single-pass dual SHA-256 and SHA-512 archival bundle hashes, and `.github/workflows/release.yml` for explicit tag or manual five-target packaging with build provenance attestations. No unqualified production release tag is published.
 50. `watch` records a dated upstream event when the publisher reports a watched repository missing or private, a requested revision missing, or access now gated (#134). Catalog schema 8 stores the events; schemas 1 through 7 upgrade in place. `status` lists them with the local copies and replicas they protect and suggests `replica` when an open event covers a repository with no replica. `collection custody` names the event as a reason a copy is not retired. A transport or server failure is not an event. Nothing is deleted, sharing is not offered yet, and a bundle-only rebuild does not restore events.
 51. `decide --decision approve` records the grant and marks the review approved in one transaction, so `fetch` and `watch` can download a reviewed revision inside the grant bindings, weekly cap, storage ceiling and reserve. Approving again refreshes a grant dropped by changed connection bounds; a changed policy needs a new review and a changed disk needs the original disk. Rejecting an approved review cancels it and drops the grant; a sealed copy stays. Stored reviews keep the historical `transfer_backend_unqualified` marker so plan ids are unchanged; it is not a blocker. Response-body byte accounting and `workspace_bytes` remain open.
+52. `settings` shows every setting in plain words with its meaning and the command that changes it, including quota use. `settings set` changes the quota, free-space reserve, weekly cap (or `unlimited`) and downloads folder with human sizes, keeps comments, validates the whole file and replaces it atomically. Every `--config` defaults to a standard per-user location or `MODELPREPPER_CONFIG`, `config init` writes there by default, and `fetch`, `watch` and `schedule` default `--stage` to the downloads folder. Byte limits accept size strings; the policy digest is unchanged by the spelling. A preserved commit and file set is recognized after a settings change gives its review a new plan id. Check frequency and retention choices remain open.
 
 Initialized disks and successful inspection are useful foundations. They do not establish that a model has been preserved or can run offline.

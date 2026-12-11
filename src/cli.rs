@@ -129,14 +129,14 @@ pub enum SetupCommand {
     },
     /// Initialize the local catalog and adopt empty storage directories.
     Init {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
     },
     /// Save a consistent, standalone SQLite copy of the private catalog.
     CatalogBackup {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// New snapshot file outside the catalog and managed volumes.
         #[arg(long)]
@@ -144,9 +144,17 @@ pub enum SetupCommand {
     },
     /// Inspect catalog, preserved copies, and disk identities offline.
     Status {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
+    },
+    /// See every setting, or change one: settings set quota 400GB.
+    Settings {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        #[command(subcommand)]
+        action: Option<SettingsAction>,
     },
     /// Check GitHub Releases or install a verified native update.
     Update {
@@ -176,8 +184,8 @@ pub enum ReviewCommand {
     },
     /// Inspect a public source and persist its exact evidence and destination.
     Propose {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Hugging Face repository id or official hub URL.
         #[arg(long)]
@@ -196,8 +204,8 @@ pub enum ReviewCommand {
     },
     /// Approve or reject a saved review. Approval lets fetch and watch download it.
     Decide {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Exact plan id from proposals list.
         #[arg(long)]
@@ -213,12 +221,12 @@ pub enum ReviewCommand {
 pub enum WatchCommand {
     /// Run one bounded pass over configured watches.
     Watch {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
-        /// Absolute staging directory outside the catalog and volumes.
+        /// Downloads (staging) folder. Defaults to the `downloads-folder` setting.
         #[arg(long)]
-        stage: PathBuf,
+        stage: Option<PathBuf>,
     },
 }
 
@@ -237,21 +245,21 @@ pub enum ScheduleCommand {
 pub enum ScheduleAction {
     /// Show the timer, command, and digest. Changes nothing.
     Preview {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
-        /// Absolute staging directory outside the catalog and volumes.
+        /// Downloads (staging) folder. Defaults to the `downloads-folder` setting.
         #[arg(long)]
-        stage: PathBuf,
+        stage: Option<PathBuf>,
     },
     /// Write that timer after the preview digest matches.
     Install {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
-        /// Absolute staging directory outside the catalog and volumes.
+        /// Downloads (staging) folder. Defaults to the `downloads-folder` setting.
         #[arg(long)]
-        stage: PathBuf,
+        stage: Option<PathBuf>,
         /// Digest printed by schedule preview.
         #[arg(long)]
         preview: String,
@@ -283,8 +291,8 @@ pub enum LocalCopiesCommand {
     },
     /// Hash one preserved plan on its custody volume or a named replica.
     VerifySealed {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Custody plan id. Other plans are not hashed.
         #[arg(long)]
@@ -295,8 +303,8 @@ pub enum LocalCopiesCommand {
     },
     /// Copy or move a verified local folder into the vault.
     Adopt {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Pending plan id whose resolved evidence must match the folder.
         #[arg(long)]
@@ -313,20 +321,20 @@ pub enum LocalCopiesCommand {
     },
     /// Stage and seal one granted revision. Approval stays blocked.
     Fetch {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Pending plan id that has a current grant.
         #[arg(long)]
         plan: String,
-        /// Absolute staging directory outside the catalog and volumes.
+        /// Downloads (staging) folder. Defaults to the `downloads-folder` setting.
         #[arg(long)]
-        stage: PathBuf,
+        stage: Option<PathBuf>,
     },
     /// Copy a sealed revision or verified local adoption to another volume offline.
     Replica {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Custody plan id of the revision to replicate.
         #[arg(long)]
@@ -337,14 +345,14 @@ pub enum LocalCopiesCommand {
     },
     /// Rebuild custody from on-volume bundles. No network and no approvals.
     Rebuild {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
     },
     /// Record a local folder that has no upstream proof.
     Import {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Local directory outside the catalog and volumes.
         #[arg(long)]
@@ -371,8 +379,8 @@ pub enum LocalCopiesCommand {
 pub enum PreviewCommand {
     /// Preview an untrusted local inventory. Never authorizes model transfers.
     Plan {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Local inventory JSON to preview. It cannot authorize a transfer.
         #[arg(long)]
@@ -386,8 +394,8 @@ pub enum PreviewCommand {
     },
     /// Compare pinned candidate sizes with the storage ceiling. Nothing is reserved.
     Budget {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Budget request JSON. See examples/budget.json. Unknown schemas are reported.
         #[arg(long)]
@@ -395,8 +403,8 @@ pub enum PreviewCommand {
     },
     /// Report a data-only kit. Slots stay empty until a person names a pick.
     Kit {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Kit TOML. Unknown schema versions are reported and not rewritten.
         #[arg(long)]
@@ -450,8 +458,8 @@ pub enum CollectionAction {
     },
     /// Write the parsed list into the catalog. Archived revisions stay put.
     Store {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Collection TOML. See examples/collection.toml.
         #[arg(long)]
@@ -459,8 +467,8 @@ pub enum CollectionAction {
     },
     /// Page stored collection names. Name order is not a rank.
     List {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Return collections after this name.
         #[arg(long)]
@@ -471,8 +479,8 @@ pub enum CollectionAction {
     },
     /// Read one stored list. The catalog is not rewritten.
     Show {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Collection name from the file.
         #[arg(long)]
@@ -480,8 +488,8 @@ pub enum CollectionAction {
     },
     /// Delete one stored list. Archived revisions stay.
     Remove {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Collection name to delete from the catalog.
         #[arg(long)]
@@ -489,8 +497,8 @@ pub enum CollectionAction {
     },
     /// Compare one schema 1 file with the stored list. Neither side is changed.
     Diff {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Collection TOML. Comments are ignored. An unknown schema is not compared.
         #[arg(long)]
@@ -498,8 +506,8 @@ pub enum CollectionAction {
     },
     /// Write one stored list to a new schema 1 file. The catalog is not changed.
     Export {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Collection name from the catalog.
         #[arg(long)]
@@ -510,8 +518,8 @@ pub enum CollectionAction {
     },
     /// Keep stored entries that match exact text. Stored order is not a rank.
     Select {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Collection name from the catalog.
         #[arg(long)]
@@ -522,8 +530,8 @@ pub enum CollectionAction {
     },
     /// Report custody rows that match one stored list. Nothing is hashed.
     Custody {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
         /// Collection name from the catalog.
         #[arg(long)]
@@ -568,6 +576,19 @@ pub enum LocalCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+#[command(term_width = 80)]
+pub enum SettingsAction {
+    /// Change one setting: quota, keep-free, weekly-cap or downloads-folder.
+    /// Sizes read like 400GB, 1.5TB or 20 GB; weekly-cap also takes unlimited.
+    Set {
+        /// Setting name.
+        name: String,
+        /// New value.
+        value: String,
+    },
+}
+
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum OutputFormat {
     Json,
@@ -589,8 +610,8 @@ fn located_config(path: &Path) -> Result<Config> {
 pub enum ConfigCommand {
     /// Create a config file. Does not create the vault.
     Init {
-        /// Config file to create. Refuses to overwrite an existing file.
-        #[arg(long)]
+        /// Config file to create. Defaults to the standard location; refuses to overwrite.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         output: PathBuf,
         /// Catalog directory. Must not overlap the volume.
         #[arg(long)]
@@ -601,8 +622,8 @@ pub enum ConfigCommand {
     },
     /// Check a config file without contacting a publisher.
     Check {
-        /// Path to the vault configuration file.
-        #[arg(long)]
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
     },
 }
@@ -680,6 +701,22 @@ pub(crate) fn execute_with(
                 crate::present::render_catalog_backup(snapshot, view.color, view.columns)
             })
         }
+        Command::Setup(SetupCommand::Settings { config, action }) => match action {
+            None => {
+                let located = located_config(&config)?;
+                let stored = crate::vault::stored_bytes(&located).ok();
+                let settings = crate::settings::view(&config, &located, stored);
+                show(&view, &settings, true, |settings| {
+                    crate::present::render_settings(settings, view.color, view.columns)
+                })
+            }
+            Some(SettingsAction::Set { name, value }) => {
+                let change = crate::settings::set(&config, &name, &value)?;
+                show(&view, &change, true, |change| {
+                    crate::present::render_setting_change(change, view.color, view.columns)
+                })
+            }
+        },
         Command::Setup(SetupCommand::Status { config }) => {
             let loaded = Config::parse(&read_text(&config)?)?;
             let located = crate::vault::locate(&loaded, &config)?;
@@ -741,7 +778,9 @@ pub(crate) fn execute_with(
             plan,
             stage,
         }) => {
-            let seal = crate::vault::fetch(&located_config(&config)?, &plan, &stage)?;
+            let located = located_config(&config)?;
+            let stage = stage.unwrap_or_else(|| located.stage_dir());
+            let seal = crate::vault::fetch(&located, &plan, &stage)?;
             show(&view, &seal, true, |seal| {
                 crate::present::render_seal(seal, view.color, view.columns)
             })
@@ -797,6 +836,11 @@ pub(crate) fn execute_with(
         }) => {
             let config = Config::default_for(catalog, volume);
             config.validate()?;
+            if let Some(parent) = output.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    Error::new("config_write_failed", format!("{}: {e}", parent.display()))
+                })?;
+            }
             let text = toml::to_string_pretty(&config)
                 .map_err(|e| Error::new("invalid_config", e.to_string()))?;
             let mut file = OpenOptions::new()
@@ -967,7 +1011,9 @@ pub(crate) fn execute_with(
             })
         }
         Command::Watches(WatchCommand::Watch { config, stage }) => {
-            let report = crate::vault::run_watches(&located_config(&config)?, &stage)?;
+            let located = located_config(&config)?;
+            let stage = stage.unwrap_or_else(|| located.stage_dir());
+            let report = crate::vault::run_watches(&located, &stage)?;
             show(&view, &report, report.ok, |report| {
                 crate::present::render_watch(report, view.color, view.columns)
             })
@@ -991,14 +1037,14 @@ fn schedule_action(
     };
     let report = match command {
         ScheduleAction::Preview { config, stage } => {
-            crate::schedule::preview(&schedule_plan(&config, &stage, &directory)?)?
+            crate::schedule::preview(&schedule_plan(&config, stage.as_deref(), &directory)?)?
         }
         ScheduleAction::Install {
             config,
             stage,
             preview,
         } => crate::schedule::install(
-            &schedule_plan(&config, &stage, &directory)?,
+            &schedule_plan(&config, stage.as_deref(), &directory)?,
             &preview,
             runner,
         )?,
@@ -1013,11 +1059,12 @@ fn schedule_action(
 
 fn schedule_plan(
     config: &Path,
-    stage: &Path,
+    stage: Option<&Path>,
     unit_dir: &Path,
 ) -> Result<crate::schedule::SchedulePlan> {
     let located = located_config(config)?;
-    let stage = crate::vault::checked_stage(&located, stage)?;
+    let stage = stage.map_or_else(|| located.stage_dir(), Path::to_path_buf);
+    let stage = crate::vault::checked_stage(&located, &stage)?;
     let config = std::fs::canonicalize(config)
         .map_err(|error| Error::new("schedule_unreadable", error.to_string()))?;
     let working_directory = config
@@ -1212,8 +1259,21 @@ fn load_kit_evidence(kit_dir: &Path, path: &str) -> crate::kit::EvidenceLoad {
 }
 
 pub fn read_text(path: &Path) -> Result<String> {
-    let file = File::open(path)
-        .map_err(|e| Error::new("input_read_failed", format!("{}: {e}", path.display())))?;
+    let file = File::open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound
+            && path == crate::settings::default_config_path()
+        {
+            Error::new(
+                "config_not_found",
+                format!(
+                    "no configuration yet at {}; create one with modelprepper config init, or pass --config",
+                    path.display()
+                ),
+            )
+        } else {
+            Error::new("input_read_failed", format!("{}: {e}", path.display()))
+        }
+    })?;
     let mut bytes = Vec::new();
     file.take(MAX_INPUT_BYTES + 1)
         .read_to_end(&mut bytes)

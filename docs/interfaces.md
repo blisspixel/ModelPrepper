@@ -41,11 +41,11 @@ allow = ["mit", "apache-2.0"]
 
 [storage]
 default_volume = "home-disk"
-max_stored_bytes = 500_000_000_000
-min_free_bytes = 20_000_000_000
+max_stored_bytes = "500 GB"
+min_free_bytes = "20 GB"
 
 [transfer]
-max_transfer_bytes_per_period = 5_000_000_000_000
+max_transfer_bytes_per_period = "5 TB"
 period = "utc-week"
 max_parallel_files = 2
 

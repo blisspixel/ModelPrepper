@@ -17,13 +17,25 @@ cargo run --locked --release -- init --config config.local.toml
 cargo run --locked --release -- status --config config.local.toml
 ```
 
-The generator refuses to overwrite its output. Catalog and volume paths resolve relative to the config file, even from another working directory. Absolute paths are supported.
+Without `--output`, `config init` writes the standard location (`~/.config/modelprepper/config.toml` on Linux, `~/Library/Application Support/ModelPrepper` on macOS, `%APPDATA%\ModelPrepper` on Windows, or `MODELPREPPER_CONFIG`), and later commands find it without `--config`. The generator refuses to overwrite its output. Catalog and volume paths resolve relative to the config file, even from another working directory. Absolute paths are supported.
 
 On macOS, some system paths such as /var and /tmp are symlink aliases. Relative paths resolve against the canonical config location. For explicit absolute paths, use the real filesystem location; ownership checks reject symlink ancestors.
 
 Use a local catalog filesystem and separate storage directories. ext4, APFS, and NTFS are the baseline. btrfs, xfs, tmpfs, and zfs also work locally. A network share cannot hold the catalog. FAT and exFAT are refused. First initialization adopts empty directories. `import` records an existing local folder as a baseline. The identity marker connects each storage directory to this vault. `status` names the filesystem of a mounted volume.
 
 Storage/transfer limits are configuration, not preallocated space. Init stays offline even with configured watches. Status reports free bytes for a matching mounted volume. `budget` and `kit` compare pinned sizes and do not reserve space or account for jobs.
+
+## See and change settings
+
+```text
+modelprepper settings
+modelprepper settings set quota 400GB
+modelprepper settings set weekly-cap unlimited
+modelprepper settings set keep-free 50GB
+modelprepper settings set downloads-folder /data/modelprepper-stage
+```
+
+`settings` lists the models folder, quota and how much of it is used, the free-space reserve, the downloads folder, the weekly cap, approval, kept file types, licenses, watched models, the check schedule, and retention, each with a one-line explanation and the command that changes it. `settings set` accepts sizes like `400GB`, `1.5TB`, or `20 GB`, keeps your comments in the file, and checks the whole file before saving it. Changing the quota, reserve, or weekly cap changes the vault policy: reviews saved before the change need approval again before they download, while copies already saved stay saved and are still recognized by `watch`. Defaults: 500 GB quota, 20 GB kept free, 5 TB per week, downloads in `modelprepper-stage` beside the models folder, and every saved revision kept.
 
 ## Inspect a source
 
@@ -44,10 +56,10 @@ Save a review, approve it, then fetch it. Approval is your decision for that exa
 ```text
 cargo run --locked --release -- propose --config config.local.toml --repo Qwen/Qwen3.8-27B --revision main --json
 cargo run --locked --release -- decide --config config.local.toml --plan <plan_id> --decision approve
-cargo run --locked --release -- fetch --config config.local.toml --plan <plan_id> --stage /absolute/stage/dir
+cargo run --locked --release -- fetch --config config.local.toml --plan <plan_id>
 ```
 
-The stage directory must be outside the catalog and every volume. `fetch` downloads in bounded segments, verifies every file against the publisher's hashes, and publishes the folder only when all of them match. An interrupted fetch resumes from the stage. The weekly transfer cap, the storage ceiling, and the free-space reserve still apply. A configured `watch` downloads a new commit only after you approve it. To cancel, reject the review: `decide --decision reject` drops the grant and keeps anything already sealed.
+Partial downloads wait in the downloads folder (see `settings`; `--stage` overrides it), which must be outside the catalog and every volume. `fetch` downloads in bounded segments, verifies every file against the publisher's hashes, and publishes the folder only when all of them match. An interrupted fetch resumes from the stage. The weekly transfer cap, the storage ceiling, and the free-space reserve still apply. A configured `watch` downloads a new commit only after you approve it. To cancel, reject the review: `decide --decision reject` drops the grant and keeps anything already sealed.
 
 ## Verify a copy you already have
 

@@ -19,6 +19,7 @@ mod present;
 mod readiness;
 mod runtime;
 mod schedule;
+pub mod settings;
 pub mod transfer;
 pub mod update;
 pub mod validation;

@@ -131,11 +131,13 @@ fn repository_and_revision_references_are_bounded_and_official() {
 #[test]
 fn strict_parsers_reject_unknown_fields_and_bad_types_without_echoing_secret_values() {
     let text = include_str!("../examples/config.toml");
+    assert!(text.contains("max_stored_bytes = \"500 GB\""));
     for invalid in [
         format!("token = \"do-not-print-this\"\n{text}"),
+        text.replace("max_stored_bytes = \"500 GB\"", "max_stored_bytes = -1"),
         text.replace(
-            "max_stored_bytes = 500_000_000_000",
-            "max_stored_bytes = -1",
+            "max_stored_bytes = \"500 GB\"",
+            "max_stored_bytes = \"five hundred\"",
         ),
         text.replace("include_gguf = false", "include_gguf = false\nextra = 1"),
     ] {

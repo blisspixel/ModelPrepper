@@ -312,6 +312,10 @@ fn next_for(error: &Error) -> String {
             "modelprepper decide --config <file> --plan <id> --decision approve".into()
         }
         "grant_blocked" => "modelprepper proposals show --config <file> --plan <id>".into(),
+        "config_not_found" => {
+            "modelprepper config init --catalog <dir> --volume <dir>".into()
+        }
+        "unknown_setting" | "invalid_size" => "modelprepper settings".into(),
         "already_preserved" => "modelprepper status --config <file>".into(),
         "revision_outside_bounds" => {
             "a selected file is larger than one ranged download allows; this revision cannot be fetched".into()
@@ -581,6 +585,111 @@ pub fn render_config_created(path: &std::path::Path, color: bool, columns: usize
         next_line(color, columns, "modelprepper init --config <file>"),
     ]
     .join("\n")
+}
+
+/// Greedy word wrap; a word longer than the width gets its own line.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+pub fn render_settings(
+    view: &crate::settings::SettingsView,
+    color: bool,
+    columns: usize,
+) -> String {
+    let width = view
+        .settings
+        .iter()
+        .map(|setting| setting.label.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut lines = vec![
+        verdict(color, columns, CYAN, "settings", ""),
+        field(columns, "file", &display_path(&view.config_path)),
+    ];
+    let mut group = "";
+    for setting in &view.settings {
+        if setting.group != group {
+            group = setting.group;
+            lines.push(String::new());
+            lines.push(paint(color, "1", group));
+        }
+        let label = format!("{:width$}", setting.label);
+        lines.push(field(columns, &label, &setting.value));
+        let mut about = setting.note.clone().unwrap_or_default();
+        if let Some(key) = setting.key {
+            let default = setting
+                .default
+                .as_deref()
+                .map(|value| format!(", default {value}"))
+                .unwrap_or_default();
+            let placeholder = if key == "downloads-folder" {
+                "<folder>"
+            } else {
+                "<size>"
+            };
+            let change = format!("change: settings set {key} {placeholder}{default}");
+            about = if about.is_empty() {
+                change
+            } else {
+                format!("{about}; {change}")
+            };
+        }
+        let indent = " ".repeat(width + 4);
+        for line in wrap_words(
+            &sanitize_terminal(&about),
+            columns.saturating_sub(width + 4).max(20),
+        ) {
+            lines.push(format!("{indent}{}", paint(color, "2", &line)));
+        }
+    }
+    lines.push(String::new());
+    lines.push(next_line(
+        color,
+        columns,
+        "modelprepper settings set quota 400GB",
+    ));
+    lines.join("\n")
+}
+
+pub fn render_setting_change(
+    change: &crate::settings::SettingChange,
+    color: bool,
+    columns: usize,
+) -> String {
+    let mut lines = vec![
+        verdict(
+            color,
+            columns,
+            GREEN,
+            "changed",
+            &format!("  {}", change.key),
+        ),
+        field(columns, "was", &change.previous),
+        field(columns, "now", &change.value),
+        field(columns, "file", &display_path(&change.config_path)),
+    ];
+    if let Some(note) = &change.note {
+        for line in wrap_words(&sanitize_terminal(note), columns.saturating_sub(2).max(20)) {
+            lines.push(format!("  {line}"));
+        }
+    }
+    lines.push(next_line(color, columns, "modelprepper settings"));
+    lines.join("\n")
 }
 
 pub fn render_config_check(watches: usize, volumes: usize, color: bool, columns: usize) -> String {
@@ -2878,6 +2987,9 @@ mod tests {
             "unsupported_platform",
             "revision_outside_bounds",
             "already_preserved",
+            "config_not_found",
+            "unknown_setting",
+            "invalid_size",
             "writer_busy",
             "confirmation_required",
             "no_stable_release",

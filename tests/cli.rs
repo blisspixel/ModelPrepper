@@ -243,6 +243,8 @@ fn metadata_reader_is_bounded_utf8_and_accepts_a_bom() {
 #[test]
 fn library_cli_has_the_same_errors_as_the_binary() {
     let dir = TempDir::new().unwrap();
+    // A parent that is a file cannot hold a config, so the write fails.
+    fs::write(dir.path().join("absent"), b"a file").unwrap();
     let output = dir.path().join("absent/config.toml");
     let cli = Cli::try_parse_from([
         "modelprepper",
@@ -465,16 +467,27 @@ fn help_is_grouped_and_fits_eighty_columns() {
     for line in config_help.lines() {
         assert!(line.chars().count() <= 80, "wide config help line: {line}");
     }
-    let missing = binary(&["status"]);
-    assert_eq!(missing.status.code(), Some(2));
+    // Without --config, status reads the standard location and names the next step.
+    let dir = TempDir::new().unwrap();
+    let absent = dir.path().join("nowhere/config.toml");
+    let missing = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+        .arg("status")
+        .env("MODELPREPPER_CONFIG", &absent)
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
     let error: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
-    assert_eq!(error["error"]["code"], "invalid_usage");
+    assert_eq!(error["error"]["code"], "config_not_found");
     assert!(
         error["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("status")
+            .contains("config init")
     );
+    let unknown = binary(&["status", "--no-such-flag"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    let error: serde_json::Value = serde_json::from_slice(&unknown.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "invalid_usage");
 }
 
 #[test]
