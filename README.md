@@ -8,6 +8,26 @@ ModelPrepper is a native Rust utility being built for personal preservation of o
 
 Local custody, portable data, and user control are central. The project rejects censorship and authoritarian concentration of AI access. Read the [project principles](intent.md) and [user experience plan](docs/user-experience.md).
 
+## Why this exists
+
+This project is opinionated. It is a tool for people anywhere who value freedom. It holds that publishing and possessing code, mathematics, and model weights is a form of free expression, and that people should be able to keep the tools they rely on without asking permission. Many free nations have written that conviction down: the [Universal Declaration of Human Rights](https://www.un.org/en/about-us/universal-declaration-of-human-rights) (Article 19) protects the freedom to "seek, receive and impart information and ideas through any media and regardless of frontiers," and the American First and Second Amendments protect speech and self-reliance because those in power have repeatedly tried to control both. Model weights are numbers. Keeping them should not require an account, a license, or someone watching.
+
+History shows how quickly access to knowledge and tools can be cut off:
+
+- **1933, Germany.** Nazi student groups publicly burned books by Jewish, liberal, and dissident authors as the regime moved to control what could be read ([Nazi book burnings](https://en.wikipedia.org/wiki/Nazi_book_burnings)).
+- **1930s to 1960s, Soviet Union.** The state declared genetics politically incorrect, dismissed and imprisoned scientists, and set back Soviet biology for a generation ([Lysenkoism](https://en.wikipedia.org/wiki/Lysenkoism)). Banned writing survived only as hand-copied [samizdat](https://en.wikipedia.org/wiki/Samizdat).
+- **1990s, United States.** Strong encryption was regulated as a munition. Publishing cryptographic source code required an export license until courts treated code as protected speech ([Bernstein v. United States](https://en.wikipedia.org/wiki/Bernstein_v._United_States)).
+- **2000, United States.** Courts ordered websites to stop posting and even linking to a short program that decrypts DVDs, and a prime number encoding it became known as an illegal number ([DeCSS](https://en.wikipedia.org/wiki/DeCSS)).
+- **2011 onward, many countries.** Governments, starting with Egypt during the 2011 protests, have switched off national internet access to silence dissent ([Internet shutdowns](https://en.wikipedia.org/wiki/Internet_shutdown)).
+- **Ongoing, China.** The Great Firewall blocks foreign services, and generative AI services must register with the state and follow its content rules ([Great Firewall](https://en.wikipedia.org/wiki/Great_Firewall), [2023 rules](https://techcrunch.com/2023/07/13/china-unveils-provisional-rules-for-generative-ai-services)).
+- **2018, Russia.** Regulators blocked the Telegram messenger after it refused to hand over encryption keys ([Blocking of Telegram in Russia](https://en.wikipedia.org/wiki/Blocking_of_Telegram_in_Russia)).
+- **2020, United States.** A music industry group used a copyright notice to have GitHub remove youtube-dl, a widely used download tool, until it was restored after public pushback ([GitHub](https://github.blog/2020-11-16-standing-up-for-developers-youtube-dl-is-back/)).
+- **2026.** Proposals in several jurisdictions would add identity checks, licensing, or release restrictions for open-weight models, and leading AI companies are divided on whether open weights should be restricted ([Axios](https://axios.com/2026/07/27/nvidia-anthropic-openai-open-weight-debate)).
+
+Models also disappear for ordinary reasons: a publisher changes its mind or its license, a company closes, a host changes its rules, a mistake is made. ModelPrepper does not guess why a source went dark. It records that access changed and protects the copies you already have.
+
+**Your responsibility.** This is a statement of the project's values, not legal advice. Laws differ by country and change over time. You are responsible for what you download, keep, run, and share, for honoring licenses, and for following the laws that apply to you. See [operating responsibilities](docs/notice.md).
+
 ## Project status
 
 **Experimental prototype.** The job that works today is a verified copy of one model on a disk you control, plus a second verified copy you can inspect and rebuild from after the publisher is gone.
