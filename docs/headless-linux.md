@@ -2,6 +2,15 @@
 
 Use this profile for an Ubuntu or Arch guest with a small system disk and a separately attached bulk disk. The first usable workflow is supervised intake. The same native CLI works without a torrent client, inference server, GPU or desktop. The [installation guide](installation.md) covers building the experimental executable. Record its Git revision with your configuration backup.
 
+## Optional provisioning helpers
+
+Two POSIX shell scripts automate the layout below. They hold no site-specific values; every VM id, storage name, size, bridge and key is a flag.
+
+- [deploy/proxmox/create-vm.sh](../deploy/proxmox/create-vm.sh) runs on a Proxmox VE host. It creates a VM from an Ubuntu cloud image with an OS disk and one data disk on a storage you name, attaches the data disk with `backup=0`, and can exclude the VM from an "all VMs" backup job. It prints the commands unless given `--apply`. [vendor-data.yaml](../deploy/proxmox/vendor-data.yaml) is an example cloud-init snippet that installs the guest agent and build tools.
+- [deploy/linux/prepare-guest.sh](../deploy/linux/prepare-guest.sh) runs as root on the guest. It formats the data disk only with `--format` and only when the disk carries no signature, mounts it by UUID with `nofail`, makes the bare mountpoint immutable, creates the `modelprepper` account and the directories in the table below, and optionally installs a built executable and the service units with the UUID filled in. It never writes a config, initializes a vault or enables the timer.
+
+These helpers produce a configured guest, not qualification evidence. The drills below still need to be run and recorded.
+
 ## Place the files
 
 | Example path | Writer | What to keep there |
