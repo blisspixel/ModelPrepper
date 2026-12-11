@@ -37,6 +37,18 @@ Matched evidence meets the narrow current text matcher. Missing/conflicting evid
 
 A terminal shows a short text verdict. Redirects, pipes, and `--json` stay on one compact JSON object unless you pass `--pretty`. A repository Hugging Face answers with HTTP 401 is `repository_not_found_or_private`. A missing branch, tag, or commit is `revision_not_found`.
 
+## Download a model
+
+Save a review, approve it, then fetch it. Approval is your decision for that exact commit and file set; nothing downloads without it.
+
+```text
+cargo run --locked --release -- propose --config config.local.toml --repo Qwen/Qwen3.8-27B --revision main --json
+cargo run --locked --release -- decide --config config.local.toml --plan <plan_id> --decision approve
+cargo run --locked --release -- fetch --config config.local.toml --plan <plan_id> --stage /absolute/stage/dir
+```
+
+The stage directory must be outside the catalog and every volume. `fetch` downloads in bounded segments, verifies every file against the publisher's hashes, and publishes the folder only when all of them match. An interrupted fetch resumes from the stage. The weekly transfer cap, the storage ceiling, and the free-space reserve still apply. A configured `watch` downloads a new commit only after you approve it. To cancel, reject the review: `decide --decision reject` drops the grant and keeps anything already sealed.
+
 ## Verify a copy you already have
 
 Use the exact commit from inspection and the full `plan_id` returned by `propose`. The two subsequent commands use that saved review offline.
@@ -47,7 +59,7 @@ cargo run --locked --release -- verify-local --config config.local.toml --plan <
 cargo run --locked --release -- adopt --config config.local.toml --plan <plan_id> --path ~/Downloads/qwen --copy
 ```
 
-`verify-local` only reads the local folder. `--repo` still resolves the commit from the publisher. With `--plan` and `--config` it uses the saved review and does not use the network. Exit status is non-zero when a required file is missing or does not match, or when an optional file is present but damaged. The message names that file. An optional file that is absent is reported as excluded and is left out of the copy. `adopt` requires a pending review whose license evidence matched, copies or moves only that frozen matched set through a staging journal, re-checks the destination, and records `upstream-verified (local source)`. A successful adopt can print a preservation receipt. A mismatch does not. That is not a local-baseline import. `import` records bytes without this upstream proof and keeps the provenance `local-baseline`. Interrupted adoption resumes; a failed hash removes the staging copy and does not publish a partial tree.
+`verify-local` only reads the local folder. `--repo` still resolves the commit from the publisher. With `--plan` and `--config` it uses the saved review and does not use the network. Exit status is non-zero when a required file is missing or does not match, or when an optional file is present but damaged. The message names that file. An optional file that is absent is reported as excluded and is left out of the copy. `adopt` requires a pending or approved (not rejected) review whose license evidence matched, copies or moves only that frozen matched set through a staging journal, re-checks the destination, and records `upstream-verified (local source)`. A successful adopt can print a preservation receipt. A mismatch does not. That is not a local-baseline import. `import` records bytes without this upstream proof and keeps the provenance `local-baseline`. Interrupted adoption resumes; a failed hash removes the staging copy and does not publish a partial tree.
 
 `local list` reads Ollama manifests from `OLLAMA_MODELS`, `~/.ollama/models`, and `/usr/share/ollama/.ollama/models`. It does not contact Ollama and does not change the store. Without `--config` every tag is `not_checked`. With `--config` the command compares manifest digests with digests already recorded in the catalog and names missing roles when the match is partial. A recorded match survives an unplugged disk because it is catalog history, not a live hash of the volume. A missing store is explained in the output instead of failing with only an error code.
 
@@ -109,7 +121,7 @@ cargo run --locked --release -- collection remove --config config.local.toml --n
 
 ## Weekly timer
 
-`schedule preview` shows the weekly timer that would run one `watch` pass, including the command, the config path, the stage path, and a digest. `schedule install` writes that timer only when the digest matches. `schedule remove` deletes that timer and no other job. This guide does not install one. The CI fixture injects the host command and does not enable a live scheduler. Approval stays manual.
+`schedule preview` shows the weekly timer that would run one `watch` pass, including the command, the config path, the stage path, and a digest. `schedule install` writes that timer only when the digest matches. `schedule remove` deletes that timer and no other job. This guide does not install one. The CI fixture injects the host command and does not enable a live scheduler. Approval stays manual per review: run `decide --decision approve` for a proposed plan.
 
 ## Common outcomes
 
@@ -130,7 +142,8 @@ To retain pinned source evidence and record rejection, use the [source review wo
 | unreviewed or conflicting license | Inspect the original evidence. A tag alone cannot clear it. |
 | notice_present | The license text matched and a NOTICE file was captured. Read that file. It is not a match and not a conflict. |
 | invalid_range or invalid_checkpoint | The ranged transfer or its saved checkpoint failed validation. Inspect the pinned identity and stage before retrying the granted plan. |
-| transfer_backend_unqualified | A saved source review cannot be approved yet; durable transfer/accounting gates remain open. |
+| grant_blocked | The review has a blocker (license, layout, size, or space); fix it and propose again. |
+| proposal_rejected | The review was rejected; propose the source again to start over. |
 | stale_policy | Propose a new review using the current configuration. |
 | decision_conflict | Inspect the saved final decision; it cannot be changed or reset silently. |
 

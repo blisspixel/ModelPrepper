@@ -185,7 +185,7 @@ An optional Omarchy bar widget in [plugins/omarchy-presence](../plugins/omarchy-
 
 ## Future manifest contract
 
-The [source review contract](source-reviews.md) describes propose, proposals list/show, and decide. Reviews bind original evidence in a distinct identity domain; transfer approval remains unavailable. Rejected reviews are retained. A source review is not the future executable transfer plan or a manifest.
+The [source review contract](source-reviews.md) describes propose, proposals list/show, and decide. Reviews bind original evidence in a distinct identity domain. Approval records a grant for that exact review; rejection cancels it. Rejected reviews are retained. A source review is not the future executable transfer plan or a manifest.
 
 The durable manifest in [preservation.md](preservation.md) contains schema version, bundle identity, source identity, rights, file hashes and sizes, the selected profile, excluded paths, and dependencies. `fetch` writes `modelprepper-bundle.json` inside the sealed folder, including provenance `upstream-verified (ranged https)`. The file has no timestamp, so a repeated seal can match the same bytes.
 

@@ -1,6 +1,6 @@
 # ModelPrepper
 
-ModelPrepper is a native Rust command-line utility for personal preservation of open-weight AI models on disks the owner controls. It pins public Hugging Face commits, verifies file bytes and license evidence, stages and seals self-contained folders, maintains replicas, and rebuilds its catalog offline. Start with [README](README.md), [implementation status](docs/implementation-status.md), [contracts](docs/contracts.md), and the [roadmap](docs/roadmap.md). Do not describe an approval, a rank, a hub model search, a retired copy, a live installed timer, or a maintained collection as current behavior.
+ModelPrepper is a native Rust command-line utility for personal preservation of open-weight AI models on disks the owner controls. It pins public Hugging Face commits, verifies file bytes and license evidence, stages and seals self-contained folders, maintains replicas, and rebuilds its catalog offline. Start with [README](README.md), [implementation status](docs/implementation-status.md), [contracts](docs/contracts.md), and the [roadmap](docs/roadmap.md). Do not describe a rank, a hub model search, a retired copy, a live installed timer, or a maintained collection as current behavior.
 
 ## Layout and seams
 
@@ -71,7 +71,7 @@ Use `target/release/modelprepper` for installer tests on Linux and macOS. When s
 ## Repository gates
 
 - Keep these states distinct: an untrusted preview, a source review, transfer authorization, an upstream-verified local adoption, a downloaded seal, and demonstrated offline usability. Adoption provenance `upstream-verified (local source)` is not a downloaded seal and does not prove a model runs offline. `readiness` reports a local recipe; it does not run a model, and a drill note in that recipe is prior evidence, not a new demonstration.
-- `decide` still cannot approve a transfer and `workspace_bytes` stays null until the transfer-bound and approval gates close. A seal hash does not follow a directory symlink. The schedule CI uses an injected host runner and does not enable a live timer.
+- `decide --decision approve` records a grant bound to the review, measured connection bounds, volume and policy; `fetch` and `watch` transfer only inside it. `workspace_bytes` stays null. A seal hash does not follow a directory symlink. The schedule CI uses an injected host runner and does not enable a live timer.
 - Keep the source directory outside the catalog and every vault volume. A changed source must not be deleted. Move and retry checks are documented in [contracts](docs/contracts.md); they are not an atomic multi-file transaction.
 - `verify-local --repo` asks the publisher for the pinned inventory. `verify-local --config --plan` reads the saved review and stays offline. Only the frozen matched set is copied, recorded, retried, and removed.
 - Use the existing tiny offline fixtures for ordinary checks. Do not run a live model resolution, download, adoption, or move just to validate documentation.

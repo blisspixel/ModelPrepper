@@ -835,7 +835,14 @@ fn text_names_each_action_and_points_at_the_next_step() {
     assert!(text.contains("abcdef01"));
     assert!(text.contains("source_missing"));
     assert!(text.contains("no plan"));
-    assert!(text.contains("next: modelprepper status"));
+    assert!(text.contains("modelprepper status --config"));
+    let mut proposed = rich;
+    proposed.entries[0].action = "proposed";
+    let hint = crate::present::render_watch(&proposed, false, 80);
+    assert!(
+        hint.contains("next: modelprepper decide --config <file> --plan <id> --decision approve"),
+        "{hint}"
+    );
     let one = WatchReport {
         schema_version: 1,
         ok: false,

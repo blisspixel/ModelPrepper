@@ -109,19 +109,6 @@ pub(super) fn record_in(
     // A file outside the ranged path is refused before other blockers, so the
     // refusal does not depend on how much free space the volume reports.
     let document = document(&proposal, kernel)?;
-    // Stored reviews keep a historical `transfer_backend_unqualified` marker so
-    // their plan ids stay stable. It is not a blocker for approval.
-    if proposal
-        .review
-        .blockers
-        .iter()
-        .any(|blocker| *blocker != Blocker::TransferBackendUnqualified)
-    {
-        return Err(Error::new(
-            "grant_blocked",
-            "resolve the review blockers before approving",
-        ));
-    }
     let status = report(catalog, config)?;
     if status.state != "ready" {
         return Err(Error::new(
@@ -138,6 +125,19 @@ pub(super) fn record_in(
         return Err(Error::new(
             "volume_unavailable",
             "connect the configured destination disk with its original identity",
+        ));
+    }
+    // Stored reviews keep a historical `transfer_backend_unqualified` marker so
+    // their plan ids stay stable. It is not a blocker for approval.
+    if proposal
+        .review
+        .blockers
+        .iter()
+        .any(|blocker| *blocker != Blocker::TransferBackendUnqualified)
+    {
+        return Err(Error::new(
+            "grant_blocked",
+            "resolve the review blockers before approving",
         ));
     }
     // The grant and the approval commit together; neither exists without the other.

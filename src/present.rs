@@ -260,9 +260,10 @@ fn next_for(error: &Error) -> String {
         }
         "vault_not_initialized" => "modelprepper init --config <file>".into(),
         "license_needs_review" => "review the license text, then propose the commit again".into(),
-        "proposal_not_pending" | "invalid_proposal" => {
-            "modelprepper proposals list --config <file>".into()
+        "proposal_not_approved" => {
+            "modelprepper decide --config <file> --plan <id> --decision approve".into()
         }
+        "invalid_proposal" => "modelprepper proposals list --config <file>".into(),
         "volume_unavailable" | "volume_identity_mismatch" | "filesystem_unreadable" => {
             "modelprepper status --config <file>".into()
         }
@@ -2787,7 +2788,8 @@ mod tests {
             "invalid_config",
             "invalid_usage",
             "license_needs_review",
-            "proposal_not_pending",
+            "proposal_not_approved",
+            "proposal_rejected",
             "volume_unavailable",
             "vault_not_ready",
             "repository_not_found_or_private",

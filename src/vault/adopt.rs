@@ -59,10 +59,10 @@ pub(crate) fn adopt_stopping(
 ) -> Result<Outcome> {
     let catalog = open_catalog(config, false)?;
     let proposal = load(&catalog, config, plan_id)?;
-    if proposal.decision != Decision::Pending {
+    if proposal.decision == Decision::Rejected {
         return Err(Error::new(
-            "proposal_not_pending",
-            "adoption requires a pending source review",
+            "proposal_rejected",
+            "this source review was rejected; propose it again to adopt a local copy",
         ));
     }
     let inventory = proposal.review.inventory.clone();

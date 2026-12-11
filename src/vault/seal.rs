@@ -435,10 +435,10 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
     let _grant = grant::current_grant_with(config, plan_id, kernel)?;
     let catalog = open_catalog(config, false)?;
     let proposal = review::load(&catalog, config, plan_id)?;
-    if proposal.decision != review::Decision::Pending {
+    if proposal.decision != review::Decision::Approved {
         return Err(Error::new(
-            "proposal_not_pending",
-            "fetch requires a pending source review",
+            "proposal_not_approved",
+            "fetch requires an approved source review; run decide --decision approve",
         ));
     }
     let status = report(&catalog, config)?;
