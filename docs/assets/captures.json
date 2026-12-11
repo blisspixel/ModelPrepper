@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-11T18:38:22.820341+00:00",
+  "captured_at": "2026-12-11T19:05:35.359996+00:00",
   "platform": "Linux",
   "version": "modelprepper 0.1.0",
-  "source_digest": "289d57bea65f2006dbbdbee4e89bea07660d6def5b3950678c8c15271d6f68b6",
+  "source_digest": "1e067658d292166fe22a6c0eca265d9fa2e56893901df0d8d7c12de3e358437a",
   "captures": [
     {
       "command": "modelprepper --help",
@@ -16,8 +16,8 @@
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "1688f3a84580acf3fab0419ec219222e4119d30407ad39b2e495bf0c807d5540",
-      "image_sha256": "40838bd4901b3445128770cf8703f36cc85a83530756d0b96a979a05fa4814b2"
+      "output_sha256": "9bac3f4d641fba9ffeab87c504d2de0dd360701e0e98133086e4260d0e31854d",
+      "image_sha256": "c57119aa0c41ce7c3e878e9232c32415e422d03b8b8f8a7068ed2d089a9e2e92"
     }
   ]
 }
