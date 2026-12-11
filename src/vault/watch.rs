@@ -114,22 +114,22 @@ fn one_watch(
             let action = source_action(&error)?;
             let mut failed = entry(repo_id, requested, None, None, action, error.message);
             if let Some(kind) = upstream::kind_for(error.code) {
-                let catalog = open_catalog(config, false)?;
-                let copies = upstream::record(
-                    &catalog,
-                    &failed.repo_id,
-                    &failed.requested_revision,
-                    kind,
-                    &failed.detail,
-                    io.now,
-                )?;
                 failed.upstream_event = Some(kind);
-                failed.protected_copies = Some(copies);
+                // Recording is best effort: a busy or unready catalog keeps this entry
+                // and the rest of the pass, and the next pass records it again.
+                match record_event(config, watch, kind, &failed.detail, io.now) {
+                    Ok(copies) => failed.protected_copies = Some(copies),
+                    Err(error) => {
+                        failed.detail = format!(
+                            "{}; the upstream event was not recorded ({})",
+                            failed.detail, error.code
+                        );
+                    }
+                }
             }
             return Ok(failed);
         }
     };
-    upstream::clear(&open_catalog(config, false)?, &repo_id, &requested, io.now)?;
     let resolved_revision = resolved.inventory.source.resolved_revision.clone();
     if !resolved.inventory.complete {
         return Ok(entry(
@@ -155,6 +155,7 @@ fn one_watch(
             .iter()
             .find(|volume| volume.label == config.storage.default_volume)
             .ok_or_else(|| Error::new("invalid_config", "default volume not found"))?;
+        upstream::clear(&catalog, &canonical(watch)?, &watch.revision, io.now)?;
         let available = volume.available_bytes.ok_or_else(|| {
             Error::new(
                 "volume_unavailable",
@@ -225,6 +226,23 @@ fn one_watch(
         "fetched",
         "sealed inside the current grant".into(),
     ))
+}
+
+/// The stored repository spelling, so events match custody rows.
+fn canonical(watch: &crate::config::Watch) -> Result<String> {
+    crate::validation::normalize_repo(&watch.repo_id)
+}
+
+fn record_event(
+    config: &Config,
+    watch: &crate::config::Watch,
+    kind: &str,
+    detail: &str,
+    now: u64,
+) -> Result<u64> {
+    let repo_id = canonical(watch)?;
+    let catalog = open_catalog(config, false)?;
+    upstream::record(&catalog, &repo_id, &watch.revision, kind, detail, now)
 }
 
 fn source_action(error: &Error) -> Result<&'static str> {

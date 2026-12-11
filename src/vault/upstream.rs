@@ -34,6 +34,8 @@ pub struct UpstreamEvent {
     pub local_copies: u64,
     /// Replica rows for those custody rows.
     pub replicas: u64,
+    /// Custody rows for this repository with no replica row.
+    pub unreplicated_copies: u64,
 }
 
 /// Map a resolution error to a recorded kind. Only answers that come from the
@@ -72,7 +74,7 @@ pub(super) fn record(
             params![repo_id, revision, kind, now, detail],
         )
         .map_err(db)?;
-    copies(&catalog.db, repo_id).map(|(local, _)| local)
+    copies(&catalog.db, repo_id).map(|(local, _, _)| local)
 }
 
 /// Close open records once the publisher serves the same repository and revision again.
@@ -118,7 +120,7 @@ pub(super) fn events(catalog: &Catalog) -> Result<Vec<UpstreamEvent>> {
     for row in rows {
         let (repo_id, requested_revision, kind, first, last, observations, cleared, detail) =
             row.map_err(db)?;
-        let (local_copies, replicas) = copies(&catalog.db, &repo_id)?;
+        let (local_copies, replicas, unreplicated_copies) = copies(&catalog.db, &repo_id)?;
         events.push(UpstreamEvent {
             repo_id,
             requested_revision,
@@ -131,6 +133,7 @@ pub(super) fn events(catalog: &Catalog) -> Result<Vec<UpstreamEvent>> {
             detail,
             local_copies,
             replicas,
+            unreplicated_copies,
         });
     }
     Ok(events)
@@ -149,20 +152,20 @@ pub(super) fn state(db_handle: &Connection, repo_id: &str) -> Result<Option<bool
     Ok((records > 0).then_some(open > 0))
 }
 
-fn copies(db_handle: &Connection, repo_id: &str) -> Result<(u64, u64)> {
-    let (local, replicas): (i64, i64) = db_handle
+fn copies(db_handle: &Connection, repo_id: &str) -> Result<(u64, u64, u64)> {
+    let (local, replicas, unreplicated): (i64, i64, i64) = db_handle
         .query_row(
             "SELECT (SELECT COUNT(*) FROM custody WHERE repo_id = ?1),
                     (SELECT COUNT(*) FROM replicas JOIN custody ON custody.plan_id = replicas.plan_id
-                     WHERE custody.repo_id = ?1)",
+                     WHERE custody.repo_id = ?1),
+                    (SELECT COUNT(*) FROM custody WHERE repo_id = ?1 AND NOT EXISTS
+                        (SELECT 1 FROM replicas WHERE replicas.plan_id = custody.plan_id))",
             [repo_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(db)?;
-    Ok((
-        u64::try_from(local).unwrap_or(0),
-        u64::try_from(replicas).unwrap_or(0),
-    ))
+    let count = |value: i64| u64::try_from(value).unwrap_or(0);
+    Ok((count(local), count(replicas), count(unreplicated)))
 }
 
 fn seconds(now: u64) -> Result<i64> {

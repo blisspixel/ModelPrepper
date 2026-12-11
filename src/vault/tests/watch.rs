@@ -1332,9 +1332,10 @@ fn a_publisher_loss_is_recorded_protects_copies_and_clears_only_when_served_agai
         "{shown}"
     );
     assert!(
-        shown.contains("2 local copies, no replica; add a second copy"),
+        shown.contains("2 local copies, 0 replicas; 2 without a second copy"),
         "{shown}"
     );
+    assert!(shown.contains("last 2026-11-09, 2 observations"), "{shown}");
     assert!(shown.contains("no local copy was kept"), "{shown}");
     assert!(shown.contains("modelprepper replica --config"), "{shown}");
     assert!(
@@ -1408,4 +1409,121 @@ fn a_long_or_hostile_detail_is_bounded_and_not_rendered_raw() {
     assert_eq!(status.upstream[0].detail.chars().count(), 300);
     let shown = crate::present::render_status(&status, false, 80);
     assert!(!shown.contains('\u{1b}'), "{shown}");
+}
+
+#[test]
+fn a_url_spelled_watch_records_under_the_stored_repository_name() {
+    let (_dir, mut config, stage) = setup();
+    keep_copy(&config, "example/model", &"aa".repeat(32));
+    let mut spelled = watch("https://huggingface.co/example/model/");
+    spelled.revision = "release-v1".into();
+    config.watches = vec![spelled];
+    let http = closed();
+    let report = run_with(
+        &config,
+        &stage,
+        |_, _| Err(Error::new("repository_not_found_or_private", "gone")),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_eq!(report.entries[0].protected_copies, Some(1));
+    let status = crate::vault::status(&config).unwrap();
+    assert_eq!(status.upstream[0].repo_id, "example/model");
+    assert_eq!(status.upstream[0].unreplicated_copies, 1);
+    let shown = crate::present::render_status(&status, false, 80);
+    assert!(
+        shown.contains("example/model @ release-v1  not found"),
+        "{shown}"
+    );
+    assert!(shown.contains("modelprepper replica --config"), "{shown}");
+}
+
+#[test]
+fn a_busy_catalog_keeps_the_entry_and_the_rest_of_the_pass() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model"), watch("example/other")];
+    let http = closed();
+    let lock = super::open_catalog(&config, false).unwrap();
+    let report = run_with(
+        &config,
+        &stage,
+        |_, _| Err(Error::new("revision_not_found", "gone")),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    );
+    drop(lock);
+    // The pass still fails on the period total, which needs the catalog. The entries
+    // must not have aborted it earlier.
+    match report {
+        Ok(report) => {
+            assert_eq!(report.entries.len(), 2);
+            assert!(report.entries.iter().all(|entry| {
+                entry.upstream_event == Some("revision_missing")
+                    && entry.protected_copies.is_none()
+                    && entry.detail.contains("not recorded (writer_busy)")
+            }));
+        }
+        Err(error) => assert_eq!(error.code, "writer_busy"),
+    }
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM upstream_events"), 0);
+}
+
+#[test]
+fn a_clock_moving_backwards_keeps_times_ordered() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let http = closed();
+    let lost =
+        |_: &str, _: &str| -> Result<Resolution> { Err(Error::new("access_restricted", "gated")) };
+    run_with(
+        &config,
+        &stage,
+        lost,
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    run_with(
+        &config,
+        &stage,
+        lost,
+        &io(&http, "http://127.0.0.1:1", NOW - 86_400, None),
+    )
+    .unwrap();
+    run_with(
+        &config,
+        &stage,
+        |repo, _| Ok(resolution_for(repo, REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW - 2 * 86_400, None),
+    )
+    .unwrap();
+    let event = &crate::vault::status(&config).unwrap().upstream[0];
+    assert_eq!(event.first_seen, "2026-11-08T12:00:00Z");
+    assert_eq!(event.last_seen, "2026-11-08T12:00:00Z");
+    assert_eq!(event.cleared_at.as_deref(), Some("2026-11-08T12:00:00Z"));
+    assert_eq!(event.observations, 2);
+}
+
+#[test]
+fn an_incomplete_listing_does_not_close_an_event() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let http = closed();
+    run_with(
+        &config,
+        &stage,
+        |_, _| Err(Error::new("revision_not_found", "gone")),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    run_with(
+        &config,
+        &stage,
+        |repo, _| {
+            let mut partial = resolution_for(repo, REVISION);
+            partial.inventory.complete = false;
+            Ok(partial)
+        },
+        &io(&http, "http://127.0.0.1:1", NOW + 60, None),
+    )
+    .unwrap();
+    assert!(crate::vault::status(&config).unwrap().upstream[0].open);
 }

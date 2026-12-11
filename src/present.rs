@@ -476,12 +476,17 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
         ));
     }
     for event in &status.upstream {
-        let since = event.first_seen.get(..10).unwrap_or(&event.first_seen);
         let state = if event.open {
-            format!("{} since {since}", upstream_words(&event.kind))
+            format!(
+                "{} since {}",
+                upstream_words(&event.kind),
+                day(&event.first_seen)
+            )
         } else {
-            let back = event.cleared_at.as_deref().unwrap_or_default();
-            format!("served again {}", back.get(..10).unwrap_or(back))
+            format!(
+                "served again {}",
+                day(event.cleared_at.as_deref().unwrap_or_default())
+            )
         };
         lines.push(field(
             columns,
@@ -489,15 +494,24 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
             &crate::runtime::terminal_field(&format!(
                 "{} @ {}  {state}",
                 event.repo_id,
-                short_id(&event.requested_revision)
+                revision_label(&event.requested_revision)
             )),
+        ));
+        lines.push(field(
+            columns,
+            "seen",
+            &format!(
+                "last {}, {}",
+                day(&event.last_seen),
+                plural(event.observations, "observation", "observations")
+            ),
         ));
         lines.push(field(columns, "protected", &protected_words(event)));
     }
     let unreplicated = status
         .upstream
         .iter()
-        .any(|event| event.open && event.local_copies > 0 && event.replicas == 0);
+        .any(|event| event.open && event.unreplicated_copies > 0);
     let command = if status
         .volumes
         .iter()
@@ -526,17 +540,32 @@ fn upstream_words(kind: &str) -> &'static str {
 }
 
 fn protected_words(event: &crate::vault::UpstreamEvent) -> String {
-    match (event.local_copies, event.replicas) {
-        (0, _) => "no local copy was kept".into(),
-        (copies, 0) => format!(
-            "{}, no replica; add a second copy",
-            plural(copies, "local copy", "local copies")
-        ),
-        (copies, replicas) => format!(
-            "{}, {}",
-            plural(copies, "local copy", "local copies"),
-            plural(replicas, "replica", "replicas")
-        ),
+    if event.local_copies == 0 {
+        return "no local copy was kept".into();
+    }
+    let copies = plural(event.local_copies, "local copy", "local copies");
+    let replicas = plural(event.replicas, "replica", "replicas");
+    if event.unreplicated_copies > 0 {
+        format!(
+            "{copies}, {replicas}; {} without a second copy",
+            event.unreplicated_copies
+        )
+    } else {
+        format!("{copies}, {replicas}")
+    }
+}
+
+/// The date part of a `YYYY-MM-DDTHH:MM:SSZ` time.
+fn day(time: &str) -> &str {
+    time.get(..10).unwrap_or(time)
+}
+
+/// A commit is shortened; a branch or tag name is shown whole so two names stay distinct.
+fn revision_label(revision: &str) -> String {
+    if revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+        short_id(revision)
+    } else {
+        revision.to_owned()
     }
 }
 
