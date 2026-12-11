@@ -180,6 +180,24 @@ fn one_watch(
             "this revision was rejected, so nothing was fetched".into(),
         ));
     }
+    if let Some(held) = preserved(config, &proposal)? {
+        let detail = if held == plan_id {
+            "the revision is already sealed".to_owned()
+        } else {
+            format!(
+                "the revision is already preserved under plan {}; a settings change does not need a new copy",
+                &held[..12]
+            )
+        };
+        return Ok(entry(
+            repo_id,
+            requested,
+            Some(resolved_revision),
+            Some(plan_id),
+            "unchanged",
+            detail,
+        ));
+    }
     if sealed(config, &plan_id)? {
         return Ok(entry(
             repo_id,
@@ -306,6 +324,18 @@ fn report(period_start: String, charged_bytes: u64, entries: Vec<WatchEntry>) ->
         workspace_bytes: None,
         entries,
     }
+}
+
+fn preserved(config: &Config, proposal: &review::Proposal) -> Result<Option<String>> {
+    let catalog = open_catalog(config, false)?;
+    let source = &proposal.review.inventory.source;
+    let paths: Vec<&str> = proposal
+        .review
+        .selected_files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    super::adoption::preserved_as(&catalog, &source.repo_id, &source.resolved_revision, &paths)
 }
 
 fn sealed(config: &Config, plan_id: &str) -> Result<bool> {

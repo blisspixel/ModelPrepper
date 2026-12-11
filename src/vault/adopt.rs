@@ -465,6 +465,42 @@ pub(crate) fn manifest_from_tree(root: &Path, files: &[SourceFile]) -> Result<St
     serde_json::to_string(&entries).map_err(|error| Error::new("output_failed", error.to_string()))
 }
 
+/// The plan id of a custody record that holds exactly this file set of this
+/// repository commit, if any. A commit pins each file's bytes, so a review that
+/// differs only in policy (for example a raised quota) is the same content.
+pub(crate) fn preserved_as(
+    catalog: &super::Catalog,
+    repo: &str,
+    revision: &str,
+    paths: &[&str],
+) -> Result<Option<String>> {
+    let mut statement = catalog
+        .db
+        .prepare("SELECT plan_id, manifest FROM custody WHERE repo_id=?1 AND resolved_revision=?2 ORDER BY plan_id")
+        .map_err(super::db)?;
+    let rows = statement
+        .query_map(rusqlite::params![repo, revision], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(super::db)?;
+    for row in rows {
+        let (plan_id, manifest) = row.map_err(super::db)?;
+        let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&manifest) else {
+            continue;
+        };
+        let held: std::collections::BTreeSet<&str> = entries
+            .iter()
+            .filter_map(|entry| entry.get("path").and_then(serde_json::Value::as_str))
+            .collect();
+        let wanted: std::collections::BTreeSet<&str> = paths.iter().copied().collect();
+        // The same selection only: a different file set of one commit is its own copy.
+        if !wanted.is_empty() && wanted == held {
+            return Ok(Some(plan_id));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn recorded_manifest(catalog: &super::Catalog, plan_id: &str) -> Result<Option<String>> {
     use rusqlite::OptionalExtension;
     catalog

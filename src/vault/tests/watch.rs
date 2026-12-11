@@ -1240,6 +1240,32 @@ fn unrelated_config_edits_preserve_grants_and_sealed_status_while_policy_drop_is
     );
     let rendered = crate::present::render_watch(&dropped_report, false, 120);
     assert!(rendered.contains("grant was dropped"), "{rendered}");
+
+    // Raising the quota and weekly cap changes the policy digest and so the plan id,
+    // but the same commit and file set is still the preserved copy.
+    let mut raised = config.clone();
+    raised.storage.max_stored_bytes *= 2;
+    raised.transfer.max_transfer_bytes_per_period *= 2;
+    let after = run_with(
+        &raised,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert!(after.ok);
+    assert_eq!(after.entries[0].action, "unchanged");
+    let new_plan = after.entries[0].plan_id.clone().unwrap();
+    assert_ne!(new_plan, plan);
+    assert!(
+        after.entries[0].detail.contains("already preserved"),
+        "{}",
+        after.entries[0].detail
+    );
+    crate::vault::decide(&raised, &new_plan, crate::vault::Decision::Approved).unwrap();
+    let refused = crate::vault::fetch(&raised, &new_plan, &stage).unwrap_err();
+    assert_eq!(refused.code, "already_preserved");
+    assert_eq!(count(&raised, "SELECT COUNT(*) FROM custody"), 1);
 }
 
 fn keep_copy(config: &crate::Config, repo: &str, plan: &str) {

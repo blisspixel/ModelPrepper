@@ -312,6 +312,7 @@ fn next_for(error: &Error) -> String {
             "modelprepper decide --config <file> --plan <id> --decision approve".into()
         }
         "grant_blocked" => "modelprepper proposals show --config <file> --plan <id>".into(),
+        "already_preserved" => "modelprepper status --config <file>".into(),
         "revision_outside_bounds" => {
             "a selected file is larger than one ranged download allows; this revision cannot be fetched".into()
         }
@@ -2876,6 +2877,7 @@ mod tests {
             "invalid_version",
             "unsupported_platform",
             "revision_outside_bounds",
+            "already_preserved",
             "writer_busy",
             "confirmation_required",
             "no_stable_release",

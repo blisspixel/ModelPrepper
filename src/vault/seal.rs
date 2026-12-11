@@ -441,6 +441,29 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
             "fetch requires an approved source review; run decide --decision approve",
         ));
     }
+    {
+        let source = &proposal.review.inventory.source;
+        let paths: Vec<&str> = proposal
+            .review
+            .selected_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        if let Some(held) = super::adoption::preserved_as(
+            &catalog,
+            &source.repo_id,
+            &source.resolved_revision,
+            &paths,
+        )? && held != plan_id
+        {
+            return Err(Error::new(
+                "already_preserved",
+                format!(
+                    "this commit and file set is already preserved under plan {held}; nothing to fetch"
+                ),
+            ));
+        }
+    }
     let status = report(&catalog, config)?;
     let volume = status
         .volumes
