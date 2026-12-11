@@ -22,6 +22,7 @@ usage: prepare-guest.sh --data-device DEVICE [options]
   --mountpoint PATH      data mountpoint (default /srv/model-data)
   --account NAME         unprivileged vault account (default modelprepper)
   --state PATH           config, catalog and stage directory (default /var/lib/modelprepper)
+  --intake-owner USER    let USER write incoming/ and the vault account read it (default: vault account)
   --binary PATH          install this executable as /usr/local/bin/modelprepper
   --units DIR            install DIR/modelprepper-vault.{service,timer} with the data UUID filled in
   -h, --help             show this help
@@ -38,6 +39,7 @@ format=0
 mountpoint=/srv/model-data
 account=modelprepper
 state=/var/lib/modelprepper
+intake_owner=
 binary=
 units=
 
@@ -48,6 +50,7 @@ while [ $# -gt 0 ]; do
 	--mountpoint) mountpoint=${2:?}; shift 2 ;;
 	--account) account=${2:?}; shift 2 ;;
 	--state) state=${2:?}; shift 2 ;;
+	--intake-owner) intake_owner=${2:?}; shift 2 ;;
 	--binary) binary=${2:?}; shift 2 ;;
 	--units) units=${2:?}; shift 2 ;;
 	-h | --help) usage; exit 0 ;;
@@ -112,7 +115,13 @@ if ! id "$account" >/dev/null 2>&1; then
 fi
 install -d -o "$account" -g "$account" -m 0700 "$state"
 install -d -o "$account" -g "$account" -m 0700 "$mountpoint/vault"
-install -d -o "$account" -g "$account" -m 0750 "$mountpoint/incoming"
+if [ -n "$intake_owner" ]; then
+	id "$intake_owner" >/dev/null 2>&1 || die "no such user: $intake_owner"
+	# setgid keeps new intake files in the vault account's group so adoption can read them.
+	install -d -o "$intake_owner" -g "$account" -m 2750 "$mountpoint/incoming"
+else
+	install -d -o "$account" -g "$account" -m 0750 "$mountpoint/incoming"
+fi
 
 if [ -n "$binary" ]; then
 	"$binary" --version >/dev/null || die "$binary does not run"
@@ -126,7 +135,7 @@ if [ -n "$units" ]; then
 	install -m 0644 "$units/modelprepper-vault.timer" /etc/systemd/system/modelprepper-vault.timer
 	chmod 0644 /etc/systemd/system/modelprepper-vault.service
 	systemctl daemon-reload
-	systemd-analyze verify /etc/systemd/system/modelprepper-vault.service /etc/systemd/system/modelprepper-vault.timer
+	systemd-analyze verify --generators=yes /etc/systemd/system/modelprepper-vault.service /etc/systemd/system/modelprepper-vault.timer
 fi
 
 cat <<EOF
