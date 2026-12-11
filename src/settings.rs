@@ -479,6 +479,25 @@ pub fn view(config_path: &Path, located: &Config, stored_bytes: Option<u64>) -> 
 
 /// Change one setting in the config file, keeping its comments and layout.
 /// The whole new file is validated before an atomic replace.
+/// Resolve the nearest existing ancestor so a symlinked temp root or a
+/// Windows verbatim prefix compares equal to the located paths.
+fn resolved(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(current) {
+            return rest.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (current.parent(), current.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                current = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
     let key = find_key(name)?;
     let text = crate::cli::read_text(config_path)?;
@@ -540,12 +559,12 @@ pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
     let after = Config::parse(&updated)?;
     if key.kind == Kind::Folder {
         let located = crate::vault::locate(&after, config_path)?;
-        let stage = located.stage_dir();
-        if crate::config::paths_overlap(&stage, &located.catalog_path)
+        let stage = resolved(&located.stage_dir());
+        if crate::config::paths_overlap(&stage, &resolved(&located.catalog_path))
             || located
                 .volumes
                 .iter()
-                .any(|volume| crate::config::paths_overlap(&stage, &volume.path))
+                .any(|volume| crate::config::paths_overlap(&stage, &resolved(&volume.path)))
         {
             return Err(Error::new(
                 "unsafe_staging_path",
