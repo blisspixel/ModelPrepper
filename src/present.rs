@@ -88,8 +88,12 @@ fn display_path(path: &std::path::Path) -> String {
     }
 }
 
-fn plural(count: usize, singular: &str, plural: &str) -> String {
-    if count == 1 {
+fn plural<N: PartialEq + From<u8> + std::fmt::Display>(
+    count: N,
+    singular: &str,
+    plural: &str,
+) -> String {
+    if count == N::from(1) {
         format!("1 {singular}")
     } else {
         format!("{count} {plural}")
@@ -471,12 +475,51 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
             ),
         ));
     }
+    for event in &status.upstream {
+        let state = if event.open {
+            format!(
+                "{} since {}",
+                upstream_words(&event.kind),
+                day(&event.first_seen)
+            )
+        } else {
+            format!(
+                "served again {}",
+                day(event.cleared_at.as_deref().unwrap_or_default())
+            )
+        };
+        lines.push(field(
+            columns,
+            "upstream",
+            &crate::runtime::terminal_field(&format!(
+                "{} @ {}  {state}",
+                event.repo_id,
+                revision_label(&event.requested_revision)
+            )),
+        ));
+        lines.push(field(
+            columns,
+            "seen",
+            &format!(
+                "last {}, {}",
+                day(&event.last_seen),
+                plural(event.observations, "observation", "observations")
+            ),
+        ));
+        lines.push(field(columns, "protected", &protected_words(event)));
+    }
+    let unreplicated = status
+        .upstream
+        .iter()
+        .any(|event| event.open && event.unreplicated_copies > 0);
     let command = if status
         .volumes
         .iter()
         .any(|volume| volume.state != "mounted")
     {
         "reconnect the disk, then modelprepper status --config <file>"
+    } else if unreplicated {
+        "modelprepper replica --config <file> --plan <id> --volume <label>"
     } else if status.preserved.is_empty() {
         "modelprepper resolve --repo <org/model>"
     } else {
@@ -484,6 +527,46 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
     };
     lines.push(next_line(color, columns, command));
     lines.join("\n")
+}
+
+/// Plain words for a recorded upstream event kind.
+fn upstream_words(kind: &str) -> &'static str {
+    match kind {
+        "repository_unavailable" => "not found or private",
+        "revision_missing" => "revision not found",
+        "access_restricted" => "gated or private",
+        _ => "unavailable",
+    }
+}
+
+fn protected_words(event: &crate::vault::UpstreamEvent) -> String {
+    if event.local_copies == 0 {
+        return "no local copy was kept".into();
+    }
+    let copies = plural(event.local_copies, "local copy", "local copies");
+    let replicas = plural(event.replicas, "replica", "replicas");
+    if event.unreplicated_copies > 0 {
+        format!(
+            "{copies}, {replicas}; {} without a second copy",
+            event.unreplicated_copies
+        )
+    } else {
+        format!("{copies}, {replicas}")
+    }
+}
+
+/// The date part of a `YYYY-MM-DDTHH:MM:SSZ` time.
+fn day(time: &str) -> &str {
+    time.get(..10).unwrap_or(time)
+}
+
+/// A commit is shortened; a branch or tag name is shown whole so two names stay distinct.
+fn revision_label(revision: &str) -> String {
+    if revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+        short_id(revision)
+    } else {
+        revision.to_owned()
+    }
 }
 
 pub fn render_config_created(path: &std::path::Path, color: bool, columns: usize) -> String {
@@ -917,6 +1000,17 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
                     columns,
                     "detail",
                     &crate::runtime::terminal_field(&entry.detail),
+                ));
+            }
+            if let (Some(kind), Some(copies)) = (entry.upstream_event, entry.protected_copies) {
+                lines.push(field(
+                    columns,
+                    "upstream",
+                    &format!(
+                        "{} recorded  {} protected",
+                        upstream_words(kind),
+                        plural(copies, "local copy", "local copies")
+                    ),
                 ));
             }
         }
@@ -2306,6 +2400,7 @@ mod tests {
             }],
             preserved: Vec::new(),
             replicas: Vec::new(),
+            upstream: Vec::new(),
         };
         let text = render_status(&status, false, 80);
         assert!(
@@ -2579,6 +2674,7 @@ mod tests {
                 volume_label: "primary".into(),
             }],
             replicas: Vec::new(),
+            upstream: Vec::new(),
         };
         let blocked_text = render_status(&blocked, true, 40);
         assert!(blocked_text.contains("offline"), "{blocked_text}");

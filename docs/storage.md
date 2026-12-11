@@ -6,7 +6,7 @@ The active SQLite catalog lives on a local filesystem of the single writer host.
 
 Do not place the active WAL database on a mounted network share. [SQLite documents this limitation](https://www.sqlite.org/wal.html). Use its [backup API](https://www.sqlite.org/backup.html) for consistent database backups rather than copying only a live database file.
 
-Implemented on-disk layout (current prototype, catalog schema 7):
+Implemented on-disk layout (current prototype, catalog schema 8):
 
 ```text
 catalog/

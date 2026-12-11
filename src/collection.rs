@@ -288,7 +288,14 @@ pub struct CollectionCustodyEntry {
 }
 
 /// Reasons a stored entry is not retired. The last reason is always the missing approval.
-pub(crate) fn retirement_blocks(custody_rows: u64, dependents: u64) -> Vec<&'static str> {
+///
+/// `upstream` is `Some(true)` while a recorded upstream loss is open and `Some(false)`
+/// after a later watch saw the source again. A copy stays protected either way.
+pub(crate) fn retirement_blocks(
+    custody_rows: u64,
+    dependents: u64,
+    upstream: Option<bool>,
+) -> Vec<&'static str> {
     let mut blocks = Vec::new();
     if custody_rows == 0 {
         blocks.push("no sealed copy");
@@ -297,6 +304,11 @@ pub(crate) fn retirement_blocks(custody_rows: u64, dependents: u64) -> Vec<&'sta
     }
     if dependents > 0 {
         blocks.push("declared dependents");
+    }
+    match upstream {
+        Some(true) => blocks.push("upstream unavailable"),
+        Some(false) => blocks.push("upstream was unavailable"),
+        None => {}
     }
     blocks.push("retirement is not approved");
     blocks
@@ -1342,6 +1354,30 @@ fn parse_ceiling(value: &toml::Value) -> Result<CategoryCeiling> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upstream_record_is_a_reason_to_keep_a_copy_before_the_approval() {
+        assert_eq!(
+            retirement_blocks(1, 0, Some(true)),
+            vec![
+                "last sealed copy",
+                "upstream unavailable",
+                "retirement is not approved"
+            ]
+        );
+        assert_eq!(
+            retirement_blocks(2, 1, Some(false)),
+            vec![
+                "declared dependents",
+                "upstream was unavailable",
+                "retirement is not approved"
+            ]
+        );
+        assert_eq!(
+            retirement_blocks(2, 0, None),
+            vec!["retirement is not approved"]
+        );
+    }
     use clap::Parser;
 
     fn listed(body: &str) -> String {
@@ -2467,7 +2503,7 @@ base_revision = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
         let version: u32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         let entries: i64 = connection
             .query_row("SELECT COUNT(*) FROM collection_entries", [], |row| {
                 row.get(0)
@@ -2655,7 +2691,7 @@ base_revision = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         assert_eq!(show(&config, "kept").unwrap().entries.len(), 1);
         assert_eq!(
             show(&config, "offline coding").unwrap_err().code,

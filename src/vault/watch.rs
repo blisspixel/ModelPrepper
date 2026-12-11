@@ -1,7 +1,7 @@
 //! One bounded pass over the configured watches.
 //! A new commit becomes a new plan. Older revisions stay. A fetch happens only
 //! inside a current grant and the configured UTC-week byte ceiling.
-use super::{grant, open_catalog, review, seal};
+use super::{grant, open_catalog, review, seal, upstream};
 use crate::{Config, Error, Result, hub::Resolution, transfer::KernelSocketBuffers};
 use rusqlite::OptionalExtension;
 use serde::Serialize;
@@ -43,6 +43,11 @@ pub struct WatchEntry {
     pub plan_id: Option<String>,
     pub action: &'static str,
     pub detail: String,
+    /// Set when the publisher itself reported the repository or revision unavailable.
+    /// A transport or server failure leaves this null.
+    pub upstream_event: Option<&'static str>,
+    /// Local copies of this repository kept protected by that event. Null without one.
+    pub protected_copies: Option<u64>,
 }
 
 pub fn run_watches(config: &Config, stage: &Path) -> Result<WatchReport> {
@@ -106,14 +111,23 @@ fn one_watch(
     let resolved = match resolve(&watch.repo_id, &watch.revision) {
         Ok(resolved) => resolved,
         Err(error) => {
-            return Ok(entry(
-                repo_id,
-                requested,
-                None,
-                None,
-                source_action(&error)?,
-                error.message,
-            ));
+            let action = source_action(&error)?;
+            let mut failed = entry(repo_id, requested, None, None, action, error.message);
+            if let Some(kind) = upstream::kind_for(error.code) {
+                failed.upstream_event = Some(kind);
+                // Recording is best effort: a busy or unready catalog keeps this entry
+                // and the rest of the pass, and the next pass records it again.
+                match record_event(config, watch, kind, &failed.detail, io.now) {
+                    Ok(copies) => failed.protected_copies = Some(copies),
+                    Err(error) => {
+                        failed.detail = format!(
+                            "{}; the upstream event was not recorded ({})",
+                            failed.detail, error.code
+                        );
+                    }
+                }
+            }
+            return Ok(failed);
         }
     };
     let resolved_revision = resolved.inventory.source.resolved_revision.clone();
@@ -141,6 +155,7 @@ fn one_watch(
             .iter()
             .find(|volume| volume.label == config.storage.default_volume)
             .ok_or_else(|| Error::new("invalid_config", "default volume not found"))?;
+        upstream::clear(&catalog, &canonical(watch)?, &watch.revision, io.now)?;
         let available = volume.available_bytes.ok_or_else(|| {
             Error::new(
                 "volume_unavailable",
@@ -213,6 +228,23 @@ fn one_watch(
     ))
 }
 
+/// The stored repository spelling, so events match custody rows.
+fn canonical(watch: &crate::config::Watch) -> Result<String> {
+    crate::validation::normalize_repo(&watch.repo_id)
+}
+
+fn record_event(
+    config: &Config,
+    watch: &crate::config::Watch,
+    kind: &str,
+    detail: &str,
+    now: u64,
+) -> Result<u64> {
+    let repo_id = canonical(watch)?;
+    let catalog = open_catalog(config, false)?;
+    upstream::record(&catalog, &repo_id, &watch.revision, kind, detail, now)
+}
+
 fn source_action(error: &Error) -> Result<&'static str> {
     Ok(match error.code {
         "revision_not_found" => "source_missing",
@@ -242,6 +274,8 @@ fn entry(
         plan_id,
         action,
         detail,
+        upstream_event: None,
+        protected_copies: None,
     }
 }
 
@@ -428,7 +462,7 @@ pub(super) fn week_start(unix_secs: i64) -> String {
 }
 
 /// Howard Hinnant's `civil_from_days`. `days` is the day count since 1970-01-01.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+pub(super) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
