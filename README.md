@@ -4,7 +4,7 @@
 
 **Keep the models you care about on disks you control.**
 
-> In [1933](https://encyclopedia.ushmm.org/content/en/article/book-burning), Germany's new regime burned books to control what people could read and think. Today, the knowledge of millions of writers, scientists, and programmers is compressed into open AI models, and it can be gated, licensed away, or deleted far more quietly than a bonfire. ModelPrepper is a library for the age of AI: find, verify, and keep the models that carry human knowledge, so no one can burn them.
+> The knowledge of millions of writers, scientists, and programmers is now compressed into open AI models, and it can be gated, licensed away, or deleted quietly. ModelPrepper is a library for the age of AI: find, verify, and keep the models that carry human knowledge, on disks you own.
 
 ModelPrepper is a native command-line tool that keeps complete, verified copies of open-weight AI models on your own disks, so they stay usable if a publisher disappears, a host changes its terms, or access is restricted. It needs no account, sends no telemetry, and runs without Python, Docker, a GPU, or a server.
 
