@@ -1,0 +1,657 @@
+//! Exercise the real native installer offline, without changing the user PATH.
+//!
+//! `install.sh` runs on Linux and macOS, `install.ps1` on Windows. Each case
+//! packages a fresh archive into its own folder under `target/`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::archive::{TarEntry, TarKind, ZipEntry, tar_gz, zip};
+use crate::package::{ENTRY_LIMIT, package, sha256, sha512};
+use crate::run::Output;
+use crate::{Result, ensure, io};
+
+const WINDOWS: bool = cfg!(windows);
+
+struct Case {
+    binary: PathBuf,
+    version: String,
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    destination: PathBuf,
+    archive: PathBuf,
+    digest: String,
+    executable: PathBuf,
+}
+
+impl Case {
+    fn new(binary: &Path, version: &str) -> Result<Self> {
+        let target = crate::root().join("target");
+        fs::create_dir_all(&target).map_err(io(target.display()))?;
+        // Stay inside the workspace on restricted developer machines.
+        let temp = tempfile::Builder::new()
+            .prefix("installer-test-")
+            .tempdir_in(&target)
+            .map_err(io("temporary folder"))?;
+        let root = temp.path().to_path_buf();
+        let destination = root.join("bin with spaces");
+        let (archive, digest) = package(binary, &format!("v{version}"), &root.join("release"))?;
+        let executable = destination.join(if WINDOWS {
+            "modelprepper.exe"
+        } else {
+            "modelprepper"
+        });
+        Ok(Self {
+            binary: binary.to_path_buf(),
+            version: version.to_owned(),
+            _temp: temp,
+            root,
+            destination,
+            archive,
+            digest,
+            executable,
+        })
+    }
+
+    fn install_with(&self, archive: &Path, digest: &str, version: &str) -> Result<Output> {
+        let script = crate::root().join(if WINDOWS { "install.ps1" } else { "install.sh" });
+        let mut command = if WINDOWS {
+            let mut command = Command::new("powershell");
+            command
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&script)
+                .arg("-NoPath")
+                .arg("-InstallDir")
+                .arg(&self.destination)
+                .args(["-Version", version, "-ArchivePath"])
+                .arg(archive)
+                .args(["-Sha256", digest]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command
+                .arg(&script)
+                .arg("--install-dir")
+                .arg(&self.destination)
+                .args(["--version", version, "--archive"])
+                .arg(archive)
+                .args(["--sha256", digest]);
+            command
+        };
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            command.env(name, &self.root);
+        }
+        crate::run::capture(&mut command, Duration::from_secs(30))
+    }
+
+    fn install(&self) -> Result<Output> {
+        self.install_with(&self.archive, &self.digest, &format!("v{}", self.version))
+    }
+
+    fn install_archive(&self, bytes: &[u8], name: &str) -> Result<Output> {
+        let path = self.root.join(name);
+        fs::write(&path, bytes).map_err(io(path.display()))?;
+        self.install_with(&path, &sha256(bytes), &format!("v{}", self.version))
+    }
+
+    fn installed(&self) -> Result<()> {
+        let result = self.install()?;
+        ensure!(result.ok(), "install failed: {}", result.stderr);
+        Ok(())
+    }
+
+    fn raw(&self, args: &[&str]) -> Result<Output> {
+        crate::run::capture(
+            Command::new(&self.executable)
+                .arg("--json")
+                .args(args)
+                .current_dir(&self.root),
+            Duration::from_secs(30),
+        )
+    }
+
+    fn cli(&self, args: &[&str]) -> Result<Value> {
+        let output = self.raw(args)?;
+        ensure!(output.ok(), "{args:?}: {}", output.stderr);
+        serde_json::from_str(&output.stdout).map_err(|e| format!("{args:?}: {e}"))
+    }
+
+    fn leftovers(&self) -> Result<Vec<String>> {
+        Ok(fs::read_dir(&self.destination)
+            .map_err(io(self.destination.display()))?
+            .filter_map(|entry| {
+                entry
+                    .ok()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+            })
+            .filter(|name| name.starts_with(".modelprepper"))
+            .collect())
+    }
+
+    fn rename(&self, from: &str, to: &str) -> Result<()> {
+        fs::rename(self.root.join(from), self.root.join(to)).map_err(io(from))
+    }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>> {
+    fs::read(path).map_err(io(path.display()))
+}
+
+fn installs_and_upgrades_without_touching_configuration(case: &Case) -> Result<()> {
+    case.installed()?;
+    ensure!(read(&case.executable)? == read(&case.binary)?);
+    ensure!(
+        read(&case.destination.join("modelprepper.LICENSE"))?
+            == read(&crate::root().join("LICENSE"))?
+    );
+    let config = case.destination.join("config.toml");
+    fs::write(&config, "retain me").map_err(io("config"))?;
+    case.installed()?;
+    ensure!(read(&config)? == b"retain me");
+    ensure!(case.leftovers()?.is_empty(), "{:?}", case.leftovers());
+    Ok(())
+}
+
+fn installed_cli_runs_a_first_offline_vault_plan(case: &Case) -> Result<()> {
+    case.installed()?;
+    let config = "first-vault.toml";
+    case.cli(&[
+        "config",
+        "init",
+        "--output",
+        config,
+        "--catalog",
+        "catalog",
+        "--volume",
+        "models",
+    ])?;
+    case.cli(&["config", "check", "--config", config])?;
+    let initialized = case.cli(&["init", "--config", config])?;
+    let status = case.cli(&["status", "--config", config])?;
+    ensure!(status["vault_id"] == initialized["vault_id"], "{status}");
+    ensure!(status["volumes"][0]["state"] == "mounted", "{status}");
+    let inventory = crate::root().join("tests/fixtures/inventory.json");
+    let plan = case.cli(&[
+        "plan",
+        "--config",
+        config,
+        "--inventory",
+        &inventory.to_string_lossy(),
+        "--available-bytes",
+        "500000000000",
+    ])?;
+    ensure!(plan["payload_bytes"] == 5504, "{plan}");
+    ensure!(plan["transfer_authorized"] == false, "{plan}");
+    ensure!(plan["workspace_bytes"].is_null(), "{plan}");
+    let blockers = plan["blockers"].as_array().cloned().unwrap_or_default();
+    ensure!(
+        blockers.iter().any(|b| b == "local_inventory_untrusted"),
+        "{plan}"
+    );
+    let preserved = case.cli(&["status", "--config", config])?;
+    ensure!(
+        preserved["preserved"].as_array().is_some_and(Vec::is_empty),
+        "{preserved}"
+    );
+    Ok(())
+}
+
+fn installed_cli_recovers_from_the_backup_volume_alone(case: &Case) -> Result<()> {
+    case.installed()?;
+    let config = "vault.toml";
+    case.cli(&[
+        "config",
+        "init",
+        "--output",
+        config,
+        "--catalog",
+        "catalog",
+        "--volume",
+        "primary",
+    ])?;
+    let config_path = case.root.join(config);
+    let text =
+        crate::container::small_reserve(&fs::read_to_string(&config_path).map_err(io(config))?);
+    fs::write(
+        &config_path,
+        text + "\n[[volumes]]\nlabel = \"backup\"\npath = \"backup\"\n",
+    )
+    .map_err(io(config))?;
+    case.cli(&["init", "--config", config])?;
+    let incoming = case.root.join("incoming");
+    fs::create_dir(&incoming).map_err(io("incoming"))?;
+    fs::write(incoming.join("weights.txt"), b"native recovery fixture").map_err(io("weights"))?;
+    let revision = "a".repeat(40);
+    let custody = case.cli(&[
+        "import",
+        "--config",
+        config,
+        "--path",
+        "incoming",
+        "--repo",
+        "local/fixture",
+        "--revision",
+        &revision,
+        "--volume",
+        "primary",
+    ])?;
+    let plan = custody["plan_id"].as_str().ok_or("no plan_id")?.to_owned();
+    case.cli(&[
+        "replica", "--config", config, "--plan", &plan, "--volume", "backup",
+    ])?;
+    for path in ["primary", "incoming"] {
+        case.rename(path, &format!("unavailable-{path}"))?;
+    }
+    let verified = case.cli(&[
+        "verify-sealed",
+        "--config",
+        config,
+        "--plan",
+        &plan,
+        "--volume",
+        "backup",
+    ])?;
+    ensure!(verified["matched"] == true, "{verified}");
+    ensure!(verified["copy_kind"] == "replica", "{verified}");
+    let receipt = case.cli(&[
+        "catalog-backup",
+        "--config",
+        config,
+        "--output",
+        "snapshot.sqlite3",
+    ])?;
+    let snapshot = read(&case.root.join("snapshot.sqlite3"))?;
+    ensure!(receipt["sha256"] == sha256(&snapshot).as_str(), "{receipt}");
+    ensure!(receipt["size_bytes"] == snapshot.len() as u64, "{receipt}");
+    case.rename("catalog", "unavailable-catalog")?;
+
+    let recovery = "recovery.toml";
+    case.cli(&[
+        "config",
+        "init",
+        "--output",
+        recovery,
+        "--catalog",
+        "fresh-catalog",
+        "--volume",
+        "backup",
+    ])?;
+    let path = case.root.join(recovery);
+    let text = fs::read_to_string(&path).map_err(io(recovery))?;
+    fs::write(&path, text.replace("\"primary\"", "\"backup\"")).map_err(io(recovery))?;
+    case.rename("backup", "detached-backup")?;
+    let unavailable = case.raw(&["rebuild", "--config", recovery])?;
+    ensure!(!unavailable.ok());
+    let error: Value = serde_json::from_str(&unavailable.stderr).map_err(|e| e.to_string())?;
+    ensure!(
+        error["error"]["code"] == "volume_identity_missing",
+        "{error}"
+    );
+    ensure!(!case.root.join("fresh-catalog/catalog.sqlite3").exists());
+    ensure!(!case.root.join("backup").exists());
+    case.rename("detached-backup", "backup")?;
+    let rebuilt = case.cli(&["rebuild", "--config", recovery])?;
+    ensure!(
+        rebuilt["custody_count"] == 1 && rebuilt["replica_count"] == 0,
+        "{rebuilt}"
+    );
+    ensure!(
+        rebuilt["damaged"].as_array().is_some_and(Vec::is_empty),
+        "{rebuilt}"
+    );
+    ensure!(
+        rebuilt["conflicts"].as_array().is_some_and(Vec::is_empty),
+        "{rebuilt}"
+    );
+    ensure!(rebuilt["approvals_transferred"] == false, "{rebuilt}");
+    let status = case.cli(&["status", "--config", recovery])?;
+    let recovered = &status["preserved"][0];
+    ensure!(recovered["plan_id"] == plan.as_str(), "{status}");
+    ensure!(recovered["provenance"] == "local-baseline", "{status}");
+    let report = case.cli(&["verify-sealed", "--config", recovery, "--plan", &plan])?;
+    ensure!(report["matched"] == true, "{report}");
+    ensure!(
+        report["copy_kind"] == "custody" && report["volume_label"] == "backup",
+        "{report}"
+    );
+    let payload = case
+        .root
+        .join("backup/preserved/local/fixture")
+        .join(&revision)
+        .join("weights.txt");
+    fs::write(&payload, b"damaged").map_err(io("payload"))?;
+    let damaged = case.raw(&["verify-sealed", "--config", recovery, "--plan", &plan])?;
+    ensure!(!damaged.ok());
+    let damaged: Value = serde_json::from_str(&damaged.stdout).map_err(|e| e.to_string())?;
+    ensure!(damaged["matched"] == false, "{damaged}");
+    let partial = case.raw(&["rebuild", "--config", recovery])?;
+    ensure!(!partial.ok());
+    let report: Value = serde_json::from_str(&partial.stdout).map_err(|e| e.to_string())?;
+    ensure!(
+        report["status"] == "partial" && report["ok"] == false,
+        "{report}"
+    );
+    ensure!(
+        report["damaged"].as_array().is_some_and(|d| !d.is_empty()),
+        "{report}"
+    );
+    ensure!(
+        report["unconfirmed_copies"] == serde_json::json!([format!("backup:{plan}")]),
+        "{report}"
+    );
+    ensure!(report["custody_count"] == 1, "{report}");
+    for name in ["catalog", "primary", "incoming"] {
+        ensure!(!case.root.join(name).exists(), "{name} reappeared");
+    }
+    Ok(())
+}
+
+fn checksum_mismatch_retains_previous_binary(case: &Case) -> Result<()> {
+    case.installed()?;
+    let before = read(&case.executable)?;
+    let result = case.install_with(
+        &case.archive,
+        &"0".repeat(64),
+        &format!("v{}", case.version),
+    )?;
+    ensure!(!result.ok());
+    ensure!(
+        result.stderr.to_lowercase().contains("checksum mismatch"),
+        "{}",
+        result.stderr
+    );
+    ensure!(read(&case.executable)? == before);
+    Ok(())
+}
+
+fn wrong_version_and_bad_arguments_do_not_install(case: &Case) -> Result<()> {
+    for version in ["v999.0.0", "bad/version"] {
+        ensure!(
+            !case
+                .install_with(&case.archive, &case.digest, version)?
+                .ok(),
+            "{version}"
+        );
+        ensure!(!case.executable.exists());
+    }
+    ensure!(
+        !case
+            .install_with(&case.archive, "bad", &format!("v{}", case.version))?
+            .ok()
+    );
+    Ok(())
+}
+
+fn archive_paths_and_extra_entries_are_rejected(case: &Case) -> Result<()> {
+    let wrong = if WINDOWS {
+        "other.exe"
+    } else {
+        "modelprepper.exe"
+    };
+    for entry in ["../escape", wrong] {
+        let (bytes, name) = if WINDOWS {
+            let file = ZipEntry {
+                name: entry,
+                data: b"not an executable",
+                mode: 0o100644,
+                deflate: false,
+            };
+            (zip(&[file]), "bad.zip")
+        } else {
+            (
+                tar_gz(vec![TarEntry::file(entry, b"bad", 0o644)]).map_err(io("tar"))?,
+                "bad.tar.gz",
+            )
+        };
+        ensure!(!case.install_archive(&bytes, name)?.ok(), "{entry}");
+        ensure!(!case.executable.exists());
+        ensure!(!case.root.join("escape").exists());
+    }
+    Ok(())
+}
+
+fn packaging_refuses_to_replace_existing_release_asset(case: &Case) -> Result<()> {
+    let before = read(&case.archive)?;
+    let manifest =
+        fs::read_to_string(case.root.join("release/SHA512SUMS")).map_err(io("SHA512SUMS"))?;
+    ensure!(
+        manifest == format!("{}  {}\n", sha512(&before), crate::file_name(&case.archive)),
+        "{manifest}"
+    );
+    let again = package(
+        &case.binary,
+        &format!("v{}", case.version),
+        &case.root.join("release"),
+    );
+    ensure!(
+        again.as_ref().is_err_and(|e| e.contains("exists")),
+        "{again:?}"
+    );
+    ensure!(read(&case.archive)? == before);
+    Ok(())
+}
+
+fn linked_archive_entries_are_rejected_before_extraction(case: &Case) -> Result<()> {
+    let (bytes, name) = if WINDOWS {
+        let entries = [
+            ZipEntry {
+                name: "modelprepper.exe",
+                data: b"../escape",
+                mode: 0o120777,
+                deflate: false,
+            },
+            ZipEntry {
+                name: "LICENSE",
+                data: b"fixture",
+                mode: 0o100644,
+                deflate: false,
+            },
+        ];
+        (zip(&entries), "linked.zip")
+    } else {
+        let entries = vec![
+            TarEntry {
+                name: "modelprepper",
+                mode: 0o777,
+                kind: TarKind::Symlink {
+                    target: "../escape",
+                },
+            },
+            TarEntry::file("LICENSE", b"fixture", 0o644),
+        ];
+        (tar_gz(entries).map_err(io("tar"))?, "linked.tar.gz")
+    };
+    ensure!(!case.install_archive(&bytes, name)?.ok());
+    ensure!(!case.executable.exists());
+    Ok(())
+}
+
+fn extra_archive_entries_are_rejected(case: &Case) -> Result<()> {
+    let (bytes, name) = if WINDOWS {
+        let binary = read(&case.binary)?;
+        let entries = [
+            ZipEntry {
+                name: "modelprepper.exe",
+                data: &binary,
+                mode: 0o100755,
+                deflate: false,
+            },
+            ZipEntry {
+                name: "LICENSE",
+                data: b"fixture",
+                mode: 0o100644,
+                deflate: false,
+            },
+            ZipEntry {
+                name: "extra",
+                data: b"unexpected",
+                mode: 0o100644,
+                deflate: false,
+            },
+        ];
+        (zip(&entries), "extra.zip")
+    } else {
+        let entries = ["modelprepper", "LICENSE", "extra"]
+            .into_iter()
+            .map(|entry| TarEntry::file(entry, b"bad", 0o644))
+            .collect();
+        (tar_gz(entries).map_err(io("tar"))?, "extra.tar.gz")
+    };
+    ensure!(!case.install_archive(&bytes, name)?.ok());
+    ensure!(!case.executable.exists());
+    Ok(())
+}
+
+fn truncated_archive_retains_previous_installation(case: &Case) -> Result<()> {
+    case.installed()?;
+    let before = read(&case.executable)?;
+    let truncated = read(&case.archive)?[..100].to_vec();
+    let result = case.install_archive(&truncated, &crate::file_name(&case.archive))?;
+    ensure!(!result.ok());
+    ensure!(read(&case.executable)? == before);
+    ensure!(case.leftovers()?.is_empty(), "{:?}", case.leftovers());
+    Ok(())
+}
+
+fn oversized_entries_are_rejected_before_installation(case: &Case) -> Result<()> {
+    let binary = read(&case.binary)?;
+    let limit = usize::try_from(ENTRY_LIMIT).expect("fits");
+    let bytes = if WINDOWS {
+        let mut license = vec![0u8; limit];
+        license.push(b'x');
+        zip(&[
+            ZipEntry {
+                name: "modelprepper.exe",
+                data: &binary,
+                mode: 0o100755,
+                deflate: true,
+            },
+            ZipEntry {
+                name: "LICENSE",
+                data: &license,
+                mode: 0o100644,
+                deflate: true,
+            },
+        ])
+    } else {
+        let zeros = std::io::Read::take(std::io::repeat(0), ENTRY_LIMIT + 1);
+        tar_gz(vec![
+            TarEntry::file("modelprepper", &binary, 0o755),
+            TarEntry {
+                name: "LICENSE",
+                mode: 0o644,
+                kind: TarKind::File {
+                    size: ENTRY_LIMIT + 1,
+                    data: Box::new(zeros),
+                },
+            },
+        ])
+        .map_err(io("tar"))?
+    };
+    let result = case.install_archive(&bytes, &crate::file_name(&case.archive))?;
+    ensure!(!result.ok());
+    ensure!(result.stderr.contains("128 MiB"), "{}", result.stderr);
+    ensure!(!case.executable.exists());
+    Ok(())
+}
+
+fn destination_file_collision_does_not_replace_user_data(case: &Case) -> Result<()> {
+    fs::write(&case.destination, b"unrelated user data").map_err(io("destination"))?;
+    ensure!(!case.install()?.ok());
+    ensure!(read(&case.destination)? == b"unrelated user data");
+    Ok(())
+}
+
+type Test = fn(&Case) -> Result<()>;
+
+const TESTS: [(&str, Test); 12] = [
+    (
+        "installs_and_upgrades_without_touching_configuration",
+        installs_and_upgrades_without_touching_configuration,
+    ),
+    (
+        "installed_cli_runs_a_first_offline_vault_plan",
+        installed_cli_runs_a_first_offline_vault_plan,
+    ),
+    (
+        "installed_cli_recovers_from_the_backup_volume_alone",
+        installed_cli_recovers_from_the_backup_volume_alone,
+    ),
+    (
+        "checksum_mismatch_retains_previous_binary",
+        checksum_mismatch_retains_previous_binary,
+    ),
+    (
+        "wrong_version_and_bad_arguments_do_not_install",
+        wrong_version_and_bad_arguments_do_not_install,
+    ),
+    (
+        "archive_paths_and_extra_entries_are_rejected",
+        archive_paths_and_extra_entries_are_rejected,
+    ),
+    (
+        "packaging_refuses_to_replace_existing_release_asset",
+        packaging_refuses_to_replace_existing_release_asset,
+    ),
+    (
+        "linked_archive_entries_are_rejected_before_extraction",
+        linked_archive_entries_are_rejected_before_extraction,
+    ),
+    (
+        "extra_archive_entries_are_rejected",
+        extra_archive_entries_are_rejected,
+    ),
+    (
+        "truncated_archive_retains_previous_installation",
+        truncated_archive_retains_previous_installation,
+    ),
+    (
+        "oversized_entries_are_rejected_before_installation",
+        oversized_entries_are_rejected_before_installation,
+    ),
+    (
+        "destination_file_collision_does_not_replace_user_data",
+        destination_file_collision_does_not_replace_user_data,
+    ),
+];
+
+pub fn main(binary: &Path) -> Result<()> {
+    let binary = fs::canonicalize(binary).map_err(io(binary.display()))?;
+    let output = Command::new(&binary)
+        .arg("--version")
+        .output()
+        .map_err(io(binary.display()))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = text
+        .split_whitespace()
+        .nth(1)
+        .ok_or("binary printed no version")?
+        .to_owned();
+    let mut failures = Vec::new();
+    for (name, test) in TESTS {
+        let outcome = Case::new(&binary, &version).and_then(|case| test(&case));
+        match outcome {
+            Ok(()) => println!("{name} ... ok"),
+            Err(error) => {
+                println!("{name} ... FAILED");
+                failures.push(format!("{name}: {error}"));
+            }
+        }
+    }
+    if failures.is_empty() {
+        println!("{} installer checks passed.", TESTS.len());
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}

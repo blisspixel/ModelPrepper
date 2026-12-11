@@ -77,7 +77,7 @@ The repository includes a reviewable [system service](../deploy/systemd/modelpre
 
 When the VM is ready, the administrator must create the unprivileged account and intended directories, install the reviewed native executable at `/usr/local/bin/modelprepper`, substitute the recorded filesystem UUID, and review storage limits and watches. Initialize the vault explicitly as that account after the mount check. The template does not initialize a missing disk. Add any separately approved extra volume to both configuration and writable service paths. Do not run this system timer alongside the per-user timer from `schedule install`.
 
-Before installing, run `python3 scripts/check-service-units.py --binary <linux-binary>`. It verifies temporary copies with `systemd-analyze verify`, installs nothing, and starts nothing. On the actual guest, inspect the edited units, verify again, run one supervised pass, inspect `systemctl status modelprepper-vault.service` and `journalctl -u modelprepper-vault.service`, then explicitly enable the timer only after the mount/restart drill passes. A failed source or transfer now makes `watch` exit nonzero and keeps its per-source report. Proposals and budget pauses remain normal results. Timer activation does not create approvals, discover candidates or qualify unattended admission.
+Before installing, run `cargo xtask check-units --binary <linux-binary>`. It verifies temporary copies with `systemd-analyze verify`, installs nothing, and starts nothing. On the actual guest, inspect the edited units, verify again, run one supervised pass, inspect `systemctl status modelprepper-vault.service` and `journalctl -u modelprepper-vault.service`, then explicitly enable the timer only after the mount/restart drill passes. A failed source or transfer now makes `watch` exit nonzero and keeps its per-source report. Proposals and budget pauses remain normal results. Timer activation does not create approvals, discover candidates or qualify unattended admission.
 
 ## Optional container package
 
@@ -87,7 +87,7 @@ Build from the repository root on a Linux Docker Engine:
 
 ```sh
 docker build --file deploy/container/Dockerfile --tag modelprepper-local .
-python3 scripts/test-container.py --image modelprepper-local
+cargo xtask test-container --image modelprepper-local
 ```
 
 The fixture uses tiny synthetic bytes, fresh temporary bind mounts, no network, a read-only root filesystem, no capabilities and the invoking user's UID/GID. Every CLI process is a new container. It exercises baseline import, replica, catalog backup and backup-only rebuild without the original state or primary mounted, then refuses a changed marker. Its directories share one underlying host filesystem. This is packaging/restart evidence, not an independent-media or offline-inference drill.
@@ -144,10 +144,10 @@ For an existing seal or an imported baseline, run `replica --config ... --plan .
 
 On Linux, run `scripts/test-headless-linux.sh target/release/modelprepper` to rehearse the handoff with 17 synthetic bytes in a fresh temporary directory. This developer drill uses Bubblewrap with unprivileged namespaces, jq and the SQLite CLI. The intake process sees only the writable incoming tree, the consumer sees a read-only published revision, and the recovery process sees only the backup volume and a fresh catalog. An additional 4 MiB tmpfs isolates the full-disk and two-file retry cases from host storage. Each process has its own network namespace. The fixture checks the catalog backup, hashes the recovered bytes, and verifies the new catalog contains zero grants. It needs no VM, torrent client, weights or inference runtime. Its two temporary directories share one underlying filesystem.
 
-To run the same handoff with an external client, pass the path to an installed aria2c as the second argument. This optional Linux drill also requires Python 3.
+To run the same handoff with an external client, pass the path to an installed aria2c as the second argument and the built xtask binary (`cargo build --package xtask`, then `target/debug/xtask`) as the third. The xtask binary serves the torrent web seed inside the sandbox.
 
 ```sh
-scripts/test-headless-linux.sh target/release/modelprepper "$(command -v aria2c)"
+scripts/test-headless-linux.sh target/release/modelprepper "$(command -v aria2c)" target/debug/xtask
 ```
 
 A private, single-piece torrent points at a 17-byte HTTP web seed on the namespace's loopback interface. The client reads an empty incoming directory and can reach only that fixture server. The drill disables peer discovery and trackers, sets seeding time to zero, checks the completed bytes and waits for the client to exit before import. The vault records `local-baseline`. The same script then checks the replica and rebuilds from the backup. This exercises a real client handoff without contacting PirateFace, Hugging Face or a public swarm. [aria2 BitTorrent options](https://aria2.github.io/manual/en/html/aria2c.html#bittorrent-specific-options)

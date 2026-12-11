@@ -9,6 +9,9 @@ repository = "https://github.com/blisspixel/ModelPrepper"
 readme = "README.md"
 publish = false
 
+[workspace]
+members = [".", "xtask"]
+
 [dependencies]
 clap = { version = "4.5", default-features = false, features = ["derive", "std", "help", "usage", "error-context", "wrap_help"] }
 serde = { version = "1", features = ["derive"] }

@@ -4,27 +4,29 @@
 
 This repository contains the Rust vault foundation, public-source inspection, persisted source reviews/rejection, offline preview planning, installer scripts, and design documents. Tests cover ownership/migration, disk substitution, initialization recovery, source-review persistence/pagination, pinned metadata, rights evidence, shard closure, HTTP failures, byte integrity, CLI behavior, offline installer failures/upgrades, offline readiness preflight, ranged seals, replicas, catalog rebuild, and one bounded watch pass. Approval records a grant and rejection cancels it; fixtures cover both. `schedule` preview, install, and remove are covered with an injected host runner. A live timer is not enabled. Linux CI also verifies the prepared system service units without installing them and exercises the optional container with tiny network-disabled intake and replica-only recovery fixtures. Those checks do not qualify a VM deployment or independent physical media. `collection preview` reads a local file, records a representation name, category names, a category ceiling, a declared base, an evaluation attribution, an evidence statement, and a provenance statement without applying them, lists a repeated base without merging it, and does not contact a publisher. `collection store` writes that list into catalog schema 7 and `collection show` reads it back. `collection list` pages the stored names in name order and does not rank them. `collection remove` deletes that stored name and does not delete archived revisions. `collection custody` counts catalog rows with the same repository and revision text and does not hash or download them. A 40-character lowercase hex revision is labeled `commit`. Any other accepted revision is labeled `name`. The label is not a resolution. When every matching manifest records `size_bytes` and those totals agree, the report shows that sum. A missing manifest or disagreeing totals stay unmeasured. `collection custody` charges a written category ceiling only when every entry that names it has `measured_bytes`. The same measured total can count toward each category that entry names. An unmeasured entry is left out, a partial sum is not reported, and no size is invented. Preview, store, and show still leave `applied` false. `discover` searches the reviewed source catalog for an explicit role, status, or source id. Matches stay in catalog order. It does not rank them, contact a network, or approve a transfer. The `[discovery] enabled = false` sketch is not a command. `collection select` keeps stored entries whose category, representation, or evaluation text matches exactly. Stored order is kept. `evaluation_value` is not a score, and `ranked` stays false. `verify-sealed` hashes one custody plan with the existing file hash. A directory symlink is not followed. Other plans are not read. `collection custody` does not become a rehash. Nothing is downloaded. `collection export` writes that stored list to a new schema 1 file and does not change the catalog. `collection diff` compares one schema 1 file with the stored list and does not change either. A failed replace leaves the previous list in place. `collection custody` lists the matching plan ids in plan id order. A replica row is not listed. Nothing is dropped or merged. Each listed plan names its stored volume and its own manifest total when that manifest parses. Disagreeing plans stay listed. Nothing is retired. Each listed plan counts replica rows with that plan id. Other entries in the same stored list that name this repository and revision as a declared base are counted as dependents. A replica row is not a custody plan. Counting them does not retire a copy. Each entry names why it is not retired. No sealed copy, the last sealed copy, and declared dependents are named when they apply. Retirement is not approved, and nothing is retired.
 
-Development Node tooling is not a dependency of the planned native product.
-
-Run the current checks with Node 24 or newer:
+Repository tooling is Rust, in the [xtask](../xtask/) crate. None of it ships in the product. Run the documentation checks with:
 
 ```text
-npm ci --ignore-scripts
-npm run check
+rumdl check .
+cargo xtask check-links
+cargo xtask check-captures
+node --test tests/omarchy-presence.test.mjs
 ```
 
-The single CI workflow runs native checks on Linux x64/ARM64, macOS ARM64/Intel, and Windows x64, and documentation checks on Linux, macOS and Windows, with separate coverage and dependency jobs. Its aggregate Main checks job passes only when every required job succeeds. Node tests cover local-link validation and Rust coverage-gate behavior. Capture fingerprints and image/output hashes are checked without regenerating screenshots. External URLs and Markdown anchors are excluded from automatic link checking; reference-style links are not currently parsed. Online research links are reviewed during research rather than fetched on every CI run.
+rumdl 0.4.2 is the Markdown linter. Node 24 or newer is needed only for the optional Omarchy widget, which is JavaScript because Omarchy plugins are.
+
+The single CI workflow runs native checks on Linux x64/ARM64, macOS ARM64/Intel, and Windows x64, and documentation checks on Linux, macOS and Windows, with separate coverage and dependency jobs. Its aggregate Main checks job passes only when every required job succeeds. `cargo test --workspace` covers the xtask link checker, coverage gate, release packaging and assembly. Capture fingerprints and image/output hashes are checked without regenerating screenshots. External URLs and Markdown anchors are excluded from automatic link checking; reference-style links are not currently parsed. Online research links are reviewed during research rather than fetched on every CI run.
 
 Linux ARM64 CI uses the Ubuntu 26.04 runner. Intel macOS uses the [current standard macOS 26 runner](https://github.blog/changelog/2026-02-26-macos-26-is-now-generally-available-for-github-hosted-runners/); Apple Silicon uses `macos-latest`. The earlier Ubuntu 24.04 ARM64 trial passed Rust tests and the release build, but its host policy refused Bubblewrap loopback setup (`RTM_NEWADDR: Operation not permitted`). That is not a failed model transfer. The isolated handoff fixture remains required on the selected runner with its user, network and mount namespaces and dropped capabilities intact. An operator needs a host that permits that namespace setup to run this optional developer drill. The native application does not use Bubblewrap. See [Ubuntu namespace mediation](https://ubuntu.com/blog/ubuntu-23-10-restricted-unprivileged-user-namespaces).
 
-CI caches pinned tool binaries for coverage and dependency checks, plus registry archives for native builds. Only trusted main pushes populate these caches. A cold run and its warm rerun took 1,121 and 793 aggregate job seconds at the same revision, with all three native installer jobs and both coverage gates exercised on each run. [Timing and cache-size measurements](https://github.com/blisspixel/ModelPrepper/issues/82#issuecomment-6965006105)
+CI caches pinned tool binaries for coverage, dependency and Markdown checks, plus registry archives for native builds. Only trusted main pushes populate these caches. A cold run and its warm rerun took 1,121 and 793 aggregate job seconds at the same revision, with all three native installer jobs and both coverage gates exercised on each run. [Timing and cache-size measurements](https://github.com/blisspixel/ModelPrepper/issues/82#issuecomment-6965006105)
 
 Rust checks:
 
 ```text
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 cargo build --locked --release
 cargo audit
 cargo deny check
@@ -34,7 +36,7 @@ Line and branch coverage use a separate pinned nightly toolchain because cargo-l
 
 ```text
 cargo +nightly-2026-11-09 llvm-cov --locked --branch --json --output-path target/coverage.json --ignore-filename-regex 'tests[\\/]' --fail-under-lines 80
-node scripts/check-rust-coverage.mjs target/coverage.json
+cargo xtask check-coverage target/coverage.json
 ```
 
 Install cargo-llvm-cov 0.9.1 and the nightly llvm-tools-preview component for that development-only check. The gate requires real line and branch measurements of at least 80%; it rejects an empty branch report. Tests are excluded from the coverage denominator, while the entire owned src tree, including the CLI, remains included.

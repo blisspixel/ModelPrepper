@@ -53,20 +53,22 @@ Work here may come from several agent tools, and sessions can end partway throug
 Toolchain: pinned in [rust-toolchain.toml](rust-toolchain.toml). Do not restate the version here.
 
 ```text
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 cargo build --locked --release
-python scripts/test-installers.py --binary target/release/modelprepper.exe
-ruff check scripts/package-native-release.py scripts/test-installers.py tests/fixtures/torrent-webseed.py scripts/check-service-units.py scripts/test-container.py
-ruff format --check scripts/package-native-release.py scripts/test-installers.py tests/fixtures/torrent-webseed.py scripts/check-service-units.py scripts/test-container.py
-npm ci --ignore-scripts
-npm run check
+cargo xtask test-installers --binary target/release/modelprepper.exe
+cargo xtask check-links
+cargo xtask check-captures
+rumdl check .
+node --test tests/omarchy-presence.test.mjs
 cargo audit
 cargo deny check
 ```
 
-Use `target/release/modelprepper` for installer tests on Linux and macOS. When source under `src/`, `Cargo.toml`, `Cargo.lock`, or `resources/licenses/` changes, regenerate captures with `python scripts/capture-cli.py` and verify with `npm run check:captures`.
+Use `target/release/modelprepper` for installer tests on Linux and macOS. When source under `src/`, `Cargo.toml`, `Cargo.lock`, or `resources/licenses/` changes, regenerate captures with `cargo xtask capture` and verify with `cargo xtask check-captures`.
+
+Keep the repository to Rust. Tooling goes in [xtask](xtask/); shell and PowerShell only for the installers and short CI glue. The Omarchy widget is the one JavaScript exception. Do not add Python, Node packages, or another language.
 
 ## Repository gates
 

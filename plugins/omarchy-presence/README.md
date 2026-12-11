@@ -51,7 +51,7 @@ The refresh interval is 60 seconds. The snapshot is stale at 120 seconds. The ag
 
 ## Checks
 
-Node evaluates `Model.js` directly, including the mounted, offline, missing-marker, replaced-disk, writer-busy, invalid, malformed, missing-executable, hostile-path, timeout, stale, and config-change fixtures. Those tests assert the launched arguments. They do not assert that `status` itself skips SQLite journal bookkeeping. That limit is in [contracts](../../docs/contracts.md).
+Node evaluates `Model.js` directly (`node --test tests/omarchy-presence.test.mjs`), including the mounted, offline, missing-marker, replaced-disk, writer-busy, invalid, malformed, missing-executable, hostile-path, timeout, stale, and config-change fixtures. Those tests assert the launched arguments. They do not assert that `status` itself skips SQLite journal bookkeeping. That limit is in [contracts](../../docs/contracts.md).
 
 The source passes Omarchy manifest validation and Qt 6.12 `qmllint -W 0` with the Omarchy shell exposed as the `qs` import root. Both checks run without installing the plugin. In an Omarchy development checkout, point the QML import directory at a parent containing `qs/Ui` and `qs/Commons`.
 
