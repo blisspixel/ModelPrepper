@@ -194,7 +194,7 @@ pub enum ReviewCommand {
         #[command(subcommand)]
         command: ProposalCommand,
     },
-    /// Record a final review decision. Transfer approval is not available yet.
+    /// Approve or reject a saved review. Approval lets fetch and watch download it.
     Decide {
         /// Path to the vault configuration file.
         #[arg(long)]
@@ -202,7 +202,7 @@ pub enum ReviewCommand {
         /// Exact plan id from proposals list.
         #[arg(long)]
         plan: String,
-        /// approve or reject. Approval stays blocked until transfer is qualified.
+        /// approve (record a grant so fetch and watch may download) or reject.
         #[arg(long, value_enum)]
         decision: DecisionChoice,
     },

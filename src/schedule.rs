@@ -1230,7 +1230,6 @@ mod tests {
         );
         assert!(text.contains("preview"), "{text}");
         assert!(text.contains(&report.preview), "{text}");
-        assert!(text.contains("still blocked"), "{text}");
     }
 
     fn write_config(dir: &Path) -> (PathBuf, PathBuf) {

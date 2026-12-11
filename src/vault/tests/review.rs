@@ -66,16 +66,6 @@ fn reviews_survive_restarts_bind_identity_and_retain_final_decisions() {
             .volume_id,
         initialize(&config).unwrap().volumes[0].volume_id
     );
-    assert_eq!(
-        decide(&config, &first.plan_id, Decision::Approved)
-            .unwrap_err()
-            .code,
-        "transfer_backend_unqualified"
-    );
-    assert_eq!(
-        show_proposal(&config, &first.plan_id).unwrap().decision,
-        Decision::Pending
-    );
     let rejected = decide(&config, &first.plan_id, Decision::Rejected).unwrap();
     assert!(rejected.decided_at.is_some());
     assert_eq!(

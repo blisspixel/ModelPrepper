@@ -352,9 +352,7 @@ fn next_for(error: &Error) -> String {
         | "unsupported_platform" => {
             "check published tags at GitHub Releases or build from source".into()
         }
-        "transfer_backend_unqualified" => {
-            "approval stays blocked until transfer bounds and accounting qualify".into()
-        }
+        "proposal_rejected" => "modelprepper propose --config <file> --repo <org/model>".into(),
         "writer_busy" => "wait for the other ModelPrepper process to finish, then retry".into(),
         "confirmation_required" => "rerun in a terminal or pass --yes".into(),
         "no_stable_release" | "prerelease_rejected" => {
@@ -776,7 +774,6 @@ pub fn render_seal(seal: &crate::vault::Seal, color: bool, columns: usize) -> St
             &format!("{}, text kept with the copy", seal.license_id),
         ),
         field(columns, "provenance", seal.provenance),
-        field(columns, "approval", "still blocked"),
         next_line(
             color,
             columns,
@@ -811,7 +808,6 @@ pub fn render_replica(replica: &crate::vault::Replica, color: bool, columns: usi
         field(columns, "replica", &display_path(&replica.path)),
         field(columns, "provenance", &replica.provenance),
         field(columns, "failure domain", replica.failure_domain),
-        field(columns, "approval", "still blocked"),
         next_line(
             color,
             columns,
@@ -933,7 +929,6 @@ pub fn render_import(
         ),
         field(columns, "path", &display_path(&imported.path)),
         field(columns, "provenance", imported.provenance),
-        field(columns, "approval", "still blocked"),
     ];
     if let Some(plan) = &imported.consistent_with {
         lines.insert(
@@ -1015,12 +1010,16 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
             }
         }
     }
-    lines.push(field(columns, "approval", "still blocked"));
-    lines.push(next_line(
-        color,
-        columns,
-        "modelprepper status --config <file>",
-    ));
+    let proposed = report
+        .entries
+        .iter()
+        .any(|entry| entry.action == "proposed");
+    let command = if proposed {
+        "modelprepper decide --config <file> --plan <id> --decision approve"
+    } else {
+        "modelprepper status --config <file>"
+    };
+    lines.push(next_line(color, columns, command));
     lines.join("\n")
 }
 
@@ -1118,7 +1117,6 @@ pub fn render_schedule(
     if !report.preview.is_empty() {
         lines.push(field(columns, "preview", &report.preview));
     }
-    lines.push(field(columns, "approval", "still blocked"));
     let next = match report.action.as_str() {
         "preview" => {
             "modelprepper schedule install --config <file> --stage <dir> --preview <digest>"
@@ -1232,7 +1230,6 @@ pub fn render_collection(
             ),
         ));
     }
-    lines.push(field(columns, "approval", "still blocked"));
     let next = match (report.supported, report.action) {
         (false, "store") => "this schema is not stored",
         (true, "removed") => "archived revisions stay",
@@ -1273,7 +1270,6 @@ pub fn render_collection_list(
     if let Some(after) = &page.next_after {
         lines.push(field(columns, "after", after));
     }
-    lines.push(field(columns, "approval", "still blocked"));
     let next = if page.collections.is_empty() {
         "modelprepper collection store --config <file> --file <file>"
     } else {
@@ -1542,7 +1538,6 @@ pub fn render_collection_custody(
         ));
         lines.push(field(columns, "blocked", &entry.blocks.join(", ")));
     }
-    lines.push(field(columns, "approval", "still blocked"));
     lines.push(next_line(
         color,
         columns,
@@ -1581,7 +1576,6 @@ pub fn render_collection_diff(
     if !report.changed.is_empty() {
         lines.push(field(columns, "changed", &report.changed.join(", ")));
     }
-    lines.push(field(columns, "approval", "still blocked"));
     let next = if !report.supported {
         "this schema is not compared"
     } else if report.matches {
@@ -1601,7 +1595,6 @@ pub fn render_collection_export(
     let mut lines = vec![verdict(color, columns, YELLOW, "exported", "  offline")];
     lines.push(field(columns, "name", &report.name));
     lines.push(field(columns, "file", &display_path(&report.path)));
-    lines.push(field(columns, "approval", "still blocked"));
     lines.push(next_line(
         color,
         columns,

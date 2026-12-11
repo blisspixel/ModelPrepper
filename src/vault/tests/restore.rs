@@ -7,7 +7,7 @@ use crate::{
     },
     plan::{Blocker, digest},
     transfer::KernelSocketBuffers,
-    vault::{Decision, PROVENANCE_RANGED_HTTPS, initialize, status},
+    vault::{PROVENANCE_RANGED_HTTPS, initialize, status},
 };
 use std::{
     fs,
@@ -291,13 +291,6 @@ fn replica_and_rebuild_restore_one_revision_with_the_hub_unreachable() {
             .unwrap()
             .code,
         "replica_same_volume"
-    );
-    assert_eq!(
-        crate::vault::decide(&config, &proposal.plan_id, Decision::Approved)
-            .err()
-            .unwrap()
-            .code,
-        "transfer_backend_unqualified"
     );
     delete_catalog(&config);
     let rebuilt = rebuild(&config).unwrap();
@@ -688,7 +681,6 @@ fn replica_refuses_a_tree_that_is_not_the_sealed_revision() {
     let replica_text = crate::present::render_replica(&copied, true, 40);
     assert!(replica_text.contains("replicated"), "{replica_text}");
     assert!(replica_text.contains("unlabeled"), "{replica_text}");
-    assert!(replica_text.contains("still blocked"), "{replica_text}");
 
     let dest = copied.path.join("modelprepper-bundle.json");
     let saved = fs::read(&dest).unwrap();
@@ -853,7 +845,6 @@ fn import_keeps_a_baseline_only_when_the_tree_and_the_row_agree() {
     let none_text = crate::present::render_import(&imported, false, 80);
     assert!(none_text.contains("imported"), "{none_text}");
     assert!(!none_text.contains("bytes match"), "{none_text}");
-    assert!(none_text.contains("still blocked"), "{none_text}");
 
     let matched = import_baseline(&config, &outside, "local/baseline", &other, "primary").unwrap();
     assert_eq!(

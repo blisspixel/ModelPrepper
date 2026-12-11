@@ -1,7 +1,8 @@
-//! One grant for one source review. It names that review, the measured
+//! One grant for one approved source review. It names that review, the measured
 //! connection bounds, the per-file staging bound, the volume UUID, and the
-//! policy digest. It is deleted when any of those differ. It does not
-//! authorize a transfer and it is not a fetch command.
+//! policy digest. It is deleted when any of those differ or the review is
+//! rejected. `decide --approve` records it; `fetch` and `watch` transfer only
+//! while it is current.
 use super::{db, open_catalog, report, review};
 use crate::{
     Error, Result,
@@ -17,8 +18,8 @@ use serde::{Deserialize, Serialize};
 const DOMAIN: &str = "modelprepper.grant.v1";
 const DOCUMENT_CAP: i64 = 64 * 1024;
 
-/// A recorded grant. `transfer_authorized` is always false. `workspace_bytes`
-/// on the review stays null; the bounds here are this record, not that field.
+/// A recorded grant. `transfer_authorized` is true once its review is approved.
+/// `workspace_bytes` on the review stays null; the bounds here are this record.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Grant {
     pub schema_version: u32,
@@ -63,8 +64,9 @@ struct StoredGrant {
     max_single_get_bytes: u64,
 }
 
-/// Record the current grant for one saved review. The destination disk must be
-/// mounted. A later change of plan, bounds, volume, or policy drops it.
+/// Approve one saved review and record its grant. The destination disk must be
+/// mounted. A later change of plan, bounds, volume, or policy drops the grant;
+/// approving again records a fresh one.
 pub fn record_grant(config: &crate::Config, plan_id: &str) -> Result<Grant> {
     record_grant_with(config, plan_id, measure_kernel_socket_buffers()?)
 }
@@ -80,11 +82,22 @@ pub(crate) fn record_grant_with(
     kernel: KernelSocketBuffers,
 ) -> Result<Grant> {
     let catalog = open_catalog(config, false)?;
-    let proposal = review::load(&catalog, config, plan_id)?;
-    if proposal.decision != review::Decision::Pending {
+    record_in(&catalog, config, plan_id, kernel)
+}
+
+/// Record a grant inside an already open catalog, so approval can commit the
+/// grant and the decision together.
+pub(super) fn record_in(
+    catalog: &super::Catalog,
+    config: &crate::Config,
+    plan_id: &str,
+    kernel: KernelSocketBuffers,
+) -> Result<Grant> {
+    let proposal = review::load(catalog, config, plan_id)?;
+    if proposal.decision == review::Decision::Rejected {
         return Err(Error::new(
-            "proposal_not_pending",
-            "grant requires a pending source review",
+            "proposal_rejected",
+            "this source review was rejected; propose it again to start over",
         ));
     }
     if !proposal.policy_current {
@@ -96,6 +109,8 @@ pub(crate) fn record_grant_with(
     // A file outside the ranged path is refused before other blockers, so the
     // refusal does not depend on how much free space the volume reports.
     let document = document(&proposal, kernel)?;
+    // Stored reviews keep a historical `transfer_backend_unqualified` marker so
+    // their plan ids stay stable. It is not a blocker for approval.
     if proposal
         .review
         .blockers
@@ -104,10 +119,10 @@ pub(crate) fn record_grant_with(
     {
         return Err(Error::new(
             "grant_blocked",
-            "resolve the review blockers before recording a grant",
+            "resolve the review blockers before approving",
         ));
     }
-    let status = report(&catalog, config)?;
+    let status = report(catalog, config)?;
     if status.state != "ready" {
         return Err(Error::new(
             "vault_not_ready",
@@ -125,8 +140,18 @@ pub(crate) fn record_grant_with(
             "connect the configured destination disk with its original identity",
         ));
     }
-    let recorded_at = store(&catalog, plan_id, &document)?;
-    view(&document, recorded_at)
+    // The grant and the approval commit together; neither exists without the other.
+    let transaction = catalog.db.unchecked_transaction().map_err(db)?;
+    let recorded_at = store(catalog, plan_id, &document)?;
+    transaction
+        .execute(
+            "UPDATE proposals SET decision='approved', decided_at=unixepoch()
+             WHERE id=?1 AND decision='pending'",
+            [plan_id],
+        )
+        .map_err(db)?;
+    transaction.commit().map_err(db)?;
+    view(&document, recorded_at, true)
 }
 
 pub(crate) fn current_grant_with(
@@ -148,11 +173,11 @@ pub(crate) fn current_grant_with(
         }
         Err(error) => return Err(error),
     };
-    if proposal.decision != review::Decision::Pending {
+    if proposal.decision == review::Decision::Rejected {
         return drop_grant_with(
             &catalog,
             plan_id,
-            "the grant was dropped because the review decision is no longer pending",
+            "the grant was dropped because the review was rejected",
         );
     }
     if !proposal.policy_current {
@@ -170,7 +195,11 @@ pub(crate) fn current_grant_with(
         );
     }
     let recorded_at = recorded_at(&catalog, plan_id)?;
-    view(&stored, recorded_at)
+    view(
+        &stored,
+        recorded_at,
+        proposal.decision == review::Decision::Approved,
+    )
 }
 
 fn document(proposal: &review::Proposal, kernel: KernelSocketBuffers) -> Result<String> {
@@ -216,7 +245,7 @@ fn document(proposal: &review::Proposal, kernel: KernelSocketBuffers) -> Result<
     })
 }
 
-fn view(document: &str, recorded_at: i64) -> Result<Grant> {
+fn view(document: &str, recorded_at: i64, transfer_authorized: bool) -> Result<Grant> {
     let stored: StoredGrant = serde_json::from_str(document).map_err(|_| {
         Error::new(
             "invalid_grant",
@@ -240,7 +269,7 @@ fn view(document: &str, recorded_at: i64) -> Result<Grant> {
         kernel_receive_bytes: stored.kernel_receive_bytes,
         kernel_send_bytes: stored.kernel_send_bytes,
         max_single_get_bytes: stored.max_single_get_bytes,
-        transfer_authorized: false,
+        transfer_authorized,
         recorded_at,
     })
 }

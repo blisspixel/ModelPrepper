@@ -90,8 +90,8 @@ fn a_grant_names_the_review_bounds_volume_and_policy_and_drops_when_they_change(
     assert_eq!(granted.plan_id, proposal.plan_id);
     assert_eq!(current.kernel_receive_bytes, granted.kernel_receive_bytes);
     assert_eq!(current.kernel_send_bytes, granted.kernel_send_bytes);
-    assert!(!granted.transfer_authorized);
-    assert!(!current.transfer_authorized);
+    assert!(granted.transfer_authorized);
+    assert!(current.transfer_authorized);
     assert_eq!(granted.policy_digest, proposal.review.policy_digest);
     assert_eq!(granted.volume_id, proposal.review.volume_id);
     assert_eq!(
@@ -109,19 +109,10 @@ fn a_grant_names_the_review_bounds_volume_and_policy_and_drops_when_they_change(
         granted.max_single_get_bytes,
         recorded_transfer_buffers().max_single_get_bytes
     );
-    assert_eq!(
-        crate::vault::decide(&config, &proposal.plan_id, Decision::Approved)
-            .err()
-            .unwrap()
-            .code,
-        "transfer_backend_unqualified"
-    );
-    assert_eq!(
-        crate::vault::show_proposal(&config, &proposal.plan_id)
-            .unwrap()
-            .decision,
-        Decision::Pending
-    );
+    let approved = crate::vault::show_proposal(&config, &proposal.plan_id).unwrap();
+    assert_eq!(approved.decision, Decision::Approved);
+    assert!(approved.transfer_authorized);
+    assert!(approved.decided_at.is_some());
 
     let again = record_grant_with(&config, &proposal.plan_id, kernel()).unwrap();
     assert_eq!(
@@ -234,19 +225,78 @@ fn a_grant_is_refused_for_a_blocked_review_or_a_file_outside_the_ranged_path() {
     good_inv.license.status = EvidenceStatus::Matched;
     let saved = save(&config, good_inv);
     record_grant_with(&config, &saved.plan_id, kernel()).unwrap();
-    crate::vault::decide(&config, &saved.plan_id, Decision::Rejected).unwrap();
+    // Rejecting an approved review cancels it and removes the grant at once.
+    let cancelled = crate::vault::decide(&config, &saved.plan_id, Decision::Rejected).unwrap();
+    assert_eq!(cancelled.decision, Decision::Rejected);
+    assert!(!cancelled.transfer_authorized);
     assert_eq!(
         current_grant_with(&config, &saved.plan_id, kernel())
             .err()
             .unwrap()
             .code,
-        "grant_dropped"
+        "grant_not_recorded"
     );
     assert_eq!(
         record_grant_with(&config, &saved.plan_id, kernel())
             .err()
             .unwrap()
             .code,
-        "proposal_not_pending"
+        "proposal_rejected"
+    );
+    assert_eq!(
+        crate::vault::decide(&config, &saved.plan_id, Decision::Approved)
+            .err()
+            .unwrap()
+            .code,
+        "decision_conflict"
+    );
+    // A refused grant leaves the review pending, and nothing is approved.
+    assert_eq!(
+        crate::vault::show_proposal(&config, &blocked.plan_id)
+            .unwrap()
+            .decision,
+        Decision::Pending
+    );
+    assert_eq!(
+        crate::vault::show_proposal(&config, &outside.plan_id)
+            .unwrap()
+            .decision,
+        Decision::Pending
+    );
+}
+
+#[test]
+fn approving_again_refreshes_a_dropped_grant_without_a_new_decision_time() {
+    let (_dir, config) = setup();
+    let mut inventory =
+        Inventory::parse(include_str!("../../../tests/fixtures/inventory.json")).unwrap();
+    inventory.license.status = EvidenceStatus::Matched;
+    let saved = save(&config, inventory);
+    record_grant_with(&config, &saved.plan_id, kernel()).unwrap();
+    let decided = crate::vault::show_proposal(&config, &saved.plan_id)
+        .unwrap()
+        .decided_at;
+    let mut moved = kernel();
+    moved.send_bytes += 1;
+    assert_eq!(
+        current_grant_with(&config, &saved.plan_id, moved)
+            .err()
+            .unwrap()
+            .code,
+        "grant_dropped"
+    );
+    let refreshed = record_grant_with(&config, &saved.plan_id, moved).unwrap();
+    assert!(refreshed.transfer_authorized);
+    assert_eq!(
+        current_grant_with(&config, &saved.plan_id, moved)
+            .unwrap()
+            .plan_id,
+        saved.plan_id
+    );
+    assert_eq!(
+        crate::vault::show_proposal(&config, &saved.plan_id)
+            .unwrap()
+            .decided_at,
+        decided
     );
 }

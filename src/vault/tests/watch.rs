@@ -762,18 +762,16 @@ fn an_interrupted_seal_resumes_without_a_second_charge_or_an_approval() {
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
     assert_eq!(count(&config, "SELECT COUNT(*) FROM period_charges"), 1);
 
-    let error = crate::vault::decide(&config, &plan, crate::vault::Decision::Approved).unwrap_err();
-    assert_eq!(error.code, "transfer_backend_unqualified");
     assert_eq!(
         crate::vault::show_proposal(&config, &plan)
             .unwrap()
             .decision,
-        crate::vault::Decision::Pending
+        crate::vault::Decision::Approved
     );
 }
 
 #[test]
-fn text_names_each_action_and_keeps_approval_blocked() {
+fn text_names_each_action_and_points_at_the_next_step() {
     let empty = WatchReport {
         schema_version: 1,
         ok: true,
@@ -787,7 +785,7 @@ fn text_names_each_action_and_keeps_approval_blocked() {
     let plain = crate::present::render_watch(&empty, false, 80);
     assert!(plain.contains("watched"));
     assert!(plain.contains("nothing fetched"));
-    assert!(plain.contains("still blocked"));
+    assert!(plain.contains("next: modelprepper status"));
     assert!(!plain.contains('\u{1b}'));
     let narrow = crate::present::render_watch(&empty, true, 20);
     assert!(narrow.contains('\u{1b}'));
@@ -837,7 +835,7 @@ fn text_names_each_action_and_keeps_approval_blocked() {
     assert!(text.contains("abcdef01"));
     assert!(text.contains("source_missing"));
     assert!(text.contains("no plan"));
-    assert!(text.contains("still blocked"));
+    assert!(text.contains("next: modelprepper status"));
     let one = WatchReport {
         schema_version: 1,
         ok: false,

@@ -939,7 +939,7 @@ fn an_empty_watch_stays_offline_without_a_vault() {
         .unwrap();
     assert!(text.status.success(), "{text:?}");
     let rendered = String::from_utf8(text.stdout).unwrap();
-    for needle in ["watched", "nothing fetched", "still blocked", "next:"] {
+    for needle in ["watched", "nothing fetched", "next:"] {
         assert!(
             rendered.contains(needle),
             "{needle} missing from {rendered}"

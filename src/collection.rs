@@ -2206,7 +2206,6 @@ revision = \"main\"
         };
         assert!(ok);
         assert!(body.contains("preview"), "{body}");
-        assert!(body.contains("still blocked"), "{body}");
         assert!(
             body.lines().all(|line| line.chars().count() <= 80),
             "{body}"
@@ -3187,7 +3186,6 @@ base_revision = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
         );
         assert!(text.contains("not rehashed  charged"), "{text}");
         assert!(text.contains("not rehashed  not charged"), "{text}");
-        assert!(text.contains("still blocked"), "{text}");
         assert!(
             text.lines().all(|line| line.chars().count() <= 220),
             "{text}"
