@@ -347,6 +347,46 @@ fn unsupported_config_tokenizer_and_weight_choices_stay_unsupported() {
 }
 
 #[test]
+fn a_large_weight_index_has_its_own_bounded_ceiling() {
+    // Large mixture-of-experts releases publish indices well above 2 MiB.
+    let shards = [
+        "model-00001-of-00002.safetensors",
+        "model-00002-of-00002.safetensors",
+    ];
+    // About 70 bytes per entry, so 40,000 entries is roughly 2.7 MiB.
+    let weight_map = (0..40_000)
+        .map(|n| {
+            (
+                format!("model.layers.{n}.mlp.experts.weight"),
+                json!(shards[n % 2]),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    let bytes = serde_json::to_vec(&json!({ "weight_map": weight_map })).unwrap();
+    assert!(bytes.len() as u64 > METADATA_LIMIT);
+    let (mut meta, config) = document();
+    let siblings = meta["siblings"].as_array_mut().unwrap();
+    siblings.remove(3);
+    siblings.extend([
+        sibling("model-00001-of-00002.safetensors", b"a"),
+        sibling("model-00002-of-00002.safetensors", b"b"),
+        sibling("model.safetensors.index.json", &bytes),
+    ]);
+    let resolved = inspect(
+        &meta,
+        vec![licenses::MIT.as_bytes().to_vec(), config.clone(), bytes],
+    )
+    .unwrap();
+    assert_eq!(resolved.inventory.layout, "transformers-safetensors-v1");
+
+    let last = meta["siblings"].as_array().unwrap().len() - 1;
+    meta["siblings"][last]["size"] = json!(WEIGHT_INDEX_LIMIT + 1);
+    let error = inspect(&meta, vec![licenses::MIT.as_bytes().to_vec(), config]).unwrap_err();
+    assert_eq!(error.code, "metadata_too_large");
+    assert!(error.message.contains("weight index"));
+}
+
+#[test]
 fn shard_indices_must_close_exactly_over_the_selected_weight_set() {
     for (index, supported, error) in [
         (

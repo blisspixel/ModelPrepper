@@ -17,6 +17,10 @@ use std::collections::BTreeSet;
 use url::Url;
 
 const METADATA_LIMIT: u64 = 2 * 1024 * 1024;
+/// A sharded weight index lists every tensor name. Large mixture-of-experts
+/// releases publish indices of 5 to 20 MiB, so the index has its own bounded
+/// ceiling. Every other metadata file stays at `METADATA_LIMIT`.
+const WEIGHT_INDEX_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 pub struct Resolution {
@@ -284,11 +288,23 @@ fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<R
 }
 
 fn fetch_file(http: &Http, base: &str, source: &Source, file: &SourceFile) -> Result<Vec<u8>> {
-    if file.size_bytes > METADATA_LIMIT {
-        return Err(Error::new(
-            "metadata_too_large",
-            "metadata file exceeds 2 MiB limit",
-        ));
+    fetch_bounded(http, base, source, file, METADATA_LIMIT)
+}
+
+fn fetch_bounded(
+    http: &Http,
+    base: &str,
+    source: &Source,
+    file: &SourceFile,
+    limit: u64,
+) -> Result<Vec<u8>> {
+    if file.size_bytes > limit {
+        let message = if limit == WEIGHT_INDEX_LIMIT {
+            "weight index exceeds 64 MiB limit"
+        } else {
+            "metadata file exceeds 2 MiB limit"
+        };
+        return Err(Error::new("metadata_too_large", message));
     }
     let mut segments = source.repo_id.split('/').collect::<Vec<_>>();
     segments.extend(["resolve", &source.resolved_revision]);
@@ -447,7 +463,7 @@ fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<bo
         .iter()
         .find(|f| f.path == "model.safetensors.index.json");
     if let Some(index) = index {
-        let bytes = fetch_file(http, base, &inventory.source, index)?;
+        let bytes = fetch_bounded(http, base, &inventory.source, index, WEIGHT_INDEX_LIMIT)?;
         let index: Value = serde_json::from_slice(&bytes)
             .map_err(|_| Error::new("invalid_layout", "weight index is invalid JSON"))?;
         let Some(map) = index.get("weight_map").and_then(Value::as_object) else {
