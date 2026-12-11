@@ -4,7 +4,7 @@
 
 **Keep the models you care about on disks you control.**
 
-> A library for the age of AI: find, verify, and keep the models that carry human knowledge, so no one can burn them.
+> In 1933, Germany's new regime burned books to control what people could read and think. Today, the knowledge of millions of writers, scientists, and programmers is compressed into open AI models, and it can be gated, licensed away, or deleted far more quietly than a bonfire. ModelPrepper is a library for the age of AI: find, verify, and keep the models that carry human knowledge, so no one can burn them.
 
 ModelPrepper is a native Rust utility being built for personal preservation of open-weight AI models. Its goal is complete, verified copies that remain inspectable when a publisher disappears, a host changes its terms, or access is restricted.
 
