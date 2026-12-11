@@ -1,5 +1,5 @@
-ready  vault 4ef0d210
-  primary  mounted  ext4  30.1 GB (28.1 GiB) free
-  path  /home/prepper/.cache/capture-tmp/modelprepper-demo-gkbm_6bj/models
+ready  vault ef462047
+  primary  mounted  ext4  30.4 GB (28.3 GiB) free
+  path  /home/prepper/.cache/capture-tmp/modelprepper-demo-wumv3v1x/models
   preserved  none yet
 next: modelprepper resolve --repo <org/model>
