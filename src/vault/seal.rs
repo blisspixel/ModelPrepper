@@ -34,7 +34,7 @@ pub enum SealStop {
     BeforeCatalog,
 }
 
-/// One published revision. `transfer_authorized` stays false and `workspace_bytes` stays null.
+/// One published revision of an approved review. `workspace_bytes` stays null.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Seal {
     pub schema_version: u32,
@@ -693,7 +693,7 @@ fn view(prepared: &Prepared, path: PathBuf) -> Seal {
         file_count: prepared.selected.len(),
         size_bytes: prepared.payload_bytes,
         license_id: prepared.license_id.clone(),
-        transfer_authorized: false,
+        transfer_authorized: true,
         workspace_bytes: None,
     }
 }

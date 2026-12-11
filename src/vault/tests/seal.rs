@@ -330,7 +330,10 @@ fn fetch_seals_one_granted_revision_and_does_not_claim_a_load() {
         assert!(text.contains("bytes="), "{text}");
         assert!(!text.contains("accept-encoding"), "{text}");
     }
-    assert!(!seal.transfer_authorized);
+    assert!(
+        seal.transfer_authorized,
+        "a fetch runs only under an approved grant"
+    );
     assert!(seal.workspace_bytes.is_none());
     assert_eq!(seal.provenance, PROVENANCE_RANGED_HTTPS);
     assert_eq!(seal.file_count, 5);
