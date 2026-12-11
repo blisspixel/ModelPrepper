@@ -13,7 +13,7 @@ modelprepper proposals --config config.local.toml show --plan EXACT_PLAN_ID
 modelprepper decide --config config.local.toml --plan EXACT_PLAN_ID --decision reject
 ```
 
-Replace EXACT_PLAN_ID with the full returned plan_id. Propose makes explicit publisher requests without downloading weights. List, show, and decide work offline. Approve with `--decision approve`. Approval records the grant and the decision together; if the review has any blocker, the destination is offline, or the policy changed, nothing is recorded and the review stays pending. Approving again refreshes a dropped grant. Rejecting an approved review cancels it and drops the grant.
+Replace EXACT_PLAN_ID with the full returned plan_id. Propose makes explicit publisher requests without downloading weights. List, show, and decide work offline. Approve with `--decision approve`. Approval records the grant and the decision together; if the review has any blocker, the destination is offline, or the policy changed, nothing is recorded and the decision does not change. Approving again refreshes a grant dropped because measured connection bounds changed; a changed policy needs a new review, and a changed disk needs the original disk. Rejecting an approved review cancels it and drops the grant. `watch` reports a rejected revision as `rejected` and fetches nothing.
 
 Rejection retains evidence and records a final decision for that exact review. Decisions cannot reset to pending or change to another final decision. Repeated rejection retains the original decision time.
 

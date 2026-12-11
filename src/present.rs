@@ -308,8 +308,12 @@ fn next_for(error: &Error) -> String {
         "period_budget_exhausted" => {
             "wait for the next UTC week or adjust transfer.max_transfer_bytes_per_period".into()
         }
-        "grant_dropped" | "grant_not_recorded" | "grant_blocked" => {
-            "modelprepper proposals show --config <file> --plan <id>".into()
+        "grant_dropped" | "grant_not_recorded" => {
+            "modelprepper decide --config <file> --plan <id> --decision approve".into()
+        }
+        "grant_blocked" => "modelprepper proposals show --config <file> --plan <id>".into(),
+        "revision_outside_bounds" => {
+            "a selected file is larger than one ranged download allows; this revision cannot be fetched".into()
         }
         "directory_not_empty" => {
             "choose an empty volume directory, then use adopt or import for existing models".into()
@@ -325,7 +329,7 @@ fn next_for(error: &Error) -> String {
         }
         "stale_policy" => "policy changed; run propose again to record a current review".into(),
         "decision_conflict" => {
-            "decisions are final; inspect with proposals show --config <file> --plan <id>".into()
+            "a rejected review cannot be approved; propose the source again".into()
         }
         "access_restricted" => "only public ungated repositories are supported".into(),
         "replica_same_volume" | "unknown_volume" => {
@@ -989,7 +993,7 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
             ));
             if !matches!(
                 entry.action,
-                "fetched" | "unchanged" | "proposed" | "paused"
+                "fetched" | "unchanged" | "proposed" | "paused" | "rejected"
             ) || (entry.action == "proposed" && entry.detail.contains("grant was dropped"))
             {
                 lines.push(field(
@@ -1639,15 +1643,31 @@ pub fn render_proposal(proposal: &crate::vault::Proposal, color: bool, columns: 
     if !proposal.policy_current {
         lines.push(field(columns, "policy", "stale (config changed)"));
     }
-    lines.push("  transfer not authorized".into());
-    let next = if proposal.decision == crate::vault::Decision::Pending {
-        if proposal.review.inventory.license.status == crate::inventory::EvidenceStatus::Matched {
-            "modelprepper verify-local --config <file> --plan <id> --path <dir>"
+    let approvable = proposal.policy_current
+        && proposal
+            .review
+            .blockers
+            .iter()
+            .all(|blocker| *blocker == crate::plan::Blocker::TransferBackendUnqualified);
+    lines.push(
+        if proposal.transfer_authorized {
+            "  transfer authorized (approved)"
         } else {
+            "  transfer not authorized"
+        }
+        .into(),
+    );
+    let next = match proposal.decision {
+        crate::vault::Decision::Approved => {
+            "modelprepper fetch --config <file> --plan <id> --stage <dir>"
+        }
+        crate::vault::Decision::Pending if approvable => {
+            "modelprepper decide --config <file> --plan <id> --decision approve"
+        }
+        crate::vault::Decision::Pending => {
             "modelprepper decide --config <file> --plan <id> --decision reject"
         }
-    } else {
-        "modelprepper proposals list --config <file>"
+        crate::vault::Decision::Rejected => "modelprepper proposals list --config <file>",
     };
     lines.push(next_line(color, columns, next));
     lines.join("\n")
@@ -2855,7 +2875,7 @@ mod tests {
             "release_asset_unavailable",
             "invalid_version",
             "unsupported_platform",
-            "transfer_backend_unqualified",
+            "revision_outside_bounds",
             "writer_busy",
             "confirmation_required",
             "no_stable_release",

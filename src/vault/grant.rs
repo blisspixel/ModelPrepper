@@ -65,8 +65,10 @@ struct StoredGrant {
 }
 
 /// Approve one saved review and record its grant. The destination disk must be
-/// mounted. A later change of plan, bounds, volume, or policy drops the grant;
-/// approving again records a fresh one.
+/// mounted. A later change of plan, bounds, volume, or policy drops the grant.
+/// Approving again records a fresh grant when only measured connection bounds
+/// changed; a changed policy needs a new review and a changed disk needs the
+/// original disk.
 pub fn record_grant(config: &crate::Config, plan_id: &str) -> Result<Grant> {
     record_grant_with(config, plan_id, measure_kernel_socket_buffers()?)
 }
@@ -85,8 +87,7 @@ pub(crate) fn record_grant_with(
     record_in(&catalog, config, plan_id, kernel)
 }
 
-/// Record a grant inside an already open catalog, so approval can commit the
-/// grant and the decision together.
+/// Record the grant and the approval in one transaction on this catalog.
 pub(super) fn record_in(
     catalog: &super::Catalog,
     config: &crate::Config,
@@ -173,12 +174,26 @@ pub(crate) fn current_grant_with(
         }
         Err(error) => return Err(error),
     };
-    if proposal.decision == review::Decision::Rejected {
-        return drop_grant_with(
-            &catalog,
-            plan_id,
-            "the grant was dropped because the review was rejected",
-        );
+    match proposal.decision {
+        review::Decision::Approved => {}
+        review::Decision::Rejected => {
+            return drop_grant_with(
+                &catalog,
+                plan_id,
+                "the grant was dropped because the review was rejected",
+            );
+        }
+        // A grant row without an approval is not authority to transfer.
+        review::Decision::Pending => {
+            catalog
+                .db
+                .execute("DELETE FROM grants WHERE plan_id=?1", [plan_id])
+                .map_err(db)?;
+            return Err(Error::new(
+                "grant_not_recorded",
+                "this review is not approved",
+            ));
+        }
     }
     if !proposal.policy_current {
         return drop_grant_with(

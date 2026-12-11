@@ -170,6 +170,16 @@ fn one_watch(
         )?
     };
     let plan_id = proposal.plan_id.clone();
+    if proposal.decision == review::Decision::Rejected {
+        return Ok(entry(
+            repo_id,
+            requested,
+            Some(resolved_revision),
+            Some(plan_id),
+            "rejected",
+            "this revision was rejected, so nothing was fetched".into(),
+        ));
+    }
     if sealed(config, &plan_id)? {
         return Ok(entry(
             repo_id,
@@ -283,7 +293,7 @@ fn report(period_start: String, charged_bytes: u64, entries: Vec<WatchEntry>) ->
     let ok = entries.iter().all(|entry| {
         matches!(
             entry.action,
-            "fetched" | "unchanged" | "proposed" | "paused"
+            "fetched" | "unchanged" | "proposed" | "paused" | "rejected"
         )
     });
     WatchReport {

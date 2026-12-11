@@ -1,5 +1,5 @@
-//! Publish one granted revision. A directory rename without
-//! `modelprepper-bundle.json` is not a seal, and the review decision stays pending.
+//! Publish one approved revision inside its current grant. A directory rename
+//! without `modelprepper-bundle.json` is not a seal.
 use super::{adoption, check_path, grant, open_catalog, report, review, watch};
 use crate::{
     Config, Error, Result,

@@ -1532,3 +1532,57 @@ fn an_incomplete_listing_does_not_close_an_event() {
     .unwrap();
     assert!(crate::vault::status(&config).unwrap().upstream[0].open);
 }
+
+#[test]
+fn a_rejected_revision_is_reported_and_a_stray_grant_row_without_approval_is_ignored() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let http = closed();
+    let first = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_eq!(first.entries[0].action, "proposed");
+    let plan = first.entries[0].plan_id.clone().unwrap();
+
+    // A grant row left by older library use is not authority to transfer.
+    super::open_catalog(&config, false)
+        .unwrap()
+        .db
+        .execute(
+            "INSERT INTO grants (plan_id, document) VALUES (?1, '{}')",
+            [&plan],
+        )
+        .unwrap();
+    let stray = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_eq!(stray.entries[0].action, "proposed");
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM grants"), 0);
+
+    crate::vault::decide(&config, &plan, crate::vault::Decision::Rejected).unwrap();
+    let rejected = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert!(rejected.ok);
+    assert_eq!(rejected.entries[0].action, "rejected");
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 0);
+    let text = crate::present::render_watch(&rejected, false, 80);
+    assert!(text.contains("rejected"), "{text}");
+    assert!(text.contains("next: modelprepper status"), "{text}");
+
+    let shown = crate::vault::show_proposal(&config, &plan).unwrap();
+    let card = crate::present::render_proposal(&shown, false, 80);
+    assert!(card.contains("transfer not authorized"), "{card}");
+}
