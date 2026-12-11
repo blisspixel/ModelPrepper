@@ -44,6 +44,12 @@ jobs:
       - name: Verify system service syntax without installing it
         if: runner.os == 'Linux'
         run: python3 scripts/check-service-units.py --binary target/release/modelprepper
+      - name: Check provisioning helper scripts
+        if: runner.os == 'Linux'
+        run: |
+          sh -n deploy/proxmox/create-vm.sh
+          sh -n deploy/linux/prepare-guest.sh
+          shellcheck deploy/proxmox/create-vm.sh deploy/linux/prepare-guest.sh
       - name: Exercise optional container packaging offline
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |

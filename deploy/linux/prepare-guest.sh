@@ -1,0 +1,141 @@
+#!/bin/sh
+# Prepare a Linux guest for the headless vault profile in docs/headless-linux.md.
+#
+# Run as root on the guest. The script is idempotent and changes only:
+#   - the data filesystem (formatted only with --format, and only when blank)
+#   - one UUID line in /etc/fstab for the data mountpoint
+#   - the bare mountpoint (root-owned, immutable while unmounted)
+#   - a system account and its state directory
+#   - the vault and incoming directories on the mounted data disk
+#   - /usr/local/bin/modelprepper when --binary is given
+#   - the system service and timer when --units is given (the timer is never enabled)
+#
+# It does not initialize a vault, write a config, enable a timer, or download anything.
+set -eu
+
+usage() {
+	cat <<'EOF'
+usage: prepare-guest.sh --data-device DEVICE [options]
+
+  --data-device DEVICE   whole data disk, for example /dev/disk/by-id/scsi-...  (required)
+  --format               create ext4 on DEVICE; refused if DEVICE has any signature
+  --mountpoint PATH      data mountpoint (default /srv/model-data)
+  --account NAME         unprivileged vault account (default modelprepper)
+  --state PATH           config, catalog and stage directory (default /var/lib/modelprepper)
+  --binary PATH          install this executable as /usr/local/bin/modelprepper
+  --units DIR            install DIR/modelprepper-vault.{service,timer} with the data UUID filled in
+  -h, --help             show this help
+EOF
+}
+
+die() {
+	printf 'prepare-guest: %s\n' "$*" >&2
+	exit 1
+}
+
+data_device=
+format=0
+mountpoint=/srv/model-data
+account=modelprepper
+state=/var/lib/modelprepper
+binary=
+units=
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--data-device) data_device=${2:?}; shift 2 ;;
+	--format) format=1; shift ;;
+	--mountpoint) mountpoint=${2:?}; shift 2 ;;
+	--account) account=${2:?}; shift 2 ;;
+	--state) state=${2:?}; shift 2 ;;
+	--binary) binary=${2:?}; shift 2 ;;
+	--units) units=${2:?}; shift 2 ;;
+	-h | --help) usage; exit 0 ;;
+	*) usage >&2; die "unknown argument: $1" ;;
+	esac
+done
+
+[ -n "$data_device" ] || { usage >&2; die "--data-device is required"; }
+[ "$(id -u)" -eq 0 ] || die "run as root"
+[ "$(uname -s)" = Linux ] || die "Linux only"
+for tool in blkid findmnt lsblk mount useradd install chattr; do
+	command -v "$tool" >/dev/null 2>&1 || die "missing $tool"
+done
+case "$mountpoint" in /?*) ;; *) die "--mountpoint must be absolute" ;; esac
+case "$state" in /?*) ;; *) die "--state must be absolute" ;; esac
+
+device=$(readlink -f "$data_device")
+[ -b "$device" ] || die "$data_device is not a block device"
+[ "$(lsblk -dno TYPE "$device")" = disk ] || die "$data_device is not a whole disk"
+if findmnt -rn -S "$device" >/dev/null 2>&1 || [ "$(lsblk -no MOUNTPOINTS "$device" | tr -d '[:space:]')" != "" ]; then
+	mounted_on=$(findmnt -rn -S "$device" -o TARGET || true)
+	[ "$mounted_on" = "$mountpoint" ] || die "$device is in use (mounted at '${mounted_on:-a partition}')"
+fi
+
+fstype=$(blkid -p -s TYPE -o value "$device" 2>/dev/null || true)
+if [ "$format" -eq 1 ] && [ -z "$fstype" ]; then
+	[ "$(lsblk -no NAME "$device" | wc -l)" -eq 1 ] || die "$device has partitions; refusing to format"
+	[ -z "$(blkid -p -o value "$device" 2>/dev/null || true)" ] || die "$device has a signature; refusing to format"
+	# One inode per MiB is ample for model bundles and keeps fsck fast on a large disk.
+	mkfs.ext4 -q -L model-data -m 1 -T largefile "$device"
+	fstype=ext4
+fi
+case "$fstype" in
+ext4 | xfs | btrfs) ;;
+'') die "$device has no filesystem; pass --format to create ext4" ;;
+*) die "$device holds $fstype; ModelPrepper needs a local ext4, xfs or btrfs filesystem" ;;
+esac
+uuid=$(blkid -s UUID -o value "$device")
+[ -n "$uuid" ] || die "could not read the filesystem UUID of $device"
+
+# The bare mountpoint must never receive writes when the disk is absent.
+if ! findmnt -rn --mountpoint "$mountpoint" >/dev/null 2>&1; then
+	[ -d "$mountpoint" ] && chattr -i "$mountpoint"
+	install -d -o root -g root -m 0755 "$mountpoint"
+	[ -z "$(ls -A "$mountpoint")" ] || die "$mountpoint is not empty while unmounted"
+	chattr +i "$mountpoint"
+fi
+
+fstab_line="UUID=$uuid $mountpoint $fstype defaults,nofail,x-systemd.device-timeout=30s 0 2"
+existing=$(awk -v m="$mountpoint" '$1 !~ /^#/ && $2 == m' /etc/fstab)
+if [ -z "$existing" ]; then
+	printf '%s\n' "$fstab_line" >>/etc/fstab
+elif [ "$(printf '%s\n' "$existing" | awk '{print $1}')" != "UUID=$uuid" ]; then
+	die "/etc/fstab already mounts $mountpoint from a different source: $existing"
+fi
+command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload
+findmnt -rn --mountpoint "$mountpoint" >/dev/null 2>&1 || mount "$mountpoint"
+[ "$(findmnt -rn --mountpoint "$mountpoint" -o UUID)" = "$uuid" ] || die "$mountpoint is not the expected filesystem $uuid"
+
+if ! id "$account" >/dev/null 2>&1; then
+	useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$account"
+fi
+install -d -o "$account" -g "$account" -m 0700 "$state"
+install -d -o "$account" -g "$account" -m 0700 "$mountpoint/vault"
+install -d -o "$account" -g "$account" -m 0750 "$mountpoint/incoming"
+
+if [ -n "$binary" ]; then
+	"$binary" --version >/dev/null || die "$binary does not run"
+	install -o root -g root -m 0755 "$binary" /usr/local/bin/modelprepper
+fi
+
+if [ -n "$units" ]; then
+	[ "$mountpoint" = /srv/model-data ] && [ "$account" = modelprepper ] && [ "$state" = /var/lib/modelprepper ] ||
+		die "--units expects the default mountpoint, account and state paths used by the shipped units"
+	sed "s/REPLACE_WITH_DATA_UUID/$uuid/" "$units/modelprepper-vault.service" >/etc/systemd/system/modelprepper-vault.service
+	install -m 0644 "$units/modelprepper-vault.timer" /etc/systemd/system/modelprepper-vault.timer
+	chmod 0644 /etc/systemd/system/modelprepper-vault.service
+	systemctl daemon-reload
+	systemd-analyze verify /etc/systemd/system/modelprepper-vault.service /etc/systemd/system/modelprepper-vault.timer
+fi
+
+cat <<EOF
+data filesystem: $device ($fstype) UUID=$uuid mounted at $mountpoint
+account: $account   state: $state
+Record the UUID with your configuration backup. Next, as $account:
+  modelprepper config init --output $state/config.toml --catalog $state/catalog --volume $mountpoint/vault
+  (set storage limits in the config)
+  modelprepper config check --config $state/config.toml
+  modelprepper init --config $state/config.toml
+The timer is installed only with --units and is never enabled by this script.
+EOF

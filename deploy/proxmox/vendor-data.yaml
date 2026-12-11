@@ -1,0 +1,18 @@
+#cloud-config
+# Example cloud-init vendor data for create-vm.sh. Copy it to a snippets storage on the
+# host and pass --vendor-snippet. It installs the guest agent and what building and
+# running ModelPrepper's Linux drills need. It installs no model runtime.
+package_update: true
+package_upgrade: true
+packages:
+  - qemu-guest-agent
+  - build-essential
+  - pkg-config
+  - git
+  - curl
+  - jq
+  - sqlite3
+  - bubblewrap
+  - python3
+runcmd:
+  - [systemctl, enable, --now, qemu-guest-agent]
