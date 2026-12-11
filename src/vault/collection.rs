@@ -219,7 +219,11 @@ pub(crate) fn custody_matches(
             plans,
             dependents,
             retired: false,
-            blocks: crate::collection::retirement_blocks(custody_rows, dependents),
+            blocks: crate::collection::retirement_blocks(
+                custody_rows,
+                dependents,
+                super::upstream::state(&catalog.db, &entry.repo_id)?,
+            ),
             revision_shape: revision_shape(&entry.revision),
             measured_bytes,
             charged: false,

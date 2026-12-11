@@ -30,6 +30,7 @@ mod review;
 mod seal;
 pub(crate) use seal::checked_stage;
 mod collection;
+mod upstream;
 mod watch;
 pub use crate::filesystem::FilesystemRole;
 pub use adoption::{Adoption, Outcome, PROVENANCE_LOCAL_UPSTREAM, adopt};
@@ -46,6 +47,7 @@ pub use review::{Decision, Proposal, ProposalPage, decide, proposals, propose, s
 #[cfg(test)]
 pub(crate) use review::{ProposalSummary, SourceReview};
 pub use seal::{PROVENANCE_RANGED_HTTPS, Seal, SealStop, fetch, seal_staged};
+pub use upstream::UpstreamEvent;
 pub use watch::{WatchEntry, WatchReport, run_watches};
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -65,6 +67,9 @@ pub struct Status {
     pub volumes: Vec<VolumeStatus>,
     pub preserved: Vec<PreservedCopy>,
     pub replicas: Vec<PreservedCopy>,
+    /// Recorded losses of upstream access, open ones first. Local copies of these
+    /// repositories are protected.
+    pub upstream: Vec<UpstreamEvent>,
 }
 
 #[derive(Debug, Serialize)]
@@ -360,7 +365,7 @@ fn open_catalog_mode(config: &Config, create: bool, recover: bool) -> Result<Cat
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db)?;
-    if (!new && !matches!(version, 1..=7)) || (new && version != 0) {
+    if (!new && !matches!(version, 1..=8)) || (new && version != 0) {
         return Err(Error::new(
             "unsupported_catalog_schema",
             "catalog schema is not supported",
@@ -526,6 +531,26 @@ fn open_catalog_mode(config: &Config, create: bool, recover: bool) -> Result<Cat
                 FOREIGN KEY (name, position) REFERENCES collection_entries(name, position) ON DELETE CASCADE
             );
             PRAGMA user_version=7;
+            COMMIT;",
+            )
+            .map_err(db)?;
+    }
+    if version < 8 {
+        connection
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS upstream_events (
+                repo_id TEXT NOT NULL CHECK(length(repo_id) > 0),
+                requested_revision TEXT NOT NULL CHECK(length(requested_revision) > 0),
+                kind TEXT NOT NULL CHECK(kind IN ('repository_unavailable','revision_missing','access_restricted')),
+                first_seen INTEGER NOT NULL CHECK(first_seen >= 0),
+                last_seen INTEGER NOT NULL CHECK(last_seen >= first_seen),
+                observations INTEGER NOT NULL CHECK(observations >= 1),
+                cleared_at INTEGER CHECK(cleared_at IS NULL OR cleared_at >= last_seen),
+                detail TEXT NOT NULL CHECK(length(detail) <= 300),
+                PRIMARY KEY (repo_id, requested_revision, kind)
+            );
+            PRAGMA user_version=8;
             COMMIT;",
             )
             .map_err(db)?;
@@ -736,6 +761,7 @@ fn report(catalog: &Catalog, config: &Config) -> Result<Status> {
         volumes: reports,
         preserved: preserved_copies(catalog)?,
         replicas: replica_copies(catalog)?,
+        upstream: upstream::events(catalog)?,
     })
 }
 

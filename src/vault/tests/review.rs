@@ -239,7 +239,7 @@ fn catalog_migration_preserves_ownership_and_bad_reviews_fail_closed() {
 }
 
 #[test]
-fn every_supported_prior_schema_opens_at_7_and_keeps_its_rows() {
+fn every_supported_prior_schema_opens_at_8_and_keeps_its_rows() {
     let (_dir, config) = setup();
     let catalog = open_catalog(&config, false).unwrap();
     let (vault_id, state): (String, String) = catalog
@@ -260,7 +260,7 @@ fn every_supported_prior_schema_opens_at_7_and_keeps_its_rows() {
     let sealed = b"sealed-bytes";
     fs::write(&weight, sealed).unwrap();
 
-    for version in 1..=6 {
+    for version in 1..=7 {
         write_prior_catalog(
             &config,
             version,
@@ -273,7 +273,7 @@ fn every_supported_prior_schema_opens_at_7_and_keeps_its_rows() {
         assert_eq!(report.vault_id, vault_id);
         assert_eq!(fs::read(&weight).unwrap(), sealed);
         let catalog = open_catalog(&config, false).unwrap();
-        assert_eq!(user_version(&catalog.db), 7);
+        assert_eq!(user_version(&catalog.db), 8);
         assert_eq!(text(&catalog.db, "SELECT id FROM vault"), vault_id);
         assert_eq!(text(&catalog.db, "SELECT id FROM volumes"), volume_id);
         match version {
@@ -284,6 +284,7 @@ fn every_supported_prior_schema_opens_at_7_and_keeps_its_rows() {
                 assert_eq!(rows(&catalog.db, "replicas"), 0);
                 assert_eq!(rows(&catalog.db, "period_charges"), 0);
                 assert_eq!(rows(&catalog.db, "collections"), 0);
+                assert_eq!(rows(&catalog.db, "upstream_events"), 0);
             }
             2 => assert_eq!(
                 text(&catalog.db, "SELECT document FROM proposals"),
@@ -305,12 +306,16 @@ fn every_supported_prior_schema_opens_at_7_and_keeps_its_rows() {
                 i64_cell(&catalog.db, "SELECT payload_bytes FROM period_charges"),
                 10
             ),
+            7 => {
+                assert_eq!(text(&catalog.db, "SELECT name FROM collections"), "kept");
+                assert_eq!(rows(&catalog.db, "upstream_events"), 0);
+            }
             _ => unreachable!(),
         }
         drop(catalog);
     }
 
-    for version in [0u32, 8] {
+    for version in [0u32, 9] {
         write_prior_catalog(
             &config,
             version,
@@ -354,7 +359,7 @@ fn every_supported_prior_schema_opens_at_7_and_keeps_its_rows() {
     crate::vault::status(&config).unwrap();
     assert_eq!(fs::read(&weight).unwrap(), sealed);
     let catalog = open_catalog(&config, false).unwrap();
-    assert_eq!(user_version(&catalog.db), 7);
+    assert_eq!(user_version(&catalog.db), 8);
     assert_eq!(text(&catalog.db, "SELECT name FROM collections"), "kept");
     assert_eq!(
         rows_matching(
@@ -495,6 +500,14 @@ fn write_prior_catalog(
             .execute(
                 "INSERT INTO period_charges VALUES ('2026-11-02', ?1, 10)",
                 [&"34".repeat(32)],
+            )
+            .unwrap();
+    }
+    if version == 7 {
+        connection
+            .execute_batch(
+                "CREATE TABLE collections (name TEXT PRIMARY KEY, replica TEXT);
+                 INSERT INTO collections VALUES ('kept', NULL);",
             )
             .unwrap();
     }

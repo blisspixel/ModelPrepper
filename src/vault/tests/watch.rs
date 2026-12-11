@@ -810,6 +810,8 @@ fn text_names_each_action_and_keeps_approval_blocked() {
                 plan_id: Some("abcdef0123456789".repeat(4)),
                 action: "fetched",
                 detail: "sealed inside the current grant".into(),
+                upstream_event: None,
+                protected_copies: None,
             },
             WatchEntry {
                 repo_id: "example/other".into(),
@@ -818,6 +820,8 @@ fn text_names_each_action_and_keeps_approval_blocked() {
                 plan_id: None,
                 action: "source_missing",
                 detail: "removed".into(),
+                upstream_event: None,
+                protected_copies: None,
             },
         ],
         ..empty
@@ -849,6 +853,8 @@ fn text_names_each_action_and_keeps_approval_blocked() {
             plan_id: None,
             action: "source_missing",
             detail: "removed".into(),
+            upstream_event: None,
+            protected_copies: None,
         }],
     };
     let singular = crate::present::render_watch(&one, false, 80);
@@ -1229,4 +1235,177 @@ fn unrelated_config_edits_preserve_grants_and_sealed_status_while_policy_drop_is
     );
     let rendered = crate::present::render_watch(&dropped_report, false, 120);
     assert!(rendered.contains("grant was dropped"), "{rendered}");
+}
+
+fn keep_copy(config: &crate::Config, repo: &str, plan: &str) {
+    super::open_catalog(config, false)
+        .unwrap()
+        .db
+        .execute(
+            "INSERT INTO custody VALUES (?1, ?2, ?3, 'kept', 'primary', 'model', '[]')",
+            rusqlite::params![plan, repo, REVISION],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_publisher_loss_is_recorded_protects_copies_and_clears_only_when_served_again() {
+    let (_dir, mut config, stage) = setup();
+    keep_copy(&config, "example/model", &"aa".repeat(32));
+    keep_copy(&config, "example/model", &"bb".repeat(32));
+    config.watches = [
+        "example/model",
+        "example/gone",
+        "example/gated",
+        "example/flaky",
+    ]
+    .into_iter()
+    .map(watch)
+    .collect();
+    let http = closed();
+    let failing = |repo: &str, _: &str| -> Result<Resolution> {
+        let code = match repo {
+            "example/model" => "repository_not_found_or_private",
+            "example/gone" => "revision_not_found",
+            "example/gated" => "access_restricted",
+            _ => "source_status",
+        };
+        Err(Error::new(code, format!("{repo} failed")))
+    };
+
+    let first = run_with(
+        &config,
+        &stage,
+        failing,
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert!(!first.ok);
+    let recorded: Vec<_> = first
+        .entries
+        .iter()
+        .map(|entry| (entry.upstream_event, entry.protected_copies))
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![
+            (Some("repository_unavailable"), Some(2)),
+            (Some("revision_missing"), Some(0)),
+            (Some("access_restricted"), Some(0)),
+            (None, None),
+        ]
+    );
+    let text = crate::present::render_watch(&first, false, 80);
+    assert!(
+        text.contains("not found or private recorded  2 local copies protected"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("example/flaky @ main  no plan\n  upstream"),
+        "{text}"
+    );
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM upstream_events"), 3);
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 2);
+
+    // A second observation keeps the first date and counts again.
+    run_with(
+        &config,
+        &stage,
+        failing,
+        &io(&http, "http://127.0.0.1:1", NOW + 86_400, None),
+    )
+    .unwrap();
+    let status = crate::vault::status(&config).unwrap();
+    assert_eq!(status.preserved.len(), 2);
+    let lost = &status.upstream[2];
+    assert_eq!(lost.repo_id, "example/model");
+    assert_eq!(lost.kind, "repository_unavailable");
+    assert_eq!(lost.first_seen, "2026-11-08T12:00:00Z");
+    assert_eq!(lost.last_seen, "2026-11-09T12:00:00Z");
+    assert_eq!(lost.observations, 2);
+    assert!(lost.open);
+    assert_eq!((lost.local_copies, lost.replicas), (2, 0));
+    assert!(status.upstream.iter().all(|event| event.open));
+    let shown = crate::present::render_status(&status, false, 80);
+    assert!(
+        shown.contains("example/model @ main  not found or private since 2026-11-08"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("2 local copies, no replica; add a second copy"),
+        "{shown}"
+    );
+    assert!(shown.contains("no local copy was kept"), "{shown}");
+    assert!(shown.contains("modelprepper replica --config"), "{shown}");
+    assert!(
+        shown.lines().all(|line| line.chars().count() <= 80),
+        "{shown}"
+    );
+    let json = serde_json::to_value(&status).unwrap();
+    assert_eq!(json["upstream"][2]["kind"], "repository_unavailable");
+    assert_eq!(json["upstream"][2]["cleared_at"], serde_json::Value::Null);
+
+    // Served again: the record closes but stays, so the copies stay protected.
+    config.watches = vec![watch("example/model")];
+    run_with(
+        &config,
+        &stage,
+        |repo, _| Ok(resolution_for(repo, REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW + 2 * 86_400, None),
+    )
+    .unwrap();
+    let status = crate::vault::status(&config).unwrap();
+    let back = status
+        .upstream
+        .iter()
+        .find(|event| event.repo_id == "example/model")
+        .unwrap();
+    assert!(!back.open);
+    assert_eq!(back.cleared_at.as_deref(), Some("2026-11-10T12:00:00Z"));
+    assert_eq!(back.observations, 2);
+    assert_eq!(status.upstream.last().unwrap().repo_id, "example/model");
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 2);
+    let shown = crate::present::render_status(&status, false, 80);
+    assert!(
+        shown.contains("example/model @ main  served again 2026-11-10"),
+        "{shown}"
+    );
+
+    // Lost again: the same record reopens with its original first date.
+    run_with(
+        &config,
+        &stage,
+        failing,
+        &io(&http, "http://127.0.0.1:1", NOW + 3 * 86_400, None),
+    )
+    .unwrap();
+    let status = crate::vault::status(&config).unwrap();
+    let again = status
+        .upstream
+        .iter()
+        .find(|event| event.repo_id == "example/model")
+        .unwrap();
+    assert!(again.open);
+    assert_eq!(again.cleared_at, None);
+    assert_eq!(again.first_seen, "2026-11-08T12:00:00Z");
+    assert_eq!(again.observations, 3);
+}
+
+#[test]
+fn a_long_or_hostile_detail_is_bounded_and_not_rendered_raw() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let http = closed();
+    let detail = format!("{}\u{1b}[2J\nforged", "x".repeat(400));
+    run_with(
+        &config,
+        &stage,
+        |_, _| Err(Error::new("revision_not_found", detail.clone())),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    let status = crate::vault::status(&config).unwrap();
+    assert_eq!(status.upstream[0].detail.chars().count(), 300);
+    let shown = crate::present::render_status(&status, false, 80);
+    assert!(!shown.contains('\u{1b}'), "{shown}");
 }

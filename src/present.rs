@@ -88,8 +88,12 @@ fn display_path(path: &std::path::Path) -> String {
     }
 }
 
-fn plural(count: usize, singular: &str, plural: &str) -> String {
-    if count == 1 {
+fn plural<N: PartialEq + From<u8> + std::fmt::Display>(
+    count: N,
+    singular: &str,
+    plural: &str,
+) -> String {
+    if count == N::from(1) {
         format!("1 {singular}")
     } else {
         format!("{count} {plural}")
@@ -471,12 +475,37 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
             ),
         ));
     }
+    for event in &status.upstream {
+        let since = event.first_seen.get(..10).unwrap_or(&event.first_seen);
+        let state = if event.open {
+            format!("{} since {since}", upstream_words(&event.kind))
+        } else {
+            let back = event.cleared_at.as_deref().unwrap_or_default();
+            format!("served again {}", back.get(..10).unwrap_or(back))
+        };
+        lines.push(field(
+            columns,
+            "upstream",
+            &crate::runtime::terminal_field(&format!(
+                "{} @ {}  {state}",
+                event.repo_id,
+                short_id(&event.requested_revision)
+            )),
+        ));
+        lines.push(field(columns, "protected", &protected_words(event)));
+    }
+    let unreplicated = status
+        .upstream
+        .iter()
+        .any(|event| event.open && event.local_copies > 0 && event.replicas == 0);
     let command = if status
         .volumes
         .iter()
         .any(|volume| volume.state != "mounted")
     {
         "reconnect the disk, then modelprepper status --config <file>"
+    } else if unreplicated {
+        "modelprepper replica --config <file> --plan <id> --volume <label>"
     } else if status.preserved.is_empty() {
         "modelprepper resolve --repo <org/model>"
     } else {
@@ -484,6 +513,31 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
     };
     lines.push(next_line(color, columns, command));
     lines.join("\n")
+}
+
+/// Plain words for a recorded upstream event kind.
+fn upstream_words(kind: &str) -> &'static str {
+    match kind {
+        "repository_unavailable" => "not found or private",
+        "revision_missing" => "revision not found",
+        "access_restricted" => "gated or private",
+        _ => "unavailable",
+    }
+}
+
+fn protected_words(event: &crate::vault::UpstreamEvent) -> String {
+    match (event.local_copies, event.replicas) {
+        (0, _) => "no local copy was kept".into(),
+        (copies, 0) => format!(
+            "{}, no replica; add a second copy",
+            plural(copies, "local copy", "local copies")
+        ),
+        (copies, replicas) => format!(
+            "{}, {}",
+            plural(copies, "local copy", "local copies"),
+            plural(replicas, "replica", "replicas")
+        ),
+    }
 }
 
 pub fn render_config_created(path: &std::path::Path, color: bool, columns: usize) -> String {
@@ -917,6 +971,17 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
                     columns,
                     "detail",
                     &crate::runtime::terminal_field(&entry.detail),
+                ));
+            }
+            if let (Some(kind), Some(copies)) = (entry.upstream_event, entry.protected_copies) {
+                lines.push(field(
+                    columns,
+                    "upstream",
+                    &format!(
+                        "{} recorded  {} protected",
+                        upstream_words(kind),
+                        plural(copies, "local copy", "local copies")
+                    ),
                 ));
             }
         }
@@ -2306,6 +2371,7 @@ mod tests {
             }],
             preserved: Vec::new(),
             replicas: Vec::new(),
+            upstream: Vec::new(),
         };
         let text = render_status(&status, false, 80);
         assert!(
@@ -2579,6 +2645,7 @@ mod tests {
                 volume_label: "primary".into(),
             }],
             replicas: Vec::new(),
+            upstream: Vec::new(),
         };
         let blocked_text = render_status(&blocked, true, 40);
         assert!(blocked_text.contains("offline"), "{blocked_text}");
