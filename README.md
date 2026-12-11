@@ -4,7 +4,7 @@
 
 **Keep the models you care about on disks you control.**
 
-> In 1933, Germany's new regime burned books to control what people could read and think. Today, the knowledge of millions of writers, scientists, and programmers is compressed into open AI models, and it can be gated, licensed away, or deleted far more quietly than a bonfire. ModelPrepper is a library for the age of AI: find, verify, and keep the models that carry human knowledge, so no one can burn them.
+> In [1933](https://encyclopedia.ushmm.org/content/en/article/book-burning), Germany's new regime burned books to control what people could read and think. Today, the knowledge of millions of writers, scientists, and programmers is compressed into open AI models, and it can be gated, licensed away, or deleted far more quietly than a bonfire. ModelPrepper is a library for the age of AI: find, verify, and keep the models that carry human knowledge, so no one can burn them.
 
 ModelPrepper is a native Rust utility being built for personal preservation of open-weight AI models. Its goal is complete, verified copies that remain inspectable when a publisher disappears, a host changes its terms, or access is restricted.
 
@@ -16,7 +16,7 @@ This project is opinionated. It is a tool for people anywhere who value freedom.
 
 History shows how quickly access to knowledge and tools can be cut off:
 
-- **1933, Germany.** Nazi student groups publicly burned books by Jewish, liberal, and dissident authors as the regime moved to control what could be read ([Nazi book burnings](https://en.wikipedia.org/wiki/Nazi_book_burnings)).
+- **1933, Germany.** Nazi student groups publicly burned books by Jewish, liberal, and dissident authors as the regime moved to control what could be read ([United States Holocaust Memorial Museum](https://encyclopedia.ushmm.org/content/en/article/book-burning)).
 - **1930s to 1960s, Soviet Union.** The state declared genetics politically incorrect, dismissed and imprisoned scientists, and set back Soviet biology for a generation ([Lysenkoism](https://en.wikipedia.org/wiki/Lysenkoism)). Banned writing survived only as hand-copied [samizdat](https://en.wikipedia.org/wiki/Samizdat).
 - **1990s, United States.** Strong encryption was regulated as a munition. Publishing cryptographic source code required an export license until courts treated code as protected speech ([Bernstein v. United States](https://en.wikipedia.org/wiki/Bernstein_v._United_States)).
 - **2000, United States.** Courts ordered websites to stop posting and even linking to a short program that decrypts DVDs, and a prime number encoding it became known as an illegal number ([DeCSS](https://en.wikipedia.org/wiki/DeCSS)).
