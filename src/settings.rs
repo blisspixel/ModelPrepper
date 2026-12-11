@@ -1,0 +1,922 @@
+//! Plain-language settings: the default config location, human sizes, a view of
+//! every setting, and a comment-preserving `settings set`.
+use crate::{Config, Error, Result};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::path::{Path, PathBuf};
+
+/// Environment variable that names the config file for every command.
+pub const CONFIG_ENV: &str = "MODELPREPPER_CONFIG";
+/// Stored for an unlimited weekly transfer cap. TOML integers stop at i64.
+pub const UNLIMITED: u64 = 1_000_000_000_000_000_000;
+/// Name of the default staging folder, beside the models folder.
+pub const STAGE_DIR_NAME: &str = "modelprepper-stage";
+
+/// The config file used when `--config` is not given.
+///
+/// `MODELPREPPER_CONFIG` wins. Otherwise the per-user config directory:
+/// `%APPDATA%\ModelPrepper` on Windows, `~/Library/Application Support/ModelPrepper`
+/// on macOS, and `$XDG_CONFIG_HOME/modelprepper` or `~/.config/modelprepper` elsewhere.
+pub fn default_config_path() -> PathBuf {
+    let env = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(path) = env(CONFIG_ENV) {
+        return path;
+    }
+    let dir = if cfg!(windows) {
+        env("APPDATA").map(|dir| dir.join("ModelPrepper"))
+    } else if cfg!(target_os = "macos") {
+        env("HOME").map(|home| home.join("Library/Application Support/ModelPrepper"))
+    } else {
+        env("XDG_CONFIG_HOME")
+            .filter(|dir| dir.is_absolute())
+            .or_else(|| env("HOME").map(|home| home.join(".config")))
+            .map(|dir| dir.join("modelprepper"))
+    };
+    dir.unwrap_or_default().join("config.toml")
+}
+
+/// Parse a size such as `400GB`, `400 GB`, `1.5 TB`, `500G`, `64 GiB` or a plain
+/// byte count. Decimal units are powers of 1000; `KiB` and larger are powers of 1024.
+/// `unlimited` is accepted only when `allow_unlimited` is set.
+pub fn parse_size(input: &str, allow_unlimited: bool) -> Result<u64> {
+    let invalid = || {
+        Error::new(
+            "invalid_size",
+            format!("{input:?} is not a size; write for example 400GB, 1.5TB or 20 GB"),
+        )
+    };
+    let text = input.trim().replace('_', "");
+    let lower = text.to_ascii_lowercase();
+    if matches!(lower.as_str(), "unlimited" | "none" | "no limit") {
+        return if allow_unlimited {
+            Ok(UNLIMITED)
+        } else {
+            Err(Error::new(
+                "invalid_size",
+                "this setting needs a size, for example 400GB",
+            ))
+        };
+    }
+    let split = lower
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(lower.len());
+    let (number, unit) = lower.split_at(split);
+    let unit = unit.trim();
+    let multiplier: u64 = match unit {
+        "" | "b" | "bytes" => 1,
+        "k" | "kb" => 1_000,
+        "m" | "mb" => 1_000_000,
+        "g" | "gb" => 1_000_000_000,
+        "t" | "tb" => 1_000_000_000_000,
+        "p" | "pb" => 1_000_000_000_000_000,
+        "kib" => 1 << 10,
+        "mib" => 1 << 20,
+        "gib" => 1 << 30,
+        "tib" => 1 << 40,
+        "pib" => 1 << 50,
+        _ => return Err(invalid()),
+    };
+    if number.is_empty() || number.matches('.').count() > 1 {
+        return Err(invalid());
+    }
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    if whole.is_empty() && fraction.is_empty() {
+        return Err(invalid());
+    }
+    let whole: u64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().map_err(|_| invalid())?
+    };
+    let mut bytes = whole.checked_mul(multiplier).ok_or_else(invalid)?;
+    if !fraction.is_empty() {
+        if multiplier == 1 || fraction.len() > 9 {
+            return Err(invalid());
+        }
+        let digits: u64 = fraction.parse().map_err(|_| invalid())?;
+        let scale = 10_u64.pow(u32::try_from(fraction.len()).map_err(|_| invalid())?);
+        let part = u128::from(digits) * u128::from(multiplier) / u128::from(scale);
+        bytes = bytes
+            .checked_add(u64::try_from(part).map_err(|_| invalid())?)
+            .ok_or_else(invalid)?;
+    }
+    if bytes > UNLIMITED {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+/// A short human size: `400 GB`, `1.5 TB`, `unlimited`.
+pub fn format_size(bytes: u64) -> String {
+    if bytes >= UNLIMITED {
+        return "unlimited".into();
+    }
+    const UNITS: [(u64, &str); 5] = [
+        (1_000_000_000_000_000, "PB"),
+        (1_000_000_000_000, "TB"),
+        (1_000_000_000, "GB"),
+        (1_000_000, "MB"),
+        (1_000, "KB"),
+    ];
+    for (size, unit) in UNITS {
+        if bytes >= size {
+            let tenths = (u128::from(bytes) * 10 + u128::from(size) / 2) / u128::from(size);
+            return if tenths % 10 == 0 {
+                format!("{} {unit}", tenths / 10)
+            } else {
+                format!("{}.{} {unit}", tenths / 10, tenths % 10)
+            };
+        }
+    }
+    format!("{bytes} B")
+}
+
+/// The exact text written to the config file: a whole unit when exact, otherwise bytes.
+fn exact_size(bytes: u64) -> Option<String> {
+    if bytes >= UNLIMITED {
+        return Some("unlimited".into());
+    }
+    [
+        (1_000_000_000_000, "TB"),
+        (1_000_000_000, "GB"),
+        (1_000_000, "MB"),
+    ]
+    .into_iter()
+    .find(|(size, _)| bytes > 0 && bytes.is_multiple_of(*size))
+    .map(|(size, unit)| format!("{} {unit}", bytes / size))
+}
+
+/// Serde for byte limits: accepts an integer or a size string, writes a size string
+/// when exact. The policy digest uses the integer, so either spelling is one policy.
+pub mod size {
+    use super::*;
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<u64, D::Error> {
+        parse(deserializer, false)
+    }
+
+    pub fn serialize<S: Serializer>(
+        value: &u64,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        write(value, serializer)
+    }
+
+    pub(super) fn parse<'de, D: Deserializer<'de>>(
+        deserializer: D,
+        allow_unlimited: bool,
+    ) -> std::result::Result<u64, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Number(u64),
+            Text(String),
+        }
+        match Raw::deserialize(deserializer).map_err(|_| {
+            serde::de::Error::custom(
+                "expected a size such as \"400 GB\" or a whole number of bytes",
+            )
+        })? {
+            Raw::Number(value) => Ok(value),
+            Raw::Text(text) => parse_size(&text, allow_unlimited)
+                .map_err(|error| serde::de::Error::custom(error.message)),
+        }
+    }
+
+    pub(super) fn write<S: Serializer>(
+        value: &u64,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match exact_size(*value) {
+            Some(text) => serializer.serialize_str(&text),
+            None => serializer.serialize_u64(*value),
+        }
+    }
+}
+
+/// Serde for the weekly cap, which also accepts `"unlimited"`.
+pub mod size_or_unlimited {
+    use super::*;
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<u64, D::Error> {
+        size::parse(deserializer, true)
+    }
+
+    pub fn serialize<S: Serializer>(
+        value: &u64,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        size::write(value, serializer)
+    }
+}
+
+/// One row of `modelprepper settings`.
+#[derive(Debug, Serialize)]
+pub struct Setting {
+    pub group: &'static str,
+    /// Name for `settings set`, when it can be changed there.
+    pub key: Option<&'static str>,
+    pub label: &'static str,
+    pub value: String,
+    pub default: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SettingsView {
+    pub schema_version: u32,
+    pub config_path: PathBuf,
+    pub stored_bytes: Option<u64>,
+    pub settings: Vec<Setting>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SettingChange {
+    pub schema_version: u32,
+    pub status: &'static str,
+    pub config_path: PathBuf,
+    pub key: &'static str,
+    pub previous: String,
+    pub value: String,
+    pub policy_changed: bool,
+    pub note: Option<String>,
+}
+
+struct Key {
+    name: &'static str,
+    aliases: &'static [&'static str],
+    table: &'static str,
+    field: &'static str,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Size { unlimited: bool },
+    Folder,
+    Frequency,
+}
+
+const KEYS: &[Key] = &[
+    Key {
+        name: "quota",
+        aliases: &["max-stored", "storage.max_stored_bytes", "max_stored_bytes"],
+        table: "storage",
+        field: "max_stored_bytes",
+        kind: Kind::Size { unlimited: false },
+    },
+    Key {
+        name: "keep-free",
+        aliases: &["reserve", "storage.min_free_bytes", "min_free_bytes"],
+        table: "storage",
+        field: "min_free_bytes",
+        kind: Kind::Size { unlimited: false },
+    },
+    Key {
+        name: "weekly-cap",
+        aliases: &[
+            "download-cap",
+            "transfer.max_transfer_bytes_per_period",
+            "max_transfer_bytes_per_period",
+        ],
+        table: "transfer",
+        field: "max_transfer_bytes_per_period",
+        kind: Kind::Size { unlimited: true },
+    },
+    Key {
+        name: "downloads-folder",
+        aliases: &[
+            "stage",
+            "staging-folder",
+            "transfer.stage_path",
+            "stage_path",
+        ],
+        table: "transfer",
+        field: "stage_path",
+        kind: Kind::Folder,
+    },
+    Key {
+        name: "check-frequency",
+        aliases: &["frequency", "schedule", "schedule.frequency", "check"],
+        table: "schedule",
+        field: "frequency",
+        kind: Kind::Frequency,
+    },
+];
+
+/// Names accepted by `settings set`, for help and errors.
+pub fn settable_names() -> Vec<&'static str> {
+    KEYS.iter().map(|key| key.name).collect()
+}
+
+fn find_key(name: &str) -> Result<&'static Key> {
+    let wanted = name.trim().to_ascii_lowercase().replace('_', "-");
+    KEYS.iter()
+        .find(|key| {
+            key.name == wanted
+                || key
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.replace('_', "-") == wanted)
+        })
+        .ok_or_else(|| {
+            Error::new(
+                "unknown_setting",
+                format!(
+                    "{name:?} cannot be set here; settable: {}",
+                    settable_names().join(", ")
+                ),
+            )
+        })
+}
+
+/// Every setting in plain words. `located` has absolute paths; `stored_bytes` is
+/// what sealed copies on the default volume occupy, when the catalog could be read.
+pub fn view(config_path: &Path, located: &Config, stored_bytes: Option<u64>) -> SettingsView {
+    let defaults = Config::default_for(PathBuf::new(), PathBuf::new());
+    let volume = located
+        .volumes
+        .iter()
+        .find(|volume| volume.label == located.storage.default_volume);
+    let quota = match stored_bytes {
+        Some(used) => format!(
+            "{} ({} used)",
+            format_size(located.storage.max_stored_bytes),
+            format_size(used)
+        ),
+        None => format_size(located.storage.max_stored_bytes),
+    };
+    let watched: Vec<&str> = located
+        .watches
+        .iter()
+        .map(|watch| watch.repo_id.as_str())
+        .collect();
+    let settings = vec![
+        Setting {
+            group: "Storage",
+            key: None,
+            label: "models folder",
+            value: volume.map_or_else(String::new, |volume| volume.path.display().to_string()),
+            default: None,
+            note: Some("moving it is a storage change; see docs/storage.md".into()),
+        },
+        Setting {
+            group: "Storage",
+            key: Some("quota"),
+            label: "quota",
+            value: quota,
+            default: Some(format_size(defaults.storage.max_stored_bytes)),
+            note: Some("most space saved copies may use on this disk".into()),
+        },
+        Setting {
+            group: "Storage",
+            key: Some("keep-free"),
+            label: "keep free",
+            value: format_size(located.storage.min_free_bytes),
+            default: Some(format_size(defaults.storage.min_free_bytes)),
+            note: Some("downloads stop before the disk has less free space than this".into()),
+        },
+        Setting {
+            group: "Storage",
+            key: None,
+            label: "catalog",
+            value: located.catalog_path.display().to_string(),
+            default: None,
+            note: Some("private record of what you keep; back it up with catalog-backup".into()),
+        },
+        Setting {
+            group: "Downloads",
+            key: Some("downloads-folder"),
+            label: "downloads folder",
+            value: located.stage_dir().display().to_string(),
+            default: Some(format!("{STAGE_DIR_NAME} beside the models folder")),
+            note: Some("partial downloads wait here and resume after an interruption".into()),
+        },
+        Setting {
+            group: "Downloads",
+            key: Some("weekly-cap"),
+            label: "weekly cap",
+            value: format_size(located.transfer.max_transfer_bytes_per_period),
+            default: Some(format_size(defaults.transfer.max_transfer_bytes_per_period)),
+            note: Some("most bytes downloaded per UTC week; unlimited is allowed".into()),
+        },
+        Setting {
+            group: "Downloads",
+            key: None,
+            label: "approval",
+            value: "manual".into(),
+            default: None,
+            note: Some("nothing downloads until you approve that exact commit with decide".into()),
+        },
+        Setting {
+            group: "Downloads",
+            key: None,
+            label: "files kept",
+            value: match located.files.profile.as_str() {
+                "selected-gguf-v1" => "selected GGUF files",
+                _ => "original safetensors weights",
+            }
+            .into(),
+            default: None,
+            note: Some("with config, tokenizer, license and notice files".into()),
+        },
+        Setting {
+            group: "Downloads",
+            key: None,
+            label: "licenses",
+            value: located.licenses.allow.join(", "),
+            default: None,
+            note: Some("only these licenses are accepted for download today".into()),
+        },
+        Setting {
+            group: "Checking",
+            key: None,
+            label: "watched models",
+            value: if watched.is_empty() {
+                "none".into()
+            } else {
+                watched.join(", ")
+            },
+            default: None,
+            note: Some("each watch pass looks for a new commit of these".into()),
+        },
+        Setting {
+            group: "Checking",
+            key: Some("check-frequency"),
+            label: "check schedule",
+            value: crate::schedule::Frequency::parse(&located.schedule.frequency).map_or_else(
+                |_| located.schedule.frequency.clone(),
+                |frequency| format!("{} ({} UTC)", frequency.as_str(), frequency.calendar()),
+            ),
+            default: Some("daily".into()),
+            note: Some(
+                "hourly, 6h, daily or weekly; runs once you install it with modelprepper schedule install".into(),
+            ),
+        },
+        Setting {
+            group: "Retention",
+            key: None,
+            label: "retention",
+            value: "keep every saved revision".into(),
+            default: None,
+            note: Some("nothing is deleted automatically".into()),
+        },
+    ];
+    SettingsView {
+        schema_version: 1,
+        config_path: config_path.to_path_buf(),
+        stored_bytes,
+        settings,
+    }
+}
+
+/// Change one setting in the config file, keeping its comments and layout.
+/// The whole new file is validated before an atomic replace.
+/// Resolve the nearest existing ancestor so a symlinked temp root or a
+/// Windows verbatim prefix compares equal to the located paths.
+fn resolved(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(current) {
+            return rest.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (current.parent(), current.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                current = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
+    let key = find_key(name)?;
+    let text = crate::cli::read_text(config_path)?;
+    let before = Config::parse(&text)?;
+    let (value_toml, shown) = match key.kind {
+        Kind::Size { unlimited } => {
+            let bytes = parse_size(raw, unlimited)?;
+            if bytes == 0 && key.field != "min_free_bytes" {
+                return Err(Error::new(
+                    "invalid_size",
+                    "this setting must be above zero",
+                ));
+            }
+            let literal = exact_size(bytes).map_or_else(
+                || bytes.to_string(),
+                |text| toml::Value::String(text).to_string(),
+            );
+            (literal, format_size(bytes))
+        }
+        Kind::Frequency => {
+            let frequency = crate::schedule::Frequency::parse(raw)?;
+            (
+                toml::Value::String(frequency.as_str().to_owned()).to_string(),
+                frequency.as_str().to_owned(),
+            )
+        }
+        Kind::Folder => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(Error::new("invalid_path", "name a folder"));
+            }
+            let path = PathBuf::from(trimmed);
+            if !path.is_absolute() {
+                return Err(Error::new(
+                    "invalid_path",
+                    "use an absolute folder path for the downloads folder",
+                ));
+            }
+            (
+                toml::Value::String(trimmed.to_owned()).to_string(),
+                trimmed.to_owned(),
+            )
+        }
+    };
+    let previous = match key.field {
+        "max_stored_bytes" => format_size(before.storage.max_stored_bytes),
+        "min_free_bytes" => format_size(before.storage.min_free_bytes),
+        "max_transfer_bytes_per_period" => {
+            format_size(before.transfer.max_transfer_bytes_per_period)
+        }
+        "frequency" => before.schedule.frequency.clone(),
+        _ => before
+            .transfer
+            .stage_path
+            .as_ref()
+            .map_or_else(|| "default".into(), |path| path.display().to_string()),
+    };
+    let updated = set_in_toml(&text, key.table, key.field, &value_toml)?;
+    let after = Config::parse(&updated)?;
+    if key.kind == Kind::Folder {
+        let located = crate::vault::locate(&after, config_path)?;
+        let stage = resolved(&located.stage_dir());
+        if crate::config::paths_overlap(&stage, &resolved(&located.catalog_path))
+            || located
+                .volumes
+                .iter()
+                .any(|volume| crate::config::paths_overlap(&stage, &resolved(&volume.path)))
+        {
+            return Err(Error::new(
+                "unsafe_staging_path",
+                "the downloads folder must be outside the catalog and every models folder",
+            ));
+        }
+    }
+    let policy_changed = before.canonical_bytes()? != after.canonical_bytes()?;
+    write_atomically(config_path, updated.as_bytes())?;
+    Ok(SettingChange {
+        schema_version: 1,
+        status: "setting_changed",
+        config_path: config_path.to_path_buf(),
+        key: key.name,
+        previous,
+        value: shown,
+        policy_changed,
+        note: if policy_changed {
+            Some("reviews saved before this change need approval again before they download; copies already saved stay saved and are still recognized".into())
+        } else if matches!(key.kind, Kind::Frequency | Kind::Folder) {
+            Some(
+                "if the check timer is installed, run modelprepper schedule install to apply it"
+                    .into(),
+            )
+        } else {
+            None
+        },
+    })
+}
+
+/// Replace or insert `field = value` inside `[table]`, keeping every other line,
+/// including comments, and a trailing comment on the changed line.
+pub(crate) fn set_in_toml(text: &str, table: &str, field: &str, value: &str) -> Result<String> {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let header = |line: &str| {
+        let line = strip_comment(line).trim();
+        line.starts_with('[').then(|| line.to_owned())
+    };
+    let start = lines
+        .iter()
+        .position(|line| header(line).as_deref() == Some(&format!("[{table}]")));
+    let Some(start) = start else {
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+        lines.push(String::new());
+        lines.push(format!("[{table}]"));
+        lines.push(format!("{field} = {value}"));
+        return Ok(lines.join(newline) + newline);
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|line| header(line).is_some())
+        .map_or(lines.len(), |offset| start + 1 + offset);
+    for line in &mut lines[start + 1..end] {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed.strip_prefix(field) else {
+            continue;
+        };
+        let Some(after_eq) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let indent = &line[..line.len() - trimmed.len()];
+        let comment = trailing_comment(after_eq);
+        *line = format!("{indent}{field} = {value}{comment}");
+        return Ok(lines.join(newline) + newline);
+    }
+    let mut insert = end;
+    while insert > start + 1 && lines[insert - 1].trim().is_empty() {
+        insert -= 1;
+    }
+    lines.insert(insert, format!("{field} = {value}"));
+    Ok(lines.join(newline) + newline)
+}
+
+/// The line up to an unquoted `#`.
+fn strip_comment(line: &str) -> &str {
+    // Basic strings ("...") honor backslash escapes; literal strings ('...') do not.
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, c) in line.char_indices() {
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' => return &line[..index],
+            None => {}
+        }
+    }
+    line
+}
+
+/// Whitespace and comment after a value, kept when the value changes.
+fn trailing_comment(after_eq: &str) -> String {
+    let code = strip_comment(after_eq);
+    let rest = &after_eq[code.len()..];
+    if rest.is_empty() {
+        String::new()
+    } else {
+        let gap = code.len() - code.trim_end().len();
+        format!(
+            "{}{rest}",
+            if gap == 0 {
+                "  "
+            } else {
+                &code[code.trim_end().len()..]
+            }
+        )
+    }
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let failed = |error: std::io::Error| {
+        Error::new(
+            "config_write_failed",
+            format!("{}: {error}", path.display()),
+        )
+    };
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        std::fs::set_permissions(file.path(), meta.permissions()).map_err(failed)?;
+    }
+    file.write_all(bytes).map_err(failed)?;
+    file.as_file().sync_all().map_err(failed)?;
+    file.persist(path).map_err(|error| failed(error.error))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_parse_in_plain_and_binary_units_and_format_back() {
+        assert_eq!(parse_size("400GB", false).unwrap(), 400_000_000_000);
+        assert_eq!(parse_size(" 400 gb ", false).unwrap(), 400_000_000_000);
+        assert_eq!(parse_size("1.5TB", false).unwrap(), 1_500_000_000_000);
+        assert_eq!(parse_size("500G", false).unwrap(), 500_000_000_000);
+        assert_eq!(parse_size("64 GiB", false).unwrap(), 64 << 30);
+        assert_eq!(parse_size("20_000_000_000", false).unwrap(), 20_000_000_000);
+        assert_eq!(parse_size("unlimited", true).unwrap(), UNLIMITED);
+        for bad in [
+            "",
+            "GB",
+            "1.2.3GB",
+            "-5GB",
+            "5 parsecs",
+            "1e9",
+            "unlimited",
+            "99999999 PB",
+        ] {
+            assert!(parse_size(bad, false).is_err(), "{bad}");
+        }
+        assert!(parse_size("1.5", false).is_err(), "bytes have no fraction");
+        assert_eq!(strip_comment("a = '/x#y' # c"), "a = '/x#y' ");
+        assert_eq!(strip_comment("a = 'q\"r' # c"), "a = 'q\"r' ");
+        assert_eq!(strip_comment("a = \"x\\\"#\" # c"), "a = \"x\\\"#\" ");
+        assert_eq!(format_size(400_000_000_000), "400 GB");
+        assert_eq!(format_size(1_500_000_000_000), "1.5 TB");
+        assert_eq!(format_size(61_079_793_662), "61.1 GB");
+        assert_eq!(format_size(UNLIMITED), "unlimited");
+        assert_eq!(format_size(999), "999 B");
+        assert_eq!(exact_size(5_000_000_000_000).as_deref(), Some("5 TB"));
+        assert_eq!(exact_size(61_079_793_662), None);
+    }
+
+    #[test]
+    fn a_config_accepts_sizes_as_text_or_numbers_with_one_policy() {
+        let text = include_str!("../examples/config.toml").to_owned();
+        let numbers = text
+            .replace(
+                "max_stored_bytes = \"500 GB\"",
+                "max_stored_bytes = 500_000_000_000",
+            )
+            .replace(
+                "max_transfer_bytes_per_period = \"5 TB\"",
+                "max_transfer_bytes_per_period = 5_000_000_000_000",
+            );
+        assert_ne!(numbers, text);
+        let a = Config::parse(&numbers).unwrap();
+        let b = Config::parse(&text).unwrap();
+        assert_eq!(a.storage.max_stored_bytes, b.storage.max_stored_bytes);
+        assert_eq!(a.canonical_bytes().unwrap(), b.canonical_bytes().unwrap());
+        let written = toml::to_string_pretty(&a).unwrap();
+        assert!(
+            written.contains("max_stored_bytes = \"500 GB\""),
+            "{written}"
+        );
+        assert_eq!(
+            Config::parse(&written).unwrap().canonical_bytes().unwrap(),
+            a.canonical_bytes().unwrap()
+        );
+    }
+
+    #[test]
+    fn setting_a_value_keeps_comments_and_other_lines() {
+        let text = "schema_version = 1\n# my vault\n[storage]\ndefault_volume = \"primary\"\nmax_stored_bytes = 500_000_000_000  # half a terabyte\nmin_free_bytes = 1\n\n[transfer]\nperiod = \"utc-week\" # keep\n";
+        let out = set_in_toml(text, "storage", "max_stored_bytes", "\"400 GB\"").unwrap();
+        assert!(
+            out.contains("max_stored_bytes = \"400 GB\"  # half a terabyte"),
+            "{out}"
+        );
+        assert!(out.contains("# my vault"));
+        assert!(out.contains("period = \"utc-week\" # keep"));
+        let added = set_in_toml(&out, "transfer", "stage_path", "\"/data/stage # x\"").unwrap();
+        assert!(
+            added.contains("period = \"utc-week\" # keep\nstage_path = \"/data/stage # x\"\n"),
+            "{added}"
+        );
+        let again = set_in_toml(&added, "transfer", "stage_path", "\"/other\"").unwrap();
+        assert!(again.contains("stage_path = \"/other\"\n"), "{again}");
+        assert!(!again.contains("# x"), "{again}");
+        let new_table = set_in_toml("a = 1\n", "storage", "min_free_bytes", "5").unwrap();
+        assert_eq!(new_table, "a = 1\n\n[storage]\nmin_free_bytes = 5\n");
+        let crlf = set_in_toml(
+            "[storage]\r\nmin_free_bytes = 1\r\n",
+            "storage",
+            "min_free_bytes",
+            "2",
+        )
+        .unwrap();
+        assert_eq!(crlf, "[storage]\r\nmin_free_bytes = 2\r\n");
+    }
+
+    #[test]
+    fn settings_set_validates_writes_and_reports_a_policy_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, include_str!("../examples/config.toml")).unwrap();
+        let change = set(&path, "quota", "400GB").unwrap();
+        assert_eq!(change.key, "quota");
+        assert_eq!(change.previous, "500 GB");
+        assert_eq!(change.value, "400 GB");
+        assert!(change.policy_changed);
+        assert!(change.note.unwrap().contains("still recognized"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("max_stored_bytes = \"400 GB\""), "{text}");
+        assert!(
+            text.contains("# quota: most space saved copies may use"),
+            "{text}"
+        );
+        assert_eq!(
+            Config::parse(&text).unwrap().storage.max_stored_bytes,
+            400_000_000_000
+        );
+
+        let cap = set(&path, "weekly_cap", "unlimited").unwrap();
+        assert_eq!(cap.value, "unlimited");
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("max_transfer_bytes_per_period = \"unlimited\"  # per UTC week")
+        );
+
+        let stage = dir.path().join("dl");
+        let folder = set(&path, "downloads-folder", stage.to_str().unwrap()).unwrap();
+        assert!(!folder.policy_changed);
+        let inside = dir.path().join("models").join("stage");
+        let refused = set(&path, "downloads-folder", inside.to_str().unwrap()).unwrap_err();
+        assert_eq!(refused.code, "unsafe_staging_path");
+        assert_eq!(
+            set(&path, "downloads-folder", "relative/dir")
+                .unwrap_err()
+                .code,
+            "invalid_path"
+        );
+        assert_eq!(set(&path, "quota", "0").unwrap_err().code, "invalid_size");
+        assert_eq!(
+            set(&path, "quota", "unlimited").unwrap_err().code,
+            "invalid_size"
+        );
+        let often = set(&path, "check-frequency", "6H").unwrap();
+        assert_eq!(
+            (often.previous.as_str(), often.value.as_str()),
+            ("daily", "6h")
+        );
+        assert!(!often.policy_changed);
+        assert!(often.note.unwrap().contains("schedule install"));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("[schedule]\nfrequency = \"6h\"")
+        );
+        assert_eq!(
+            set(&path, "check-frequency", "monthly").unwrap_err().code,
+            "invalid_frequency"
+        );
+        assert_eq!(
+            set(&path, "licenses", "gpl").unwrap_err().code,
+            "unknown_setting"
+        );
+        assert!(Config::parse(&std::fs::read_to_string(&path).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn unlimited_is_only_a_weekly_cap_and_a_root_volume_stages_beside_the_catalog() {
+        let text = include_str!("../examples/config.toml");
+        let quota = text.replace(
+            "max_stored_bytes = \"500 GB\"",
+            "max_stored_bytes = \"unlimited\"",
+        );
+        assert_eq!(Config::parse(&quota).unwrap_err().code, "invalid_config");
+        let cap = text.replace(
+            "max_transfer_bytes_per_period = \"5 TB\"",
+            "max_transfer_bytes_per_period = \"unlimited\"",
+        );
+        assert_eq!(
+            Config::parse(&cap)
+                .unwrap()
+                .transfer
+                .max_transfer_bytes_per_period,
+            UNLIMITED
+        );
+
+        let root = if cfg!(windows) { "D:\\" } else { "/" };
+        let mut config = Config::default_for(
+            PathBuf::from(if cfg!(windows) {
+                "C:\\vault\\catalog"
+            } else {
+                "/vault/catalog"
+            }),
+            PathBuf::from(root),
+        );
+        let stage = config.stage_dir();
+        assert!(
+            !stage.starts_with(root) || stage.starts_with(config.catalog_path.parent().unwrap()),
+            "{}",
+            stage.display()
+        );
+        assert!(stage.ends_with(STAGE_DIR_NAME));
+        config.volumes[0].path = PathBuf::from(if cfg!(windows) {
+            "D:\\models"
+        } else {
+            "/data/models"
+        });
+        assert_eq!(
+            config.stage_dir(),
+            PathBuf::from(if cfg!(windows) { "D:\\" } else { "/data" }).join(STAGE_DIR_NAME)
+        );
+    }
+
+    #[test]
+    fn the_default_config_follows_the_environment() {
+        let path = default_config_path();
+        assert!(path.ends_with("config.toml"), "{}", path.display());
+    }
+}

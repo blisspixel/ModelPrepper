@@ -17,13 +17,25 @@ cargo run --locked --release -- init --config config.local.toml
 cargo run --locked --release -- status --config config.local.toml
 ```
 
-The generator refuses to overwrite its output. Catalog and volume paths resolve relative to the config file, even from another working directory. Absolute paths are supported.
+Without `--output`, `config init` writes the standard location (`$XDG_CONFIG_HOME/modelprepper/config.toml`, else `~/.config/modelprepper/config.toml`, on Linux, `~/Library/Application Support/ModelPrepper` on macOS, `%APPDATA%\ModelPrepper` on Windows, or `MODELPREPPER_CONFIG`), and later commands find it without `--config`. The generator refuses to overwrite its output. Catalog and volume paths resolve relative to the config file, even from another working directory. Absolute paths are supported.
 
 On macOS, some system paths such as /var and /tmp are symlink aliases. Relative paths resolve against the canonical config location. For explicit absolute paths, use the real filesystem location; ownership checks reject symlink ancestors.
 
 Use a local catalog filesystem and separate storage directories. ext4, APFS, and NTFS are the baseline. btrfs, xfs, tmpfs, and zfs also work locally. A network share cannot hold the catalog. FAT and exFAT are refused. First initialization adopts empty directories. `import` records an existing local folder as a baseline. The identity marker connects each storage directory to this vault. `status` names the filesystem of a mounted volume.
 
 Storage/transfer limits are configuration, not preallocated space. Init stays offline even with configured watches. Status reports free bytes for a matching mounted volume. `budget` and `kit` compare pinned sizes and do not reserve space or account for jobs.
+
+## See and change settings
+
+```text
+modelprepper settings
+modelprepper settings set quota 400GB
+modelprepper settings set weekly-cap unlimited
+modelprepper settings set keep-free 50GB
+modelprepper settings set downloads-folder /data/modelprepper-stage
+```
+
+`settings` lists the models folder, quota and how much of it is used, the free-space reserve, the downloads folder, the weekly cap, approval, kept file types, licenses, watched models, the check schedule, and retention, each with a one-line explanation and the command that changes it. `settings set` accepts sizes like `400GB`, `1.5TB`, or `20 GB`, keeps your comments in the file, and checks the whole file before saving it. Changing the quota, reserve, or weekly cap changes the vault policy: reviews saved before the change need approval again before they download, while copies already saved stay saved and are still recognized by `watch`. Defaults: 500 GB quota, 20 GB kept free, 5 TB per week, downloads in `modelprepper-stage` beside the models folder, and every saved revision kept.
 
 ## Inspect a source
 
@@ -37,6 +49,18 @@ Matched evidence meets the narrow current text matcher. Missing/conflicting evid
 
 A terminal shows a short text verdict. Redirects, pipes, and `--json` stay on one compact JSON object unless you pass `--pretty`. A repository Hugging Face answers with HTTP 401 is `repository_not_found_or_private`. A missing branch, tag, or commit is `revision_not_found`.
 
+## Download a model
+
+Save a review, approve it, then fetch it. Approval is your decision for that exact commit and file set; nothing downloads without it.
+
+```text
+cargo run --locked --release -- propose --config config.local.toml --repo Qwen/Qwen3.8-27B --revision main --json
+cargo run --locked --release -- decide --config config.local.toml --plan <plan_id> --decision approve
+cargo run --locked --release -- fetch --config config.local.toml --plan <plan_id>
+```
+
+Partial downloads wait in the downloads folder (see `settings`; `--stage` overrides it), which must be outside the catalog and every volume. `fetch` downloads in bounded segments, verifies every file against the publisher's hashes, and publishes the folder only when all of them match. An interrupted fetch resumes from the stage. The weekly transfer cap, the storage ceiling, and the free-space reserve still apply. A configured `watch` downloads a new commit only after you approve it. To cancel, reject the review: `decide --decision reject` drops the grant and keeps anything already sealed.
+
 ## Verify a copy you already have
 
 Use the exact commit from inspection and the full `plan_id` returned by `propose`. The two subsequent commands use that saved review offline.
@@ -47,7 +71,7 @@ cargo run --locked --release -- verify-local --config config.local.toml --plan <
 cargo run --locked --release -- adopt --config config.local.toml --plan <plan_id> --path ~/Downloads/qwen --copy
 ```
 
-`verify-local` only reads the local folder. `--repo` still resolves the commit from the publisher. With `--plan` and `--config` it uses the saved review and does not use the network. Exit status is non-zero when a required file is missing or does not match, or when an optional file is present but damaged. The message names that file. An optional file that is absent is reported as excluded and is left out of the copy. `adopt` requires a pending review whose license evidence matched, copies or moves only that frozen matched set through a staging journal, re-checks the destination, and records `upstream-verified (local source)`. A successful adopt can print a preservation receipt. A mismatch does not. That is not a local-baseline import. `import` records bytes without this upstream proof and keeps the provenance `local-baseline`. Interrupted adoption resumes; a failed hash removes the staging copy and does not publish a partial tree.
+`verify-local` only reads the local folder. `--repo` still resolves the commit from the publisher. With `--plan` and `--config` it uses the saved review and does not use the network. Exit status is non-zero when a required file is missing or does not match, or when an optional file is present but damaged. The message names that file. An optional file that is absent is reported as excluded and is left out of the copy. `adopt` requires a pending or approved (not rejected) review whose license evidence matched, copies or moves only that frozen matched set through a staging journal, re-checks the destination, and records `upstream-verified (local source)`. A successful adopt can print a preservation receipt. A mismatch does not. That is not a local-baseline import. `import` records bytes without this upstream proof and keeps the provenance `local-baseline`. Interrupted adoption resumes; a failed hash removes the staging copy and does not publish a partial tree.
 
 `local list` reads Ollama manifests from `OLLAMA_MODELS`, `~/.ollama/models`, and `/usr/share/ollama/.ollama/models`. It does not contact Ollama and does not change the store. Without `--config` every tag is `not_checked`. With `--config` the command compares manifest digests with digests already recorded in the catalog and names missing roles when the match is partial. A recorded match survives an unplugged disk because it is catalog history, not a live hash of the volume. A missing store is explained in the output instead of failing with only an error code.
 
@@ -107,9 +131,9 @@ cargo run --locked --release -- collection remove --config config.local.toml --n
 - `discover --file examples/discovery.toml` searches only the embedded reviewed source catalog by explicit `role`, `status`, or `id` in catalog order (no hub search, no ranking, no network).
 - `verify-sealed --config config.local.toml --plan <plan_id>` hashes one sealed custody plan (or add `--volume <label>` for a recorded replica) without following directory symlinks or reading other plans.
 
-## Weekly timer
+## Check timer
 
-`schedule preview` shows the weekly timer that would run one `watch` pass, including the command, the config path, the stage path, and a digest. `schedule install` writes that timer only when the digest matches. `schedule remove` deletes that timer and no other job. This guide does not install one. The CI fixture injects the host command and does not enable a live scheduler. Approval stays manual.
+`schedule preview` shows the timer that would run one `watch` pass at the configured check frequency (daily by default; `settings set check-frequency hourly|6h|daily|weekly`), including the command, the config path, the stage path, and a digest. `schedule install` writes that timer only when the digest matches. `schedule remove` deletes that timer and no other job. This guide does not install one. The CI fixture injects the host command and does not enable a live scheduler. Approval stays manual per review: run `decide --decision approve` for a proposed plan.
 
 ## Common outcomes
 
@@ -130,7 +154,8 @@ To retain pinned source evidence and record rejection, use the [source review wo
 | unreviewed or conflicting license | Inspect the original evidence. A tag alone cannot clear it. |
 | notice_present | The license text matched and a NOTICE file was captured. Read that file. It is not a match and not a conflict. |
 | invalid_range or invalid_checkpoint | The ranged transfer or its saved checkpoint failed validation. Inspect the pinned identity and stage before retrying the granted plan. |
-| transfer_backend_unqualified | A saved source review cannot be approved yet; durable transfer/accounting gates remain open. |
+| grant_blocked | The review has a blocker (license, layout, size, or space); fix it and propose again. |
+| proposal_rejected | The review was rejected; propose the source again to start over. |
 | stale_policy | Propose a new review using the current configuration. |
 | decision_conflict | Inspect the saved final decision; it cannot be changed or reset silently. |
 

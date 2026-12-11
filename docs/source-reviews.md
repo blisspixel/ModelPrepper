@@ -1,6 +1,6 @@
 # Durable source reviews
 
-Source reviews connect public inspection to the local catalog. They do not download model payloads or grant transfer approval yet.
+Source reviews connect public inspection to the local catalog. Approving one records its grant; downloads happen only through `fetch` or `watch` inside that grant.
 
 ## Workflow
 
@@ -13,7 +13,7 @@ modelprepper proposals --config config.local.toml show --plan EXACT_PLAN_ID
 modelprepper decide --config config.local.toml --plan EXACT_PLAN_ID --decision reject
 ```
 
-Replace EXACT_PLAN_ID with the full returned plan_id. Propose makes explicit publisher requests without downloading weights. List, show, and decide work offline. Approval attempts fail with transfer_backend_unqualified and leave the review pending until durable transfer, workspace, reservations, and accounting qualify.
+Replace EXACT_PLAN_ID with the full returned plan_id. Propose makes explicit publisher requests without downloading weights. List, show, and decide work offline. Approve with `--decision approve`. Approval records the grant and the decision together; if the review has any blocker, the destination is offline, or the policy changed, nothing is recorded and the decision does not change. Approving again refreshes a grant dropped because measured connection bounds changed; a changed policy needs a new review, and a changed disk needs the original disk. Rejecting an approved review cancels it and drops the grant. `watch` reports a rejected revision as `rejected` and fetches nothing.
 
 Rejection retains evidence and records a final decision for that exact review. Decisions cannot reset to pending or change to another final decision. Repeated rejection retains the original decision time.
 
@@ -37,4 +37,4 @@ Catalog schema 2 adds proposals through a transaction under the writer lock. Sch
 
 Documents are capped at 8 MiB. List pages contain 1 through 100 summaries in ascending id order, default 20. next_after supplies the following page's cursor. Evidence is parsed one record at a time instead of retained in the list. Separate invocations do not form a snapshot; repeat a scan if proposals change during pagination.
 
-A grant is a distinct record from the review decision. It names that review, the measured connection bounds, the per-file staging bound, the volume UUID, and the policy digest, and it is deleted when any of those change. It does not authorize a transfer. Editing blockers cannot upgrade a review. `fetch` requires that current grant and does not change the review decision. `watch` uses the same grant. A missing or dropped grant leaves the new plan proposed and does not open a payload socket. Approval remains `transfer_backend_unqualified`. The published folder is a seal only when `modelprepper-bundle.json` is present and the file hashes match. See [contracts](contracts.md), [status](implementation-status.md), and [roadmap](roadmap.md).
+A grant is recorded by approval. It names that review, the measured connection bounds, the per-file staging bound, the volume UUID, and the policy digest, and it is deleted when any of those change or the review is rejected. Editing blockers cannot upgrade a review. `fetch` requires that current grant and does not change the review decision. `watch` uses the same grant. A missing or dropped grant leaves the new plan proposed and does not open a payload socket. Stored reviews keep a historical `transfer_backend_unqualified` marker so their plan ids stay stable; approval does not treat it as a blocker. The published folder is a seal only when `modelprepper-bundle.json` is present and the file hashes match. See [contracts](contracts.md), [status](implementation-status.md), and [roadmap](roadmap.md).

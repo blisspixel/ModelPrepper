@@ -762,18 +762,16 @@ fn an_interrupted_seal_resumes_without_a_second_charge_or_an_approval() {
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
     assert_eq!(count(&config, "SELECT COUNT(*) FROM period_charges"), 1);
 
-    let error = crate::vault::decide(&config, &plan, crate::vault::Decision::Approved).unwrap_err();
-    assert_eq!(error.code, "transfer_backend_unqualified");
     assert_eq!(
         crate::vault::show_proposal(&config, &plan)
             .unwrap()
             .decision,
-        crate::vault::Decision::Pending
+        crate::vault::Decision::Approved
     );
 }
 
 #[test]
-fn text_names_each_action_and_keeps_approval_blocked() {
+fn text_names_each_action_and_points_at_the_next_step() {
     let empty = WatchReport {
         schema_version: 1,
         ok: true,
@@ -787,7 +785,7 @@ fn text_names_each_action_and_keeps_approval_blocked() {
     let plain = crate::present::render_watch(&empty, false, 80);
     assert!(plain.contains("watched"));
     assert!(plain.contains("nothing fetched"));
-    assert!(plain.contains("still blocked"));
+    assert!(plain.contains("next: modelprepper status"));
     assert!(!plain.contains('\u{1b}'));
     let narrow = crate::present::render_watch(&empty, true, 20);
     assert!(narrow.contains('\u{1b}'));
@@ -837,7 +835,14 @@ fn text_names_each_action_and_keeps_approval_blocked() {
     assert!(text.contains("abcdef01"));
     assert!(text.contains("source_missing"));
     assert!(text.contains("no plan"));
-    assert!(text.contains("still blocked"));
+    assert!(text.contains("modelprepper status --config"));
+    let mut proposed = rich;
+    proposed.entries[0].action = "proposed";
+    let hint = crate::present::render_watch(&proposed, false, 80);
+    assert!(
+        hint.contains("next: modelprepper decide --config <file> --plan <id> --decision approve"),
+        "{hint}"
+    );
     let one = WatchReport {
         schema_version: 1,
         ok: false,
@@ -1235,6 +1240,77 @@ fn unrelated_config_edits_preserve_grants_and_sealed_status_while_policy_drop_is
     );
     let rendered = crate::present::render_watch(&dropped_report, false, 120);
     assert!(rendered.contains("grant was dropped"), "{rendered}");
+
+    // Raising the quota and weekly cap changes the policy digest and so the plan id,
+    // but the same commit and file set is still the preserved copy.
+    let mut raised = config.clone();
+    raised.storage.max_stored_bytes *= 2;
+    raised.transfer.max_transfer_bytes_per_period *= 2;
+    let after = run_with(
+        &raised,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert!(after.ok);
+    assert_eq!(after.entries[0].action, "unchanged");
+    let new_plan = after.entries[0].plan_id.clone().unwrap();
+    assert_ne!(new_plan, plan);
+    assert!(
+        after.entries[0].detail.contains("already preserved"),
+        "{}",
+        after.entries[0].detail
+    );
+    crate::vault::decide(&raised, &new_plan, crate::vault::Decision::Approved).unwrap();
+    let refused = crate::vault::fetch(&raised, &new_plan, &stage).unwrap_err();
+    assert_eq!(refused.code, "already_preserved");
+    assert_eq!(count(&raised, "SELECT COUNT(*) FROM custody"), 1);
+
+    // A local-baseline record with the same labels is not an upstream copy, and a
+    // copy on a volume the config no longer names does not count either.
+    let catalog = super::open_catalog(&raised, false).unwrap();
+    catalog
+        .db
+        .execute(
+            "UPDATE custody SET provenance='local-baseline' WHERE plan_id=?1",
+            [&plan],
+        )
+        .unwrap();
+    drop(catalog);
+    let baseline = run_with(
+        &raised,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_ne!(
+        baseline.entries[0].action, "unchanged",
+        "{:?}",
+        baseline.entries[0]
+    );
+    let catalog = super::open_catalog(&raised, false).unwrap();
+    catalog
+        .db
+        .execute(
+            "UPDATE custody SET provenance='upstream-verified (ranged https)', volume_label='gone' WHERE plan_id=?1",
+            [&plan],
+        )
+        .unwrap();
+    drop(catalog);
+    let elsewhere = run_with(
+        &raised,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_ne!(
+        elsewhere.entries[0].action, "unchanged",
+        "{:?}",
+        elsewhere.entries[0]
+    );
 }
 
 fn keep_copy(config: &crate::Config, repo: &str, plan: &str) {
@@ -1526,4 +1602,58 @@ fn an_incomplete_listing_does_not_close_an_event() {
     )
     .unwrap();
     assert!(crate::vault::status(&config).unwrap().upstream[0].open);
+}
+
+#[test]
+fn a_rejected_revision_is_reported_and_a_stray_grant_row_without_approval_is_ignored() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let http = closed();
+    let first = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_eq!(first.entries[0].action, "proposed");
+    let plan = first.entries[0].plan_id.clone().unwrap();
+
+    // A grant row left by older library use is not authority to transfer.
+    super::open_catalog(&config, false)
+        .unwrap()
+        .db
+        .execute(
+            "INSERT INTO grants (plan_id, document) VALUES (?1, '{}')",
+            [&plan],
+        )
+        .unwrap();
+    let stray = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_eq!(stray.entries[0].action, "proposed");
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM grants"), 0);
+
+    crate::vault::decide(&config, &plan, crate::vault::Decision::Rejected).unwrap();
+    let rejected = run_with(
+        &config,
+        &stage,
+        |_, _| Ok(resolution(REVISION)),
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert!(rejected.ok);
+    assert_eq!(rejected.entries[0].action, "rejected");
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 0);
+    let text = crate::present::render_watch(&rejected, false, 80);
+    assert!(text.contains("rejected"), "{text}");
+    assert!(text.contains("next: modelprepper status"), "{text}");
+
+    let shown = crate::vault::show_proposal(&config, &plan).unwrap();
+    let card = crate::present::render_proposal(&shown, false, 80);
+    assert!(card.contains("transfer not authorized"), "{card}");
 }

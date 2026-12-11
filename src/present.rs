@@ -260,9 +260,10 @@ fn next_for(error: &Error) -> String {
         }
         "vault_not_initialized" => "modelprepper init --config <file>".into(),
         "license_needs_review" => "review the license text, then propose the commit again".into(),
-        "proposal_not_pending" | "invalid_proposal" => {
-            "modelprepper proposals list --config <file>".into()
+        "proposal_not_approved" => {
+            "modelprepper decide --config <file> --plan <id> --decision approve".into()
         }
+        "invalid_proposal" => "modelprepper proposals list --config <file>".into(),
         "volume_unavailable" | "volume_identity_mismatch" | "filesystem_unreadable" => {
             "modelprepper status --config <file>".into()
         }
@@ -277,7 +278,7 @@ fn next_for(error: &Error) -> String {
             "put the checkpoint directory on a local disk, not a network share".into()
         }
         "schedule_preview_mismatch" => {
-            "modelprepper schedule preview --config <file> --stage <dir>".into()
+            "modelprepper schedule preview".into()
         }
         "schedule_install_failed" => {
             "the timer was not left behind; rerun schedule preview".into()
@@ -307,8 +308,17 @@ fn next_for(error: &Error) -> String {
         "period_budget_exhausted" => {
             "wait for the next UTC week or adjust transfer.max_transfer_bytes_per_period".into()
         }
-        "grant_dropped" | "grant_not_recorded" | "grant_blocked" => {
-            "modelprepper proposals show --config <file> --plan <id>".into()
+        "grant_dropped" | "grant_not_recorded" => {
+            "modelprepper decide --config <file> --plan <id> --decision approve".into()
+        }
+        "grant_blocked" => "modelprepper proposals show --config <file> --plan <id>".into(),
+        "config_not_found" => {
+            "modelprepper config init --catalog <dir> --volume <dir>".into()
+        }
+        "unknown_setting" | "invalid_size" => "modelprepper settings".into(),
+        "already_preserved" => "modelprepper status --config <file>".into(),
+        "revision_outside_bounds" => {
+            "a selected file is larger than one ranged download allows; this revision cannot be fetched".into()
         }
         "directory_not_empty" => {
             "choose an empty volume directory, then use adopt or import for existing models".into()
@@ -324,7 +334,7 @@ fn next_for(error: &Error) -> String {
         }
         "stale_policy" => "policy changed; run propose again to record a current review".into(),
         "decision_conflict" => {
-            "decisions are final; inspect with proposals show --config <file> --plan <id>".into()
+            "a rejected review cannot be approved; propose the source again".into()
         }
         "access_restricted" => "only public ungated repositories are supported".into(),
         "replica_same_volume" | "unknown_volume" => {
@@ -352,9 +362,7 @@ fn next_for(error: &Error) -> String {
         | "unsupported_platform" => {
             "check published tags at GitHub Releases or build from source".into()
         }
-        "transfer_backend_unqualified" => {
-            "approval stays blocked until transfer bounds and accounting qualify".into()
-        }
+        "proposal_rejected" => "modelprepper propose --config <file> --repo <org/model>".into(),
         "writer_busy" => "wait for the other ModelPrepper process to finish, then retry".into(),
         "confirmation_required" => "rerun in a terminal or pass --yes".into(),
         "no_stable_release" | "prerelease_rejected" => {
@@ -579,6 +587,111 @@ pub fn render_config_created(path: &std::path::Path, color: bool, columns: usize
     .join("\n")
 }
 
+/// Greedy word wrap; a word longer than the width gets its own line.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+pub fn render_settings(
+    view: &crate::settings::SettingsView,
+    color: bool,
+    columns: usize,
+) -> String {
+    let width = view
+        .settings
+        .iter()
+        .map(|setting| setting.label.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut lines = vec![
+        verdict(color, columns, CYAN, "settings", ""),
+        field(columns, "file", &display_path(&view.config_path)),
+    ];
+    let mut group = "";
+    for setting in &view.settings {
+        if setting.group != group {
+            group = setting.group;
+            lines.push(String::new());
+            lines.push(paint(color, "1", group));
+        }
+        let label = format!("{:width$}", setting.label);
+        lines.push(field(columns, &label, &setting.value));
+        let mut about = setting.note.clone().unwrap_or_default();
+        if let Some(key) = setting.key {
+            let default = setting
+                .default
+                .as_deref()
+                .map(|value| format!(", default {value}"))
+                .unwrap_or_default();
+            let placeholder = match key {
+                "downloads-folder" => "<folder>",
+                "check-frequency" => "<frequency>",
+                _ => "<size>",
+            };
+            let change = format!("change: settings set {key} {placeholder}{default}");
+            about = if about.is_empty() {
+                change
+            } else {
+                format!("{about}; {change}")
+            };
+        }
+        let indent = " ".repeat(width + 4);
+        for line in wrap_words(
+            &sanitize_terminal(&about),
+            columns.saturating_sub(width + 4).max(20),
+        ) {
+            lines.push(format!("{indent}{}", paint(color, "2", &line)));
+        }
+    }
+    lines.push(String::new());
+    lines.push(next_line(
+        color,
+        columns,
+        "modelprepper settings set quota 400GB",
+    ));
+    lines.join("\n")
+}
+
+pub fn render_setting_change(
+    change: &crate::settings::SettingChange,
+    color: bool,
+    columns: usize,
+) -> String {
+    let mut lines = vec![
+        verdict(
+            color,
+            columns,
+            GREEN,
+            "changed",
+            &format!("  {}", change.key),
+        ),
+        field(columns, "was", &change.previous),
+        field(columns, "now", &change.value),
+        field(columns, "file", &display_path(&change.config_path)),
+    ];
+    if let Some(note) = &change.note {
+        for line in wrap_words(&sanitize_terminal(note), columns.saturating_sub(2).max(20)) {
+            lines.push(format!("  {line}"));
+        }
+    }
+    lines.push(next_line(color, columns, "modelprepper settings"));
+    lines.join("\n")
+}
+
 pub fn render_config_check(watches: usize, volumes: usize, color: bool, columns: usize) -> String {
     [
         verdict(color, columns, GREEN, "valid", "  config"),
@@ -776,7 +889,6 @@ pub fn render_seal(seal: &crate::vault::Seal, color: bool, columns: usize) -> St
             &format!("{}, text kept with the copy", seal.license_id),
         ),
         field(columns, "provenance", seal.provenance),
-        field(columns, "approval", "still blocked"),
         next_line(
             color,
             columns,
@@ -811,7 +923,6 @@ pub fn render_replica(replica: &crate::vault::Replica, color: bool, columns: usi
         field(columns, "replica", &display_path(&replica.path)),
         field(columns, "provenance", &replica.provenance),
         field(columns, "failure domain", replica.failure_domain),
-        field(columns, "approval", "still blocked"),
         next_line(
             color,
             columns,
@@ -933,7 +1044,6 @@ pub fn render_import(
         ),
         field(columns, "path", &display_path(&imported.path)),
         field(columns, "provenance", imported.provenance),
-        field(columns, "approval", "still blocked"),
     ];
     if let Some(plan) = &imported.consistent_with {
         lines.insert(
@@ -993,7 +1103,7 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
             ));
             if !matches!(
                 entry.action,
-                "fetched" | "unchanged" | "proposed" | "paused"
+                "fetched" | "unchanged" | "proposed" | "paused" | "rejected"
             ) || (entry.action == "proposed" && entry.detail.contains("grant was dropped"))
             {
                 lines.push(field(
@@ -1015,12 +1125,16 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
             }
         }
     }
-    lines.push(field(columns, "approval", "still blocked"));
-    lines.push(next_line(
-        color,
-        columns,
-        "modelprepper status --config <file>",
-    ));
+    let proposed = report
+        .entries
+        .iter()
+        .any(|entry| entry.action == "proposed");
+    let command = if proposed {
+        "modelprepper decide --config <file> --plan <id> --decision approve"
+    } else {
+        "modelprepper status --config <file>"
+    };
+    lines.push(next_line(color, columns, command));
     lines.join("\n")
 }
 
@@ -1118,13 +1232,10 @@ pub fn render_schedule(
     if !report.preview.is_empty() {
         lines.push(field(columns, "preview", &report.preview));
     }
-    lines.push(field(columns, "approval", "still blocked"));
     let next = match report.action.as_str() {
-        "preview" => {
-            "modelprepper schedule install --config <file> --stage <dir> --preview <digest>"
-        }
+        "preview" => "modelprepper schedule install --preview <digest>",
         "installed" => "modelprepper schedule remove",
-        _ => "modelprepper schedule preview --config <file> --stage <dir>",
+        _ => "modelprepper schedule preview",
     };
     lines.push(next_line(color, columns, next));
     lines.join("\n")
@@ -1232,7 +1343,6 @@ pub fn render_collection(
             ),
         ));
     }
-    lines.push(field(columns, "approval", "still blocked"));
     let next = match (report.supported, report.action) {
         (false, "store") => "this schema is not stored",
         (true, "removed") => "archived revisions stay",
@@ -1273,7 +1383,6 @@ pub fn render_collection_list(
     if let Some(after) = &page.next_after {
         lines.push(field(columns, "after", after));
     }
-    lines.push(field(columns, "approval", "still blocked"));
     let next = if page.collections.is_empty() {
         "modelprepper collection store --config <file> --file <file>"
     } else {
@@ -1542,7 +1651,6 @@ pub fn render_collection_custody(
         ));
         lines.push(field(columns, "blocked", &entry.blocks.join(", ")));
     }
-    lines.push(field(columns, "approval", "still blocked"));
     lines.push(next_line(
         color,
         columns,
@@ -1581,7 +1689,6 @@ pub fn render_collection_diff(
     if !report.changed.is_empty() {
         lines.push(field(columns, "changed", &report.changed.join(", ")));
     }
-    lines.push(field(columns, "approval", "still blocked"));
     let next = if !report.supported {
         "this schema is not compared"
     } else if report.matches {
@@ -1601,7 +1708,6 @@ pub fn render_collection_export(
     let mut lines = vec![verdict(color, columns, YELLOW, "exported", "  offline")];
     lines.push(field(columns, "name", &report.name));
     lines.push(field(columns, "file", &display_path(&report.path)));
-    lines.push(field(columns, "approval", "still blocked"));
     lines.push(next_line(
         color,
         columns,
@@ -1645,15 +1751,29 @@ pub fn render_proposal(proposal: &crate::vault::Proposal, color: bool, columns: 
     if !proposal.policy_current {
         lines.push(field(columns, "policy", "stale (config changed)"));
     }
-    lines.push("  transfer not authorized".into());
-    let next = if proposal.decision == crate::vault::Decision::Pending {
-        if proposal.review.inventory.license.status == crate::inventory::EvidenceStatus::Matched {
-            "modelprepper verify-local --config <file> --plan <id> --path <dir>"
+    let approvable = proposal.policy_current
+        && proposal
+            .review
+            .blockers
+            .iter()
+            .all(|blocker| *blocker == crate::plan::Blocker::TransferBackendUnqualified);
+    lines.push(
+        if proposal.transfer_authorized {
+            "  transfer authorized (approved)"
         } else {
+            "  transfer not authorized"
+        }
+        .into(),
+    );
+    let next = match proposal.decision {
+        crate::vault::Decision::Approved => "modelprepper fetch --plan <id>",
+        crate::vault::Decision::Pending if approvable => {
+            "modelprepper decide --config <file> --plan <id> --decision approve"
+        }
+        crate::vault::Decision::Pending => {
             "modelprepper decide --config <file> --plan <id> --decision reject"
         }
-    } else {
-        "modelprepper proposals list --config <file>"
+        crate::vault::Decision::Rejected => "modelprepper proposals list --config <file>",
     };
     lines.push(next_line(color, columns, next));
     lines.join("\n")
@@ -2736,6 +2856,7 @@ mod tests {
             stage: String::new(),
             working_directory: String::new(),
             timezone: String::new(),
+            frequency: crate::schedule::Frequency::Weekly,
             calendar: String::new(),
             process_limit: String::new(),
             preview: String::new(),
@@ -2794,7 +2915,8 @@ mod tests {
             "invalid_config",
             "invalid_usage",
             "license_needs_review",
-            "proposal_not_pending",
+            "proposal_not_approved",
+            "proposal_rejected",
             "volume_unavailable",
             "vault_not_ready",
             "repository_not_found_or_private",
@@ -2860,7 +2982,11 @@ mod tests {
             "release_asset_unavailable",
             "invalid_version",
             "unsupported_platform",
-            "transfer_backend_unqualified",
+            "revision_outside_bounds",
+            "already_preserved",
+            "config_not_found",
+            "unknown_setting",
+            "invalid_size",
             "writer_busy",
             "confirmation_required",
             "no_stable_release",

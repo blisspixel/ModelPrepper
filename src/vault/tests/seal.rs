@@ -330,7 +330,10 @@ fn fetch_seals_one_granted_revision_and_does_not_claim_a_load() {
         assert!(text.contains("bytes="), "{text}");
         assert!(!text.contains("accept-encoding"), "{text}");
     }
-    assert!(!seal.transfer_authorized);
+    assert!(
+        seal.transfer_authorized,
+        "a fetch runs only under an approved grant"
+    );
     assert!(seal.workspace_bytes.is_none());
     assert_eq!(seal.provenance, PROVENANCE_RANGED_HTTPS);
     assert_eq!(seal.file_count, 5);
@@ -369,16 +372,13 @@ fn fetch_seals_one_granted_revision_and_does_not_claim_a_load() {
     assert_eq!(again.path, seal.path);
     assert_eq!(custody_count(&config), 1);
     let shown = crate::vault::show_proposal(&config, &proposal.plan_id).unwrap();
-    assert_eq!(shown.decision, Decision::Pending);
-    assert!(!shown.transfer_authorized);
+    assert_eq!(shown.decision, Decision::Approved);
+    assert!(shown.transfer_authorized);
     assert!(shown.review.workspace_bytes.is_none());
-    assert_eq!(
-        crate::vault::decide(&config, &proposal.plan_id, Decision::Approved)
-            .err()
-            .unwrap()
-            .code,
-        "transfer_backend_unqualified"
-    );
+    let approved_again =
+        crate::vault::decide(&config, &proposal.plan_id, Decision::Approved).unwrap();
+    assert_eq!(approved_again.decision, Decision::Approved);
+    assert_eq!(approved_again.decided_at, shown.decided_at);
     let recipe =
         crate::readiness::Recipe::parse(include_str!("../../../examples/recipe.json")).unwrap();
     let report = crate::readiness::preflight(&recipe, &seal.path, None, false, None).unwrap();

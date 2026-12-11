@@ -59,10 +59,10 @@ pub(crate) fn adopt_stopping(
 ) -> Result<Outcome> {
     let catalog = open_catalog(config, false)?;
     let proposal = load(&catalog, config, plan_id)?;
-    if proposal.decision != Decision::Pending {
+    if proposal.decision == Decision::Rejected {
         return Err(Error::new(
-            "proposal_not_pending",
-            "adoption requires a pending source review",
+            "proposal_rejected",
+            "this source review was rejected; propose it again to adopt a local copy",
         ));
     }
     let inventory = proposal.review.inventory.clone();
@@ -463,6 +463,66 @@ pub(crate) fn manifest_from_tree(root: &Path, files: &[SourceFile]) -> Result<St
         }));
     }
     serde_json::to_string(&entries).map_err(|error| Error::new("output_failed", error.to_string()))
+}
+
+/// The plan id of an upstream-verified custody record, on a volume this config
+/// still names, that holds exactly this file set of this repository commit.
+/// A `local-baseline` import or a bundle without recorded provenance never
+/// counts: its labels are not an upstream pin. A commit pins each file's bytes, so a review that
+/// differs only in policy (for example a raised quota) is the same content.
+/// Labels of the volumes this config names.
+pub(crate) fn config_volumes(config: &crate::Config) -> Vec<&str> {
+    config
+        .volumes
+        .iter()
+        .map(|volume| volume.label.as_str())
+        .collect()
+}
+
+pub(crate) fn preserved_as(
+    catalog: &super::Catalog,
+    volumes: &[&str],
+    repo: &str,
+    revision: &str,
+    paths: &[&str],
+) -> Result<Option<String>> {
+    let mut statement = catalog
+        .db
+        .prepare("SELECT plan_id, manifest, provenance, volume_label FROM custody WHERE repo_id=?1 AND resolved_revision=?2 ORDER BY plan_id")
+        .map_err(super::db)?;
+    let rows = statement
+        .query_map(rusqlite::params![repo, revision], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(super::db)?;
+    for row in rows {
+        let (plan_id, manifest, provenance, volume) = row.map_err(super::db)?;
+        if !matches!(
+            provenance.as_str(),
+            PROVENANCE_LOCAL_UPSTREAM | super::seal::PROVENANCE_RANGED_HTTPS
+        ) || !volumes.contains(&volume.as_str())
+        {
+            continue;
+        }
+        let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&manifest) else {
+            continue;
+        };
+        let held: std::collections::BTreeSet<&str> = entries
+            .iter()
+            .filter_map(|entry| entry.get("path").and_then(serde_json::Value::as_str))
+            .collect();
+        let wanted: std::collections::BTreeSet<&str> = paths.iter().copied().collect();
+        // The same selection only: a different file set of one commit is its own copy.
+        if !wanted.is_empty() && wanted == held {
+            return Ok(Some(plan_id));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn recorded_manifest(catalog: &super::Catalog, plan_id: &str) -> Result<Option<String>> {

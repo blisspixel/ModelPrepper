@@ -1,4 +1,5 @@
-//! Weekly OS timer that runs one `watch` pass. It does not approve a transfer.
+//! OS timer that runs one `watch` pass hourly, every 6 hours, daily or weekly.
+//! It does not approve a transfer.
 use crate::{Error, Result};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -12,6 +13,72 @@ const TASK_FILE: &str = "ModelPrepper-Watch.xml";
 const TASK_NAME: &str = r"\ModelPrepper\Watch";
 const LABEL: &str = "com.modelprepper.watch";
 const CALENDAR: &str = "Monday 00:05";
+
+/// How often the timer runs one watch pass. Daily is the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Frequency {
+    Hourly,
+    #[serde(rename = "6h")]
+    SixHours,
+    #[default]
+    Daily,
+    Weekly,
+}
+
+impl Frequency {
+    pub const NAMES: &'static str = "hourly, 6h, daily, weekly";
+
+    pub fn parse(text: &str) -> Result<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "hourly" | "1h" | "every hour" => Ok(Self::Hourly),
+            "6h" | "6-hourly" | "every 6 hours" => Ok(Self::SixHours),
+            "daily" | "24h" | "every day" => Ok(Self::Daily),
+            "weekly" | "every week" => Ok(Self::Weekly),
+            _ => Err(Error::new(
+                "invalid_frequency",
+                format!("check frequency must be one of {}", Self::NAMES),
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hourly => "hourly",
+            Self::SixHours => "6h",
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+        }
+    }
+
+    /// When it runs, in UTC.
+    pub fn calendar(self) -> &'static str {
+        match self {
+            Self::Hourly => "every hour at :05",
+            Self::SixHours => "every 6 hours from 00:05",
+            Self::Daily => "daily 00:05",
+            Self::Weekly => CALENDAR,
+        }
+    }
+
+    fn on_calendar(self) -> &'static str {
+        match self {
+            Self::Hourly => "*-*-* *:05:00 UTC",
+            Self::SixHours => "*-*-* 00/6:05:00 UTC",
+            Self::Daily => "*-*-* 00:05:00 UTC",
+            Self::Weekly => "Mon *-*-* 00:05:00 UTC",
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Hourly => "hourly",
+            Self::SixHours => "6-hourly",
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +97,7 @@ pub struct SchedulePlan {
     pub working_directory: PathBuf,
     pub unit_dir: PathBuf,
     pub uid: u32,
+    pub frequency: Frequency,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -49,6 +117,7 @@ pub struct ScheduleReport {
     pub stage: String,
     pub working_directory: String,
     pub timezone: String,
+    pub frequency: Frequency,
     pub calendar: String,
     pub process_limit: String,
     pub preview: String,
@@ -246,15 +315,16 @@ fn render(plan: &SchedulePlan) -> Result<ScheduleReport> {
         stage.clone(),
     ];
     let (timezone, calendar, process_limit, files, enable, remove) = match plan.host {
-        Host::Systemd => systemd(&command, &working_directory, &unit_dir)?,
+        Host::Systemd => systemd(&command, &working_directory, &unit_dir, plan.frequency)?,
         Host::Launchd => launchd(
             &command,
             &working_directory,
             &unit_dir,
             plan.uid,
             local_utc_offset_minutes()?,
+            plan.frequency,
         )?,
-        Host::TaskScheduler => task(&command, &working_directory, &unit_dir)?,
+        Host::TaskScheduler => task(&command, &working_directory, &unit_dir, plan.frequency)?,
     };
     Ok(ScheduleReport {
         schema_version: 1,
@@ -265,6 +335,7 @@ fn render(plan: &SchedulePlan) -> Result<ScheduleReport> {
         stage,
         working_directory,
         timezone,
+        frequency: plan.frequency,
         calendar,
         process_limit,
         preview: String::new(),
@@ -276,7 +347,12 @@ fn render(plan: &SchedulePlan) -> Result<ScheduleReport> {
     })
 }
 
-fn systemd(command: &[String], working_directory: &str, unit_dir: &Path) -> Result<Unit> {
+fn systemd(
+    command: &[String],
+    working_directory: &str,
+    unit_dir: &Path,
+    frequency: Frequency,
+) -> Result<Unit> {
     if working_directory.ends_with('\\') {
         return Err(Error::new(
             "schedule_unreadable",
@@ -289,14 +365,19 @@ fn systemd(command: &[String], working_directory: &str, unit_dir: &Path) -> Resu
         .collect::<Vec<_>>()
         .join(" ");
     let service = format!(
-        "[Unit]\nDescription=ModelPrepper weekly watch\n\n[Service]\nType=oneshot\nTimeoutStartSec=12h\nWorkingDirectory={workdir}\nExecStart={exec}\n# This timer runs watch once. It does not approve a transfer.\n",
+        "[Unit]\nDescription=ModelPrepper {word} watch\n\n[Service]\nType=oneshot\nTimeoutStartSec=12h\nWorkingDirectory={workdir}\nExecStart={exec}\n# This timer runs watch once. It does not approve a transfer.\n",
+        word = frequency.word(),
         workdir = systemd_workdir(working_directory),
     );
-    let timer = "\
-[Unit]\nDescription=ModelPrepper weekly watch\n\n[Timer]\nOnCalendar=Mon *-*-* 00:05:00 UTC\nPersistent=true\nUnit=modelprepper-watch.service\n\n[Install]\nWantedBy=timers.target\n";
+    // A oneshot service does not start again while a pass is still running.
+    let timer = format!(
+        "[Unit]\nDescription=ModelPrepper {word} watch\n\n[Timer]\nOnCalendar={calendar}\nPersistent=true\nUnit=modelprepper-watch.service\n\n[Install]\nWantedBy=timers.target\n",
+        word = frequency.word(),
+        calendar = frequency.on_calendar(),
+    );
     let files = vec![
         file(unit_dir, SERVICE, service),
-        file(unit_dir, TIMER, timer.to_owned()),
+        file(unit_dir, TIMER, timer),
     ];
     let enable = vec![
         words(&["systemctl", "--user", "daemon-reload"]),
@@ -308,12 +389,18 @@ fn systemd(command: &[String], working_directory: &str, unit_dir: &Path) -> Resu
     ];
     Ok((
         "UTC".to_owned(),
-        CALENDAR.to_owned(),
+        frequency.calendar().to_owned(),
         "12h".to_owned(),
         files,
         enable,
         remove,
     ))
+}
+
+/// Convert 00:05 UTC to local `(hour, minute)` for a daily launchd trigger.
+fn launchd_local_daily(utc_offset_minutes: i32) -> (u8, u8) {
+    let local = (5 + utc_offset_minutes).rem_euclid(1440);
+    ((local / 60) as u8, (local % 60) as u8)
 }
 
 /// Convert Monday 02:05 UTC to `(weekday, hour, minute)` in local time for
@@ -372,20 +459,54 @@ fn launchd(
     unit_dir: &Path,
     uid: u32,
     utc_offset_minutes: i32,
+    frequency: Frequency,
 ) -> Result<Unit> {
-    let (weekday, hour, minute) = launchd_local_schedule(utc_offset_minutes);
-    let calendar = format!(
-        "{} {:02}:{:02} (Monday 02:05 UTC)",
-        weekday_name(weekday),
-        hour,
-        minute
-    );
+    // launchd does not start a job again while it is still running.
+    let (trigger, calendar) = match frequency {
+        Frequency::Weekly => {
+            let (weekday, hour, minute) = launchd_local_schedule(utc_offset_minutes);
+            (
+                format!(
+                    "  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Weekday</key>\n    <integer>{weekday}</integer>\n    <key>Hour</key>\n    <integer>{hour}</integer>\n    <key>Minute</key>\n    <integer>{minute}</integer>\n  </dict>\n"
+                ),
+                format!(
+                    "{} {:02}:{:02} (Monday 02:05 UTC)",
+                    weekday_name(weekday),
+                    hour,
+                    minute
+                ),
+            )
+        }
+        Frequency::Daily => {
+            let (hour, minute) = launchd_local_daily(utc_offset_minutes);
+            (
+                format!(
+                    "  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Hour</key>\n    <integer>{hour}</integer>\n    <key>Minute</key>\n    <integer>{minute}</integer>\n  </dict>\n"
+                ),
+                format!("daily {hour:02}:{minute:02} local (00:05 UTC at the current offset)"),
+            )
+        }
+        Frequency::Hourly | Frequency::SixHours => {
+            let seconds = if frequency == Frequency::Hourly {
+                3600
+            } else {
+                21600
+            };
+            (
+                format!("  <key>StartInterval</key>\n  <integer>{seconds}</integer>\n"),
+                frequency
+                    .calendar()
+                    .replace(" at :05", "")
+                    .replace(" from 00:05", ""),
+            )
+        }
+    };
     let args = command
         .iter()
         .map(|arg| format!("    <string>{}</string>\n", xml_text(arg)))
         .collect::<String>();
     let body = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{LABEL}</string>\n  <key>ProgramArguments</key>\n  <array>\n{args}  </array>\n  <key>WorkingDirectory</key>\n  <string>{}</string>\n  <key>RunAtLoad</key>\n  <false/>\n  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Weekday</key>\n    <integer>{weekday}</integer>\n    <key>Hour</key>\n    <integer>{hour}</integer>\n    <key>Minute</key>\n    <integer>{minute}</integer>\n  </dict>\n</dict>\n</plist>\n<!-- This agent runs watch once. It does not approve a transfer. -->\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{LABEL}</string>\n  <key>ProgramArguments</key>\n  <array>\n{args}  </array>\n  <key>WorkingDirectory</key>\n  <string>{}</string>\n  <key>RunAtLoad</key>\n  <false/>\n{trigger}</dict>\n</plist>\n<!-- This agent runs watch once. It does not approve a transfer. -->\n",
         xml_text(working_directory),
     );
     let plist_text = absolute_text(&unit_dir.join(PLIST))?;
@@ -404,7 +525,27 @@ fn launchd(
     ))
 }
 
-fn task(command: &[String], working_directory: &str, unit_dir: &Path) -> Result<Unit> {
+fn task(
+    command: &[String],
+    working_directory: &str,
+    unit_dir: &Path,
+    frequency: Frequency,
+) -> Result<Unit> {
+    // IgnoreNew keeps a running pass from overlapping the next trigger.
+    let trigger = match frequency {
+        Frequency::Weekly => {
+            "      <StartBoundary>2026-01-05T00:05:00Z</StartBoundary>\n      <Enabled>true</Enabled>\n      <ScheduleByWeek>\n        <DaysOfWeek><Monday/></DaysOfWeek>\n        <WeeksInterval>1</WeeksInterval>\n      </ScheduleByWeek>\n"
+        }
+        Frequency::Daily => {
+            "      <StartBoundary>2026-01-05T00:05:00Z</StartBoundary>\n      <Enabled>true</Enabled>\n      <ScheduleByDay>\n        <DaysInterval>1</DaysInterval>\n      </ScheduleByDay>\n"
+        }
+        Frequency::SixHours => {
+            "      <Repetition>\n        <Interval>PT6H</Interval>\n      </Repetition>\n      <StartBoundary>2026-01-05T00:05:00Z</StartBoundary>\n      <Enabled>true</Enabled>\n      <ScheduleByDay>\n        <DaysInterval>1</DaysInterval>\n      </ScheduleByDay>\n"
+        }
+        Frequency::Hourly => {
+            "      <Repetition>\n        <Interval>PT1H</Interval>\n      </Repetition>\n      <StartBoundary>2026-01-05T00:05:00Z</StartBoundary>\n      <Enabled>true</Enabled>\n      <ScheduleByDay>\n        <DaysInterval>1</DaysInterval>\n      </ScheduleByDay>\n"
+        }
+    };
     let binary = windows_clean_path(&command[0]);
     let arguments = command[1..]
         .iter()
@@ -413,7 +554,7 @@ fn task(command: &[String], working_directory: &str, unit_dir: &Path) -> Result<
         .join(" ");
     let clean_workdir = windows_clean_path(working_directory);
     let body = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <RegistrationInfo><URI>{TASK_NAME}</URI></RegistrationInfo>\n  <Triggers>\n    <CalendarTrigger>\n      <StartBoundary>2026-01-05T00:05:00Z</StartBoundary>\n      <Enabled>true</Enabled>\n      <ScheduleByWeek>\n        <DaysOfWeek><Monday/></DaysOfWeek>\n        <WeeksInterval>1</WeeksInterval>\n      </ScheduleByWeek>\n    </CalendarTrigger>\n  </Triggers>\n  <Principals>\n    <Principal>\n      <LogonType>InteractiveToken</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <StartWhenAvailable>true</StartWhenAvailable>\n    <ExecutionTimeLimit>PT12H</ExecutionTimeLimit>\n    <Enabled>true</Enabled>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>{}</Command>\n      <Arguments>{}</Arguments>\n      <WorkingDirectory>{}</WorkingDirectory>\n    </Exec>\n  </Actions>\n</Task>\n<!-- This task runs watch once. It does not approve a transfer. -->\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <RegistrationInfo><URI>{TASK_NAME}</URI></RegistrationInfo>\n  <Triggers>\n    <CalendarTrigger>\n{trigger}    </CalendarTrigger>\n  </Triggers>\n  <Principals>\n    <Principal>\n      <LogonType>InteractiveToken</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <StartWhenAvailable>true</StartWhenAvailable>\n    <ExecutionTimeLimit>PT12H</ExecutionTimeLimit>\n    <Enabled>true</Enabled>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>{}</Command>\n      <Arguments>{}</Arguments>\n      <WorkingDirectory>{}</WorkingDirectory>\n    </Exec>\n  </Actions>\n</Task>\n<!-- This task runs watch once. It does not approve a transfer. -->\n",
         xml_text(&windows_arg(&binary)),
         xml_text(&arguments),
         xml_text(&clean_workdir),
@@ -426,7 +567,7 @@ fn task(command: &[String], working_directory: &str, unit_dir: &Path) -> Result<
     let remove = vec![words(&["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])];
     Ok((
         "UTC".to_owned(),
-        CALENDAR.to_owned(),
+        frequency.calendar().to_owned(),
         "12h".to_owned(),
         files,
         enable,
@@ -461,7 +602,8 @@ fn blank_report(host: Host, action: &str, remove: Vec<Vec<String>>) -> ScheduleR
         stage: String::new(),
         working_directory: String::new(),
         timezone: String::new(),
-        calendar: CALENDAR.to_owned(),
+        frequency: Frequency::default(),
+        calendar: String::new(),
         process_limit: String::new(),
         preview: String::new(),
         files: Vec::new(),
@@ -787,7 +929,93 @@ mod tests {
             working_directory: slash(root, "my dir"),
             unit_dir: slash(root, "units"),
             uid: 501,
+            frequency: Frequency::Weekly,
         }
+    }
+
+    #[test]
+    fn every_frequency_renders_for_each_host_without_overlapping_runs() {
+        let root = host_path("/tmp/modelprepper-schedule");
+        let cases = [
+            (
+                Frequency::Hourly,
+                "OnCalendar=*-*-* *:05:00 UTC",
+                "<integer>3600</integer>",
+                "<Interval>PT1H</Interval>",
+            ),
+            (
+                Frequency::SixHours,
+                "OnCalendar=*-*-* 00/6:05:00 UTC",
+                "<integer>21600</integer>",
+                "<Interval>PT6H</Interval>",
+            ),
+            (
+                Frequency::Daily,
+                "OnCalendar=*-*-* 00:05:00 UTC",
+                "<key>Hour</key>",
+                "<DaysInterval>1</DaysInterval>",
+            ),
+            (
+                Frequency::Weekly,
+                "OnCalendar=Mon *-*-* 00:05:00 UTC",
+                "<key>Weekday</key>",
+                "<Monday/>",
+            ),
+        ];
+        for (frequency, systemd_line, plist_part, task_part) in cases {
+            let systemd = preview(&SchedulePlan {
+                frequency,
+                ..plan(Host::Systemd, &root)
+            })
+            .unwrap();
+            assert_eq!(systemd.frequency, frequency);
+            assert!(
+                systemd.files[1].body.contains(systemd_line),
+                "{}",
+                systemd.files[1].body
+            );
+            assert!(systemd.files[0].body.contains("Type=oneshot"));
+            assert!(systemd.files[1].body.contains(frequency.word()));
+            let launchd = preview(&SchedulePlan {
+                frequency,
+                ..plan(Host::Launchd, &root)
+            })
+            .unwrap();
+            assert!(
+                launchd.files[0].body.contains(plist_part),
+                "{}",
+                launchd.files[0].body
+            );
+            assert!(
+                launchd.files[0]
+                    .body
+                    .contains("does not approve a transfer")
+            );
+            let task = preview(&SchedulePlan {
+                frequency,
+                ..plan(Host::TaskScheduler, &root)
+            })
+            .unwrap();
+            assert!(
+                task.files[0].body.contains(task_part),
+                "{}",
+                task.files[0].body
+            );
+            assert!(
+                task.files[0]
+                    .body
+                    .contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>")
+            );
+            assert_eq!(Frequency::parse(frequency.as_str()).unwrap(), frequency);
+        }
+        assert_eq!(launchd_local_daily(0), (0, 5));
+        assert_eq!(launchd_local_daily(-300), (19, 5));
+        assert_eq!(launchd_local_daily(330), (5, 35));
+        assert_eq!(Frequency::default(), Frequency::Daily);
+        assert_eq!(
+            Frequency::parse("monthly").unwrap_err().code,
+            "invalid_frequency"
+        );
     }
 
     fn assert_watch(report: &ScheduleReport) {
@@ -1230,7 +1458,6 @@ mod tests {
         );
         assert!(text.contains("preview"), "{text}");
         assert!(text.contains(&report.preview), "{text}");
-        assert!(text.contains("still blocked"), "{text}");
     }
 
     fn write_config(dir: &Path) -> (PathBuf, PathBuf) {

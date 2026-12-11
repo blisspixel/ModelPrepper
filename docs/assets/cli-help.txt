@@ -9,6 +9,7 @@ Setup:
   catalog-backup  Save a consistent, standalone SQLite copy of the private
                   catalog
   status          Inspect catalog, preserved copies, and disk identities offline
+  settings        See every setting, or change one: settings set quota 400GB
   update          Check GitHub Releases or install a verified native update
 
 Review a source:
@@ -17,8 +18,10 @@ Review a source:
   propose         Inspect a public source and persist its exact evidence and
                   destination
   proposals       Browse saved source reviews offline
-  decide          Record a final review decision. Transfer approval is not
-                  available yet
+  decide          Approve or reject a saved review. Approval lets fetch and
+
+Watches:
+                  watch download it
 
 Local copies:
   verify-local    Hash a local folder against a resolved commit. Reads only;
@@ -51,7 +54,8 @@ Watches:
   watch           Run one bounded pass over configured watches
 
 Schedule:
-  schedule        Show or change the weekly timer that runs one watch pass
+  schedule        Show or change the timer that runs one watch pass (daily by
+                  default)
 
   help            Print this message or the help of the given subcommand(s)
 

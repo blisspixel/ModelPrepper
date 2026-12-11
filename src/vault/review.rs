@@ -22,13 +22,6 @@ pub enum Decision {
 }
 
 impl Decision {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Approved => "approved",
-            Self::Rejected => "rejected",
-        }
-    }
     fn parse(text: &str) -> Result<Self> {
         match text {
             "pending" => Ok(Self::Pending),
@@ -238,7 +231,7 @@ pub(crate) fn load(catalog: &Catalog, config: &Config, id: &str) -> Result<Propo
         observed_available_bytes: available.parse().map_err(|_| invalid())?,
         decided_at,
         policy_current: review.policy_digest == digest(&config.canonical_bytes()?),
-        transfer_authorized: false,
+        transfer_authorized: decision == Decision::Approved,
         review,
     })
 }
@@ -304,31 +297,35 @@ pub fn decide(config: &Config, id: &str, decision: Decision) -> Result<Proposal>
     }
     let catalog = open_catalog(config, false)?;
     let proposal = load(&catalog, config, id)?;
+    if decision == Decision::Approved {
+        if proposal.decision == Decision::Rejected {
+            return Err(Error::new(
+                "decision_conflict",
+                "this exact source review already has a different final decision",
+            ));
+        }
+        drop(catalog);
+        // Approving records the grant; approving again refreshes a dropped grant.
+        super::grant::record_grant(config, id)?;
+        return load(&open_catalog(config, false)?, config, id);
+    }
     if proposal.decision == decision {
         return Ok(proposal);
     }
-    if proposal.decision != Decision::Pending {
-        return Err(Error::new(
-            "decision_conflict",
-            "this exact source review already has a different final decision",
-        ));
-    }
-    if decision == Decision::Approved {
-        if !proposal.policy_current {
-            return Err(Error::new(
-                "stale_policy",
-                "configuration changed; propose a new review before approval",
-            ));
-        }
-        destination(&catalog, config)?;
-        // No production transfer backend has qualified bounds yet. This gate is
-        // independent of stored JSON, including its asserted blocker list.
-        return Err(Error::new(
-            "transfer_backend_unqualified",
-            "approval is unavailable until durable transfer, workspace bounds, and accounting are qualified; the review remains pending",
-        ));
-    }
-    catalog.db.execute("UPDATE proposals SET decision=?1,decided_at=unixepoch() WHERE id=?2 AND decision='pending'", params![decision.as_str(),id]).map_err(db)?;
+    // Rejecting an approved review cancels it: the grant is dropped so no further
+    // transfer starts. A copy that was already sealed stays.
+    let transaction = catalog.db.unchecked_transaction().map_err(db)?;
+    transaction
+        .execute("DELETE FROM grants WHERE plan_id=?1", [id])
+        .map_err(db)?;
+    transaction
+        .execute(
+            "UPDATE proposals SET decision='rejected', decided_at=unixepoch()
+             WHERE id=?1 AND decision IN ('pending','approved')",
+            [id],
+        )
+        .map_err(db)?;
+    transaction.commit().map_err(db)?;
     load(&catalog, config, id)
 }
 

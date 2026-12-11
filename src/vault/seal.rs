@@ -1,5 +1,5 @@
-//! Publish one granted revision. A directory rename without
-//! `modelprepper-bundle.json` is not a seal, and the review decision stays pending.
+//! Publish one approved revision inside its current grant. A directory rename
+//! without `modelprepper-bundle.json` is not a seal.
 use super::{adoption, check_path, grant, open_catalog, report, review, watch};
 use crate::{
     Config, Error, Result,
@@ -34,7 +34,7 @@ pub enum SealStop {
     BeforeCatalog,
 }
 
-/// One published revision. `transfer_authorized` stays false and `workspace_bytes` stays null.
+/// One published revision of an approved review. `workspace_bytes` stays null.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Seal {
     pub schema_version: u32,
@@ -435,11 +435,35 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
     let _grant = grant::current_grant_with(config, plan_id, kernel)?;
     let catalog = open_catalog(config, false)?;
     let proposal = review::load(&catalog, config, plan_id)?;
-    if proposal.decision != review::Decision::Pending {
+    if proposal.decision != review::Decision::Approved {
         return Err(Error::new(
-            "proposal_not_pending",
-            "fetch requires a pending source review",
+            "proposal_not_approved",
+            "fetch requires an approved source review; run decide --decision approve",
         ));
+    }
+    {
+        let source = &proposal.review.inventory.source;
+        let paths: Vec<&str> = proposal
+            .review
+            .selected_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        if let Some(held) = super::adoption::preserved_as(
+            &catalog,
+            &super::adoption::config_volumes(config),
+            &source.repo_id,
+            &source.resolved_revision,
+            &paths,
+        )? && held != plan_id
+        {
+            return Err(Error::new(
+                "already_preserved",
+                format!(
+                    "this commit and file set is already preserved under plan {held}; nothing to fetch"
+                ),
+            ));
+        }
     }
     let status = report(&catalog, config)?;
     let volume = status
@@ -670,7 +694,7 @@ fn view(prepared: &Prepared, path: PathBuf) -> Seal {
         file_count: prepared.selected.len(),
         size_bytes: prepared.payload_bytes,
         license_id: prepared.license_id.clone(),
-        transfer_authorized: false,
+        transfer_authorized: true,
         workspace_bytes: None,
     }
 }

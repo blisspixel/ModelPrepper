@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-11T17:21:09.048526+00:00",
+  "captured_at": "2026-12-11T22:54:06.099457+00:00",
   "platform": "Linux",
   "version": "modelprepper 0.1.0",
-  "source_digest": "22c4ab993fd9f69df3b7f918a2a63e3a56ad5f08a61d51c413f6456c71e401b3",
+  "source_digest": "00556c7efc15c12f1b5e0b4b0bc756509c795621b4187b979466ed824d30c4f4",
   "captures": [
     {
       "command": "modelprepper --help",
       "output": "cli-help.txt",
       "image": "cli-help.png",
-      "output_sha256": "f616ccfda2b3a0c4aae6886a825d52b504ecf7342132059954dae51e5e2b8f9a",
-      "image_sha256": "af95caab65d71670b521436184e30a9f7619a5eacf4c451fd0d040694bb94b5c"
+      "output_sha256": "0d3c64676c669098e321905bc17fb6dadac3054becedd75a83e2668085273676",
+      "image_sha256": "6a330910ee7c5482636fa93408a36ce12ff8948eccb629b3ad56e92cfad8b009"
     },
     {
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "cc56995d7571c02a0e82fde9d775d7359e6dc693a1fa4065b92af84f93083353",
-      "image_sha256": "1539d60bc3e363c88c14dccde493bb862eb4f5409ceb50bcd38e0f10dc4b6f66"
+      "output_sha256": "2b4d950bc697565d29c142afce465d00d8fc55a13558a5f47c8e54d711f76f64",
+      "image_sha256": "d15fdb708b8f61afef08c6e562d213741abe883d7a942d3e2b7655d6fdc38458"
     }
   ]
 }

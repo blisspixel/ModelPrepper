@@ -19,6 +19,24 @@ pub struct Config {
     pub volumes: Vec<Volume>,
     #[serde(default)]
     pub watches: Vec<Watch>,
+    /// How often the installed timer checks watches. Not part of the policy.
+    #[serde(default)]
+    pub schedule: ScheduleSettings,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleSettings {
+    /// hourly, 6h, daily or weekly.
+    pub frequency: String,
+}
+
+impl Default for ScheduleSettings {
+    fn default() -> Self {
+        Self {
+            frequency: "daily".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -31,16 +49,23 @@ pub struct Licenses {
 #[serde(deny_unknown_fields)]
 pub struct Storage {
     pub default_volume: String,
+    #[serde(with = "crate::settings::size")]
     pub max_stored_bytes: u64,
+    #[serde(with = "crate::settings::size")]
     pub min_free_bytes: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transfer {
+    #[serde(with = "crate::settings::size_or_unlimited")]
     pub max_transfer_bytes_per_period: u64,
     pub period: String,
     pub max_parallel_files: u32,
+    /// Where partial downloads wait. Defaults to `modelprepper-stage` beside the
+    /// default models folder. Not part of the policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -88,9 +113,10 @@ impl Config {
                 min_free_bytes: 20_000_000_000,
             },
             transfer: Transfer {
-                max_transfer_bytes_per_period: 80_000_000_000,
+                max_transfer_bytes_per_period: 5_000_000_000_000,
                 period: "utc-week".into(),
                 max_parallel_files: 2,
+                stage_path: None,
             },
             approval: Approval {
                 mode: "manual".into(),
@@ -105,7 +131,29 @@ impl Config {
                 path: volume,
             }],
             watches: vec![],
+            schedule: ScheduleSettings::default(),
         }
+    }
+
+    /// The downloads (staging) folder: `transfer.stage_path`, or
+    /// `modelprepper-stage` beside the default models folder. A models folder at a
+    /// drive or filesystem root has no beside, so the folder goes beside the catalog.
+    pub fn stage_dir(&self) -> PathBuf {
+        if let Some(path) = &self.transfer.stage_path {
+            return path.clone();
+        }
+        let volume = self
+            .volumes
+            .iter()
+            .find(|volume| volume.label == self.storage.default_volume)
+            .map(|volume| volume.path.as_path())
+            .unwrap_or_else(|| Path::new(""));
+        let beside = volume
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .or_else(|| self.catalog_path.parent())
+            .unwrap_or_else(|| Path::new(""));
+        beside.join(crate::settings::STAGE_DIR_NAME)
     }
 
     pub fn parse(input: &str) -> Result<Self> {
@@ -148,6 +196,8 @@ impl Config {
                 "budgets must be positive and max_parallel_files must be 1..8",
             ));
         }
+        crate::schedule::Frequency::parse(&self.schedule.frequency)
+            .map_err(|error| Error::new("invalid_config", error.message))?;
         if self.transfer.period != "utc-week" || self.approval.mode != "manual" {
             return Err(Error::new(
                 "unsupported_policy",

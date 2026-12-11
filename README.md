@@ -4,7 +4,7 @@
 
 **Keep the models you care about on disks you control.**
 
-> In [1933](https://encyclopedia.ushmm.org/content/en/article/book-burning), Germany's new regime burned books to control what people could read and think. Today, the knowledge of millions of writers, scientists, and programmers is compressed into open AI models, and it can be gated, licensed away, or deleted far more quietly than a bonfire. ModelPrepper is a library for the age of AI: find, verify, and keep the models that carry human knowledge, so no one can burn them.
+> The knowledge of millions of writers, scientists, and programmers is now compressed into open AI models, and it can be gated, licensed away, or deleted quietly. ModelPrepper is a library for the age of AI: find, verify, and keep the models that carry human knowledge, on disks you own.
 
 ModelPrepper is a native command-line tool that keeps complete, verified copies of open-weight AI models on your own disks, so they stay usable if a publisher disappears, a host changes its terms, or access is restricted. It needs no account, sends no telemetry, and runs without Python, Docker, a GPU, or a server.
 
@@ -16,10 +16,10 @@ You are responsible for what you download, keep, run, and share, and for the law
 
 ## What it does
 
-- **Verify and keep.** Pin a model to an exact commit, check every file against the publisher's hashes and the license evidence, and seal it as an ordinary self-contained folder.
-- **Watch.** Check watched models for new commits and record when a publisher removes, hides, or gates one; the copies you have are protected.
+- **Verify and keep.** Pin a model to an exact commit, check its license evidence, approve it, and ModelPrepper downloads it in resumable segments, checks every file against the publisher's hashes, and seals it as an ordinary self-contained folder.
+- **Watch.** Check watched models daily for new commits and record when a publisher removes, hides, or gates one; the copies you have are protected.
 - **Back up and rebuild.** Keep a verified second copy on another disk, and rebuild the catalog from your disks with the internet unreachable.
-- **Stay in control.** Quotas, a free-space reserve, and explicit decisions about what is kept; nothing runs or uploads on its own.
+- **Stay in control.** `modelprepper settings` shows the quota, free-space reserve, weekly download cap, downloads folder, and check frequency in plain words, and `settings set quota 400GB` changes one. Nothing downloads without your approval and nothing uploads.
 
 There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
 
