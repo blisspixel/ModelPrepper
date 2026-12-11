@@ -17,8 +17,10 @@ Review a source:
   propose         Inspect a public source and persist its exact evidence and
                   destination
   proposals       Browse saved source reviews offline
-  decide          Record a final review decision. Transfer approval is not
-                  available yet
+  decide          Approve or reject a saved review. Approval lets fetch and
+
+Watches:
+                  watch download it
 
 Local copies:
   verify-local    Hash a local folder against a resolved commit. Reads only;
