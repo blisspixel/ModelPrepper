@@ -22,6 +22,9 @@ profile = "publisher-safetensors-v1"
 include_repo_code = false
 include_gguf = false
 
+[schedule]
+frequency = "daily"  # how often the installed timer checks: hourly, 6h, daily, weekly
+
 [[volumes]]
 label = "primary"
 path = "models"

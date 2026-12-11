@@ -233,7 +233,7 @@ pub enum WatchCommand {
 #[derive(Debug, Subcommand)]
 #[command(term_width = 80)]
 pub enum ScheduleCommand {
-    /// Show or change the weekly timer that runs one watch pass.
+    /// Show or change the timer that runs one watch pass (daily by default).
     Schedule {
         #[command(subcommand)]
         command: ScheduleAction,
@@ -1082,6 +1082,7 @@ fn schedule_plan(
         working_directory,
         unit_dir: unit_dir.to_path_buf(),
         uid: schedule_uid(),
+        frequency: crate::schedule::Frequency::parse(&located.schedule.frequency)?,
     })
 }
 

@@ -2860,6 +2860,7 @@ mod tests {
             stage: String::new(),
             working_directory: String::new(),
             timezone: String::new(),
+            frequency: crate::schedule::Frequency::Weekly,
             calendar: String::new(),
             process_limit: String::new(),
             preview: String::new(),

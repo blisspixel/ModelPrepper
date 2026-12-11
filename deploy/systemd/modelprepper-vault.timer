@@ -1,8 +1,8 @@
 [Unit]
-Description=Run one ModelPrepper vault watch each week
+Description=Run one ModelPrepper vault watch each day
 
 [Timer]
-OnCalendar=Mon *-*-* 00:05:00 UTC
+OnCalendar=*-*-* 00:05:00 UTC
 Persistent=true
 Unit=modelprepper-vault.service
 

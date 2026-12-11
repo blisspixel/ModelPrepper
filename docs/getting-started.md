@@ -131,9 +131,9 @@ cargo run --locked --release -- collection remove --config config.local.toml --n
 - `discover --file examples/discovery.toml` searches only the embedded reviewed source catalog by explicit `role`, `status`, or `id` in catalog order (no hub search, no ranking, no network).
 - `verify-sealed --config config.local.toml --plan <plan_id>` hashes one sealed custody plan (or add `--volume <label>` for a recorded replica) without following directory symlinks or reading other plans.
 
-## Weekly timer
+## Check timer
 
-`schedule preview` shows the weekly timer that would run one `watch` pass, including the command, the config path, the stage path, and a digest. `schedule install` writes that timer only when the digest matches. `schedule remove` deletes that timer and no other job. This guide does not install one. The CI fixture injects the host command and does not enable a live scheduler. Approval stays manual per review: run `decide --decision approve` for a proposed plan.
+`schedule preview` shows the timer that would run one `watch` pass at the configured check frequency (daily by default; `settings set check-frequency hourly|6h|daily|weekly`), including the command, the config path, the stage path, and a digest. `schedule install` writes that timer only when the digest matches. `schedule remove` deletes that timer and no other job. This guide does not install one. The CI fixture injects the host command and does not enable a live scheduler. Approval stays manual per review: run `decide --decision approve` for a proposed plan.
 
 ## Common outcomes
 

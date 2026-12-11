@@ -19,6 +19,24 @@ pub struct Config {
     pub volumes: Vec<Volume>,
     #[serde(default)]
     pub watches: Vec<Watch>,
+    /// How often the installed timer checks watches. Not part of the policy.
+    #[serde(default)]
+    pub schedule: ScheduleSettings,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleSettings {
+    /// hourly, 6h, daily or weekly.
+    pub frequency: String,
+}
+
+impl Default for ScheduleSettings {
+    fn default() -> Self {
+        Self {
+            frequency: "daily".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -113,6 +131,7 @@ impl Config {
                 path: volume,
             }],
             watches: vec![],
+            schedule: ScheduleSettings::default(),
         }
     }
 
@@ -174,6 +193,8 @@ impl Config {
                 "budgets must be positive and max_parallel_files must be 1..8",
             ));
         }
+        crate::schedule::Frequency::parse(&self.schedule.frequency)
+            .map_err(|error| Error::new("invalid_config", error.message))?;
         if self.transfer.period != "utc-week" || self.approval.mode != "manual" {
             return Err(Error::new(
                 "unsupported_policy",

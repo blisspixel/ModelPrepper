@@ -226,6 +226,7 @@ struct Key {
 enum Kind {
     Size { unlimited: bool },
     Folder,
+    Frequency,
 }
 
 const KEYS: &[Key] = &[
@@ -265,6 +266,13 @@ const KEYS: &[Key] = &[
         table: "transfer",
         field: "stage_path",
         kind: Kind::Folder,
+    },
+    Key {
+        name: "check-frequency",
+        aliases: &["frequency", "schedule", "schedule.frequency", "check"],
+        table: "schedule",
+        field: "frequency",
+        kind: Kind::Frequency,
     },
 ];
 
@@ -406,11 +414,16 @@ pub fn view(config_path: &Path, located: &Config, stored_bytes: Option<u64>) -> 
         },
         Setting {
             group: "Checking",
-            key: None,
+            key: Some("check-frequency"),
             label: "check schedule",
-            value: "weekly, Monday 00:05 UTC".into(),
-            default: None,
-            note: Some("off until you run modelprepper schedule install".into()),
+            value: crate::schedule::Frequency::parse(&located.schedule.frequency).map_or_else(
+                |_| located.schedule.frequency.clone(),
+                |frequency| format!("{} ({} UTC)", frequency.as_str(), frequency.calendar()),
+            ),
+            default: Some("daily".into()),
+            note: Some(
+                "hourly, 6h, daily or weekly; runs once you install it with modelprepper schedule install".into(),
+            ),
         },
         Setting {
             group: "Retention",
@@ -450,6 +463,13 @@ pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
             );
             (literal, format_size(bytes))
         }
+        Kind::Frequency => {
+            let frequency = crate::schedule::Frequency::parse(raw)?;
+            (
+                toml::Value::String(frequency.as_str().to_owned()).to_string(),
+                frequency.as_str().to_owned(),
+            )
+        }
         Kind::Folder => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -474,6 +494,7 @@ pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
         "max_transfer_bytes_per_period" => {
             format_size(before.transfer.max_transfer_bytes_per_period)
         }
+        "frequency" => before.schedule.frequency.clone(),
         _ => before
             .transfer
             .stage_path
@@ -507,9 +528,13 @@ pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
         previous,
         value: shown,
         policy_changed,
-        note: policy_changed.then(|| {
-            "reviews saved before this change need approval again before they download; copies already saved stay saved and are still recognized".into()
-        }),
+        note: if policy_changed {
+            Some("reviews saved before this change need approval again before they download; copies already saved stay saved and are still recognized".into())
+        } else if key.kind == Kind::Frequency {
+            Some("run modelprepper schedule install to apply it to the installed timer".into())
+        } else {
+            None
+        },
     })
 }
 
@@ -756,6 +781,22 @@ mod tests {
         assert_eq!(
             set(&path, "quota", "unlimited").unwrap_err().code,
             "invalid_size"
+        );
+        let often = set(&path, "check-frequency", "6H").unwrap();
+        assert_eq!(
+            (often.previous.as_str(), often.value.as_str()),
+            ("daily", "6h")
+        );
+        assert!(!often.policy_changed);
+        assert!(often.note.unwrap().contains("schedule install"));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("[schedule]\nfrequency = \"6h\"")
+        );
+        assert_eq!(
+            set(&path, "check-frequency", "monthly").unwrap_err().code,
+            "invalid_frequency"
         );
         assert_eq!(
             set(&path, "licenses", "gpl").unwrap_err().code,
