@@ -341,6 +341,7 @@ fn render(font: &FontVec, command: &str, output: &str) -> Result<Vec<u8>> {
     let mut encoder = png::Encoder::new(&mut png_bytes, canvas.width, canvas.height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::High);
     let mut writer = encoder.write_header().map_err(|e| format!("png: {e}"))?;
     writer
         .write_image_data(&canvas.pixels)
