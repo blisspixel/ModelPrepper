@@ -45,7 +45,7 @@ max_stored_bytes = 500_000_000_000
 min_free_bytes = 20_000_000_000
 
 [transfer]
-max_transfer_bytes_per_period = 80_000_000_000
+max_transfer_bytes_per_period = 5_000_000_000_000
 period = "utc-week"
 max_parallel_files = 2
 

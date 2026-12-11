@@ -15,11 +15,11 @@ fn version_one_fixture_has_a_stable_identity() {
     let plan = build_plan(&config(), &inventory(), 500_000_000_000).unwrap();
     assert_eq!(
         plan.plan_id,
-        "c9c449a02d66162046e74a462431920e0db1e90d3176aa282a15fe49d9b74216"
+        "f95de1704f69f9dfec5e6395b3e496652963673392bdfa76b920e107dfba3cca"
     );
     assert_eq!(
         plan.policy_digest,
-        "8910cab8a53ac6f8c51aa1eb85eabc03e04e8f49fb05895973c293339b1865c4"
+        "4a8b1b8e3b5e3d9c61cad8491926f8a8e3c9b7487dbcc01d96a6ef2b929c985d"
     );
 }
 fn inventory() -> Inventory {

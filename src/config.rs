@@ -88,7 +88,7 @@ impl Config {
                 min_free_bytes: 20_000_000_000,
             },
             transfer: Transfer {
-                max_transfer_bytes_per_period: 80_000_000_000,
+                max_transfer_bytes_per_period: 5_000_000_000_000,
                 period: "utc-week".into(),
                 max_parallel_files: 2,
             },
