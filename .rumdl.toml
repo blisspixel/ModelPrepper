@@ -1,0 +1,12 @@
+# Markdown lint for the repository docs (rumdl, a Rust linter).
+# Same scope and rules as the former markdownlint-cli2 setup.
+[global]
+disable = ["MD013", "MD034", "MD060"]
+include = [
+    "README.md",
+    "CONTRIBUTING.md",
+    "intent.md",
+    "AGENTS.md",
+    "docs/**/*.md",
+    "plugins/omarchy-presence/README.md",
+]
