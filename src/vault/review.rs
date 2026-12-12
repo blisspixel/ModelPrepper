@@ -54,8 +54,9 @@ pub struct SourceReview {
     pub min_free_bytes: u64,
     pub workspace_bytes: Option<u64>,
     pub blockers: Vec<Blocker>,
-    /// The file profile this review used, present only when it differs from the
-    /// vault's `[files] profile`. Absent keeps default review documents unchanged.
+    /// The file profile this review used. Always present when a selection is
+    /// named; otherwise present only when it differs from the vault's `[files]
+    /// profile`. Absent keeps default review documents unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files_profile: Option<String>,
     /// The GGUF paths named for this review, sorted. Absent when none were named.
