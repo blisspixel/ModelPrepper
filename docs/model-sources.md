@@ -45,9 +45,33 @@ The November 17 [CLI announcement](https://pirateface.co/articles/pirate-face-cl
 
 A magnet is a locator, not a permanence guarantee. An infohash or torrent piece hash does not establish the original publisher's identity or replace whole-file checks against independently recorded source evidence. A creator-account badge also does not verify every tensor file. These are preservation design conclusions, not results from auditing PirateFace's implementation.
 
-Completed files from manual media or an external client can go through a saved publisher review, offline verification and copy adoption. Without independent upstream evidence, an explicit baseline import records local provenance. See the [headless Linux intake procedure](headless-linux.md#hand-off-completed-files). Native torrent support is a later, isolated Rust transport experiment. Do not make aria2, a torrent daemon, or a Python SDK a mandatory runtime dependency of the archive utility.
+Completed files from manual media or an external client can go through a saved publisher review, offline verification and copy adoption. Without independent upstream evidence, an explicit baseline import records local provenance. See the [headless Linux intake procedure](headless-linux.md#hand-off-completed-files).
 
-Seeding is an explicit opt-in operation with independent upload limits, time windows, peer-network settings, and rights review. Downloading an artifact must not silently authorize indefinite upload. Tracker, DHT, and peer discovery require their own network/privacy design and fault tests.
+## Out of scope: torrent transfer and sharing
+
+ModelPrepper does not download over BitTorrent, seed, upload, or share files with peers, and does not plan to for now. This is a deliberate scope decision, not a missing feature: peer transfer exposes your IP address, can upload while it downloads, and puts redistribution and possession on different legal footing. Those choices belong to you and to a client you pick, not to a custody tool. Do not make aria2, a torrent daemon, or a Python SDK a runtime dependency of the archive utility.
+
+What ModelPrepper does instead:
+
+- Downloads from the publisher over HTTPS inside an approval you granted.
+- Accepts files you obtained elsewhere only through review, offline verification and adoption, where every selected file must match the publisher identity recorded for that revision. A torrent, a mirror listing or a verification badge is never accepted in place of that check.
+- Labels files without independent publisher evidence as a local baseline, never as upstream verified.
+
+If this decision is revisited, any peer transport stays a separate, opt-in component with download-only defaults, explicit upload limits, and its own privacy design and fault tests.
+
+## Known third-party sources
+
+These projects list copies or locators for models. They are pointers for you to evaluate, not endorsements, and not integrations. Check each project's terms and the artifact's license, and verify everything you obtain through `adopt`.
+
+| Source | What it lists | Notes |
+| --- | --- | --- |
+| [PirateFace](https://pirateface.co/) | Torrents linked to Hugging Face repositories, with recorded source SHA-256. | See the findings above. A magnet is a locator, not an identity. |
+| [The Hugging Bay](https://thehuggingbay.io/api) | Infohashes, per-file SHA-256 manifests and upstream links. | Its webseed follows `main`, not a pinned commit. |
+| [Internet Archive](https://archive.org/developers/) | Secondary archival copies. | Item metadata does not establish publisher provenance. |
+| [ModelScope](https://www.modelscope.cn/) | A second model hub that mirrors many open-weight releases. | Not yet qualified as a ModelPrepper source. |
+| [Software Heritage](https://www.softwareheritage.org/) | Archived source code for tools. | Useful for tool source, not model weights. |
+
+Listings, domains and availability change. Similarly named sites are not aliases without evidence.
 
 ## December 2, 2026 source check
 
