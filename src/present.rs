@@ -1817,6 +1817,13 @@ pub fn render_proposal(proposal: &crate::vault::Proposal, color: bool, columns: 
         true,
         columns,
     ));
+    if !proposal.review.selection.is_empty() {
+        lines.push(field(
+            columns,
+            "kept",
+            &format!("selected GGUF {}", proposal.review.selection.join(", ")),
+        ));
+    }
     if !proposal.policy_current {
         lines.push(field(columns, "policy", "stale (config changed)"));
     }
@@ -2785,6 +2792,8 @@ mod tests {
                             min_free_bytes: 1,
                             workspace_bytes: None,
                             blockers: vec![Blocker::LocalInventoryUntrusted],
+                            files_profile: None,
+                            selection: Vec::new(),
                         },
                     },
                     color,

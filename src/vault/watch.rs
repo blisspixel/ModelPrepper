@@ -162,11 +162,12 @@ fn one_watch(
                 "connect the configured destination disk with its original identity",
             )
         })?;
-        review::save(
+        review::save_choosing(
             &catalog,
             config,
             resolved,
             (current.vault_id, volume.volume_id.clone(), available),
+            &watch.file_choice(),
         )?
     };
     let plan_id = proposal.plan_id.clone();

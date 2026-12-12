@@ -353,10 +353,17 @@ pub fn view(config_path: &Path, located: &Config, stored_bytes: Option<u64>) -> 
         ),
         None => format_size(located.storage.max_stored_bytes),
     };
-    let watched: Vec<&str> = located
+    let watched: Vec<String> = located
         .watches
         .iter()
-        .map(|watch| watch.repo_id.as_str())
+        .map(|watch| {
+            let profile = watch.profile.as_deref().unwrap_or(&located.files.profile);
+            if profile == crate::config::SELECTED_GGUF_PROFILE && !watch.select.is_empty() {
+                format!("{} (GGUF: {})", watch.repo_id, watch.select.join(", "))
+            } else {
+                watch.repo_id.clone()
+            }
+        })
         .collect();
     let settings = vec![
         Setting {
@@ -918,5 +925,26 @@ mod tests {
     fn the_default_config_follows_the_environment() {
         let path = default_config_path();
         assert!(path.ends_with("config.toml"), "{}", path.display());
+    }
+
+    #[test]
+    fn watched_models_name_the_gguf_files_a_watch_keeps() {
+        let mut config = Config::parse(include_str!("../examples/config.toml")).unwrap();
+        config.watches.push(crate::config::Watch {
+            repo_id: "example/model-GGUF".into(),
+            profile: Some("selected-gguf-v1".into()),
+            select: vec!["model-Q4_K_M.gguf".into()],
+            ..config.watches[0].clone()
+        });
+        let view = view(Path::new("config.toml"), &config, None);
+        let watched = view
+            .settings
+            .iter()
+            .find(|setting| setting.label == "watched models")
+            .unwrap();
+        assert_eq!(
+            watched.value,
+            "example/model, example/model-GGUF (GGUF: model-Q4_K_M.gguf)"
+        );
     }
 }

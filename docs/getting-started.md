@@ -61,6 +61,29 @@ cargo run --locked --release -- fetch --config config.local.toml --plan <plan_id
 
 Partial downloads wait in the downloads folder (see `settings`; `--stage` overrides it), which must be outside the catalog and every volume. `fetch` downloads in bounded segments, verifies every file against the publisher's hashes, and publishes the folder only when all of them match. An interrupted fetch resumes from the stage. The weekly transfer cap, the storage ceiling, and the free-space reserve still apply. A configured `watch` downloads a new commit only after you approve it. To cancel, reject the review: `decide --decision reject` drops the grant and keeps anything already sealed.
 
+### Keep a practical GGUF copy beside the originals
+
+The vault default stays `publisher-safetensors-v1`, the publisher's original weights. To also keep one quantization small enough for your machine, name it for that one review or watch. Use `resolve` to find the exact file name first.
+
+```text
+cargo run --locked --release -- propose --config config.local.toml --repo <org/model-GGUF> --profile selected-gguf-v1 --select model-Q4_K_M.gguf --json
+```
+
+A watch can keep the same choice on every check:
+
+```toml
+[[watches]]
+source = "huggingface"
+repo_type = "model"
+repo_id = "<org/model-GGUF>"
+revision = "main"
+update_policy = "propose"
+profile = "selected-gguf-v1"
+select = ["model-Q4_K_M.gguf"]
+```
+
+The review keeps only the named files plus the repository's license and notice files, and records the profile and selection it used. It shares the vault's catalog, quota, weekly cap and reserve with the originals, and seals into its own folder, so two quants of one commit can sit side by side. Approve and fetch it like any other review. A quantization cannot restore the original weights' precision, so keep the original too. A practical copy is not proof that it runs on your machine; check that separately. Changing a watch's `select` list saves a new review that needs its own approval.
+
 ## Verify a copy you already have
 
 Use the exact commit from inspection and the full `plan_id` returned by `propose`. The two subsequent commands use that saved review offline.
