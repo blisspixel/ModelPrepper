@@ -423,11 +423,12 @@ const TOKENIZER_JSON_LIMIT: u64 = 32 * 1024 * 1024;
 ///
 /// None, several, or one that fails a check keeps the layout unsupported. This
 /// does not prove a runtime can load the tokenizer or that it matches the root.
-fn code_free_tokenizer_directory(
+/// Return the candidate file without fetching its body until the weights close.
+fn tokenizer_candidate<'a>(
     http: &Http,
     base: &str,
-    inventory: &Inventory,
-) -> Result<Option<String>> {
+    inventory: &'a Inventory,
+) -> Result<Option<(String, &'a SourceFile)>> {
     let mut spellings = std::collections::BTreeMap::<String, BTreeSet<&str>>::new();
     for file in &inventory.files {
         if let Some((parent, _)) = file.path.split_once('/') {
@@ -493,20 +494,7 @@ fn code_free_tokenizer_directory(
     if tokenizer.size_bytes == 0 || tokenizer.size_bytes > TOKENIZER_JSON_LIMIT {
         return Ok(None);
     }
-    let bytes = fetch_bounded(
-        http,
-        base,
-        &inventory.source,
-        tokenizer,
-        TOKENIZER_JSON_LIMIT,
-    )?;
-    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(None);
-    };
-    if !value.get("model").is_some_and(Value::is_object) {
-        return Ok(None);
-    }
-    Ok(Some((*directory).to_owned()))
+    Ok(Some(((*directory).to_owned(), tokenizer)))
 }
 
 fn fetch_file(http: &Http, base: &str, source: &Source, file: &SourceFile) -> Result<Vec<u8>> {
@@ -705,13 +693,13 @@ fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<La
         let name = f.path.to_ascii_lowercase();
         !name.contains('/') && (name == "tiktoken.model" || name.ends_with(".tiktoken"))
     });
-    let tokenizer_directory = if !root_needs_code && root_tokenizer {
+    let candidate = if !root_needs_code && root_tokenizer {
         None
     } else if root_needs_code || root_tiktoken {
         // The root tokenizer needs repository code. Only a complete code-free
         // tokenizer directory can stand in; without one the layout stays unsupported.
-        match code_free_tokenizer_directory(http, base, inventory)? {
-            Some(directory) => Some(directory),
+        match tokenizer_candidate(http, base, inventory)? {
+            Some(pair) => Some(pair),
             None => return Ok(Layout::Unsupported),
         }
     } else {
@@ -749,12 +737,29 @@ fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<La
     } else {
         weights == BTreeSet::from(["model.safetensors"])
     };
-    Ok(if closed {
-        Layout::Supported {
-            tokenizer_directory,
+    if !closed {
+        return Ok(Layout::Unsupported);
+    }
+    let tokenizer_directory = if let Some((directory, tokenizer)) = candidate {
+        let bytes = fetch_bounded(
+            http,
+            base,
+            &inventory.source,
+            tokenizer,
+            TOKENIZER_JSON_LIMIT,
+        )?;
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            return Ok(Layout::Unsupported);
+        };
+        if !value.get("model").is_some_and(Value::is_object) {
+            return Ok(Layout::Unsupported);
         }
+        Some(directory)
     } else {
-        Layout::Unsupported
+        None
+    };
+    Ok(Layout::Supported {
+        tokenizer_directory,
     })
 }
 

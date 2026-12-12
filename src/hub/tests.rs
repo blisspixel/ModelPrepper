@@ -1245,3 +1245,28 @@ fn a_qwen4_style_tokenizers_backend_directory_is_admitted() {
         Some("tokenizer-compat")
     );
 }
+
+#[test]
+fn fallback_tokenizer_body_waits_for_a_complete_shard_set() {
+    let index = br#"{"weight_map":{"a":"model-00001-of-00002.safetensors","b":"model-00002-of-00002.safetensors"}}"#;
+    for complete in [false, true] {
+        let mut meta = code_tokenizer_release(&complete_compat());
+        let files = meta["siblings"].as_array_mut().unwrap();
+        files.retain(|file| file["rfilename"] != "model.safetensors");
+        files.push(sibling("model-00001-of-00002.safetensors", b"a"));
+        files.push(sibling("model.safetensors.index.json", index));
+        let mut bodies = complete_bodies();
+        let tokenizer = bodies.pop().unwrap();
+        bodies.push(index.to_vec());
+        if complete {
+            files.push(sibling("model-00002-of-00002.safetensors", b"b"));
+            bodies.push(tokenizer);
+        }
+        let resolved = inspect(&meta, bodies).unwrap();
+        assert_eq!(resolved.inventory.tokenizer_directory.is_some(), complete);
+        assert_eq!(
+            resolved.inventory.layout == "transformers-safetensors-v1",
+            complete
+        );
+    }
+}
