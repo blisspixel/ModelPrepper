@@ -561,6 +561,7 @@ mod tests {
                 file("LICENSE", 0, Role::License),
             ],
             base: None,
+            tokenizer_directory: None,
         }
     }
 
@@ -705,6 +706,7 @@ mod tests {
             },
             files,
             base: None,
+            tokenizer_directory: None,
         };
         let config = Config::default_for("catalog".into(), "models".into());
         let report = report_json(

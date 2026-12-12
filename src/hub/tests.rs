@@ -694,3 +694,322 @@ fn a_plain_release_keeps_its_inventory_evidence_and_plan_identity() {
         "2a736b4681f8b9bfd23afedd83ed830d7d849527e920947fe1d258d24dc2cb80"
     );
 }
+
+#[test]
+fn publisher_terms_are_selected_and_captured_without_changing_the_verdict() {
+    for (path, role) in [
+        ("USAGE_POLICY", Role::Policy),
+        ("usage_policy.md", Role::Policy),
+        ("USE_POLICY.md", Role::Policy),
+        ("Acceptable-Use-Policy.txt", Role::Policy),
+        ("ACCEPTABLE_USE_POLICY", Role::Policy),
+        ("POLICY.md", Role::Other),
+        ("USAGE_POLICY.pdf", Role::Other),
+        ("PRIVACY_POLICY.md", Role::Other),
+        ("docs/USAGE_POLICY", Role::Other),
+    ] {
+        assert_eq!(classify(path), role, "{path}");
+    }
+    let terms = b"Do not use this model to harm people.\n";
+    let (mut meta, config) = document();
+    meta["siblings"]
+        .as_array_mut()
+        .unwrap()
+        .push(sibling("USAGE_POLICY", terms));
+    let resolved = inspect(
+        &meta,
+        vec![licenses::MIT.as_bytes().to_vec(), terms.to_vec(), config],
+    )
+    .unwrap();
+    assert_eq!(resolved.inventory.license.status, EvidenceStatus::Matched);
+    assert_eq!(resolved.inventory.license.paths, vec!["LICENSE"]);
+    let file = resolved
+        .inventory
+        .files
+        .iter()
+        .find(|file| file.path == "USAGE_POLICY")
+        .unwrap();
+    assert_eq!(file.role, Role::Policy);
+    assert!(file.required);
+    let captured = resolved
+        .evidence
+        .iter()
+        .find(|item| item.path == "USAGE_POLICY")
+        .unwrap();
+    assert_eq!(captured.sha256, digest(terms));
+    assert_eq!(captured.text.as_bytes(), terms);
+    let policy = crate::Config::default_for("catalog".into(), "models".into());
+    let preview = crate::build_plan(&policy, &resolved.inventory, u64::MAX).unwrap();
+    assert_eq!(
+        preview.blockers,
+        vec![crate::plan::Blocker::LocalInventoryUntrusted]
+    );
+    assert!(
+        preview
+            .selected_files
+            .iter()
+            .any(|file| file.path == "USAGE_POLICY")
+    );
+    let shown = crate::present::render_resolution(&resolved, false, 120);
+    assert!(shown.contains("pinned"), "{shown}");
+    assert!(shown.contains("terms  USAGE_POLICY"), "{shown}");
+    // A terms file beside a license that does not match does not rescue it.
+    let restricted = format!("{}\nNo commercial use.", licenses::MIT).into_bytes();
+    meta["siblings"][0] = sibling("LICENSE", &restricted);
+    let (_, config) = document();
+    let conflicting = inspect(&meta, vec![restricted, terms.to_vec(), config]).unwrap();
+    assert_eq!(
+        conflicting.inventory.license.status,
+        EvidenceStatus::Conflicting
+    );
+}
+
+const CODE_TOKENIZER: &[u8] =
+    br#"{"auto_map":{"AutoTokenizer":["tokenization_fixture.Tokenizer",null]}}"#;
+const COMPAT_TOKENIZER: &[u8] = br#"{"tokenizer_class":"PreTrainedTokenizerFast"}"#;
+
+/// A release whose root tokenizer imports repository code, beside a code-free
+/// tokenizer directory. `compat` lists that directory's files and bytes.
+fn code_tokenizer_release(compat: &[(&str, &[u8])]) -> Value {
+    let (mut meta, _) = document();
+    let siblings = meta["siblings"].as_array_mut().unwrap();
+    siblings.remove(2); // The root has no code-free tokenizer.json.
+    siblings.extend([
+        sibling("tokenizer_config.json", CODE_TOKENIZER),
+        sibling("tiktoken.model", b"tiktoken ranks"),
+        sibling("tokenization_fixture.py", b"import os\n"),
+    ]);
+    for (path, bytes) in compat {
+        siblings.push(sibling(&format!("tokenizer-compat/{path}"), bytes));
+    }
+    meta
+}
+
+fn complete_compat() -> Vec<(&'static str, &'static [u8])> {
+    vec![
+        ("tokenizer.json", br#"{"model":{}}"#.as_slice()),
+        ("tokenizer_config.json", COMPAT_TOKENIZER),
+        ("vocab.json", b"{}"),
+        ("merges.txt", b"#version: 0.2\n"),
+        ("chat_template.jinja", b"{{ messages }}"),
+    ]
+}
+
+#[test]
+fn a_complete_code_free_tokenizer_directory_admits_a_code_tokenizer_release() {
+    let (_, config) = document();
+    let meta = code_tokenizer_release(&complete_compat());
+    let resolved = inspect(
+        &meta,
+        vec![
+            licenses::MIT.as_bytes().to_vec(),
+            config,
+            CODE_TOKENIZER.to_vec(),
+            COMPAT_TOKENIZER.to_vec(),
+        ],
+    )
+    .unwrap();
+    let inventory = &resolved.inventory;
+    assert_eq!(inventory.layout, "transformers-safetensors-v1");
+    assert_eq!(inventory.license.status, EvidenceStatus::Matched);
+    assert_eq!(
+        inventory.tokenizer_directory.as_deref(),
+        Some("tokenizer-compat")
+    );
+    let role = |path: &str| {
+        let file = inventory.files.iter().find(|f| f.path == path).unwrap();
+        (file.role, file.required)
+    };
+    assert_eq!(
+        role("tokenizer-compat/tokenizer.json"),
+        (Role::Tokenizer, true)
+    );
+    assert_eq!(
+        role("tokenizer-compat/chat_template.jinja"),
+        (Role::Template, true)
+    );
+    assert_eq!(
+        role("tokenization_fixture.py"),
+        (Role::RepositoryCode, false)
+    );
+    let policy = crate::Config::default_for("catalog".into(), "models".into());
+    let preview = crate::build_plan(&policy, inventory, u64::MAX).unwrap();
+    assert_eq!(
+        preview.blockers,
+        vec![crate::plan::Blocker::LocalInventoryUntrusted]
+    );
+    assert_eq!(
+        preview.tokenizer_directory.as_deref(),
+        Some("tokenizer-compat")
+    );
+    assert!(
+        preview
+            .selected_files
+            .iter()
+            .all(|file| !file.path.ends_with(".py"))
+    );
+    assert!(
+        preview
+            .excluded_files
+            .contains(&"tokenization_fixture.py".to_owned())
+    );
+    for (path, _) in complete_compat() {
+        let path = format!("tokenizer-compat/{path}");
+        assert!(preview.selected_files.iter().any(|file| file.path == path));
+    }
+    // A local copy never opens, copies, or seals repository code.
+    let dir = tempfile::tempdir().unwrap();
+    let local = [
+        ("LICENSE", licenses::MIT.as_bytes()),
+        ("config.json", br#"{"model_type":"fixture"}"#.as_slice()),
+        ("model.safetensors", b"weights"),
+        ("tokenizer_config.json", CODE_TOKENIZER),
+        ("tiktoken.model", b"tiktoken ranks"),
+        ("tokenization_fixture.py", b"import os\n"),
+    ];
+    std::fs::create_dir(dir.path().join("tokenizer-compat")).unwrap();
+    for (path, bytes) in local {
+        std::fs::write(dir.path().join(path), bytes).unwrap();
+    }
+    for (path, bytes) in complete_compat() {
+        std::fs::write(dir.path().join("tokenizer-compat").join(path), bytes).unwrap();
+    }
+    let report = crate::verify::verify_tree(inventory, dir.path(), &mut |_, _, _| {}).unwrap();
+    assert!(report.ok, "{report:?}");
+    assert!(
+        report
+            .files
+            .iter()
+            .any(|file| file.path == "tokenization_fixture.py"
+                && file.status == "untrusted_code_excluded")
+    );
+    let chosen = crate::verify::selected_sources(inventory, &report).unwrap();
+    assert!(chosen.iter().all(|file| !file.path.ends_with(".py")));
+    assert!(
+        report
+            .excluded
+            .contains(&"tokenization_fixture.py".to_owned())
+    );
+    let shown = crate::present::render_resolution(&resolved, false, 120);
+    assert!(shown.contains("tokenizer  tokenizer-compat/"), "{shown}");
+    assert!(shown.contains("1 repository code file excluded"), "{shown}");
+}
+
+#[test]
+fn a_code_tokenizer_without_a_complete_code_free_directory_stays_unsupported() {
+    let (_, config) = document();
+    let mut without_json = complete_compat();
+    without_json.retain(|(path, _)| *path != "tokenizer.json");
+    let mut without_config = complete_compat();
+    without_config.retain(|(path, _)| *path != "tokenizer_config.json");
+    let mut with_code = complete_compat();
+    with_code.push(("tokenization_fixture.py", b"import os\n"));
+    let mut with_stray = complete_compat();
+    with_stray.push(("README.md", b"notes"));
+    let mut empty_json = complete_compat();
+    empty_json[0] = ("tokenizer.json", b"");
+    // Structurally incomplete directories are refused before any fetch.
+    for compat in [
+        Vec::new(),
+        without_json,
+        without_config,
+        with_code,
+        with_stray,
+        empty_json,
+    ] {
+        let meta = code_tokenizer_release(&compat);
+        let resolved = inspect(
+            &meta,
+            vec![
+                licenses::MIT.as_bytes().to_vec(),
+                config.clone(),
+                CODE_TOKENIZER.to_vec(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(resolved.inventory.layout, "unsupported", "{compat:?}");
+        assert!(resolved.inventory.tokenizer_directory.is_none());
+        assert!(
+            resolved
+                .inventory
+                .files
+                .iter()
+                .all(|file| file.role != Role::RepositoryCode)
+        );
+    }
+    // A directory whose own configuration needs code, or is not JSON, is refused.
+    for compat_config in [
+        CODE_TOKENIZER,
+        br#"{"trust_remote_code":true}"#,
+        b"[]",
+        b"no",
+    ] {
+        let mut compat = complete_compat();
+        compat[1] = ("tokenizer_config.json", compat_config);
+        let meta = code_tokenizer_release(&compat);
+        let resolved = inspect(
+            &meta,
+            vec![
+                licenses::MIT.as_bytes().to_vec(),
+                config.clone(),
+                CODE_TOKENIZER.to_vec(),
+                compat_config.to_vec(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(resolved.inventory.layout, "unsupported");
+    }
+    // Two candidate directories are ambiguous.
+    let mut meta = code_tokenizer_release(&complete_compat());
+    for (path, bytes) in complete_compat() {
+        meta["siblings"]
+            .as_array_mut()
+            .unwrap()
+            .push(sibling(&format!("tokenizer-alt/{path}"), bytes));
+    }
+    let resolved = inspect(
+        &meta,
+        vec![
+            licenses::MIT.as_bytes().to_vec(),
+            config.clone(),
+            CODE_TOKENIZER.to_vec(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(resolved.inventory.layout, "unsupported");
+    // Model code is never covered by a tokenizer directory.
+    let model_code = br#"{"model_type":"fixture","auto_map":{}}"#.to_vec();
+    let mut meta = code_tokenizer_release(&complete_compat());
+    meta["siblings"][1] = sibling("config.json", &model_code);
+    let resolved = inspect(&meta, vec![licenses::MIT.as_bytes().to_vec(), model_code]).unwrap();
+    assert_eq!(resolved.inventory.layout, "unsupported");
+}
+
+#[test]
+fn a_tokenizer_directory_is_ignored_when_the_root_tokenizer_is_code_free() {
+    let (mut meta, config) = document();
+    for (path, bytes) in complete_compat() {
+        meta["siblings"]
+            .as_array_mut()
+            .unwrap()
+            .push(sibling(&format!("tokenizer-compat/{path}"), bytes));
+    }
+    meta["siblings"]
+        .as_array_mut()
+        .unwrap()
+        .push(sibling("modeling.py", b"code"));
+    let resolved = inspect(&meta, vec![licenses::MIT.as_bytes().to_vec(), config]).unwrap();
+    assert_eq!(resolved.inventory.layout, "transformers-safetensors-v1");
+    assert!(resolved.inventory.tokenizer_directory.is_none());
+    let role = |path: &str| {
+        resolved
+            .inventory
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap()
+            .role
+    };
+    assert_eq!(role("tokenizer-compat/tokenizer.json"), Role::Other);
+    assert_eq!(role("modeling.py"), Role::Other);
+}

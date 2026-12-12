@@ -95,6 +95,7 @@ fn sample(matched: bool) -> Sample {
             ),
         ],
         base: None,
+        tokenizer_directory: None,
     };
     let evidence = vec![CapturedEvidence {
         path: "LICENSE".into(),

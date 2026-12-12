@@ -66,6 +66,10 @@ pub struct Plan {
     pub license_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gguf_candidates: Vec<GgufCandidate>,
+    /// Code-free tokenizer directory runtimes should use, when the root tokenizer
+    /// needs repository code. Omitted otherwise, so existing preview JSON stays stable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokenizer_directory: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -222,6 +226,7 @@ fn build_safetensors_plan(
         license_evidence_source: None,
         license_id: None,
         gguf_candidates: Vec::new(),
+        tokenizer_directory: inventory.tokenizer_directory.clone(),
     })
 }
 
@@ -377,6 +382,7 @@ fn build_selected_gguf(
         license_evidence_source: Some(license_source),
         license_id: Some(license_id),
         gguf_candidates: candidates,
+        tokenizer_directory: None,
     })
 }
 
@@ -413,7 +419,10 @@ fn admitted(file: &SourceFile) -> bool {
             matches!(name, "license" | "notice" | "copying") || matches!(extension, "txt" | "md")
         }
         Role::Documentation => extension == "md",
-        Role::Other | Role::Projector => false,
+        // The resolver assigns this role only to an explicit list of terms filenames.
+        Role::Policy => matches!(extension, "" | "md" | "txt"),
+        // Untrusted repository code is never selected, under any profile.
+        Role::Other | Role::Projector | Role::RepositoryCode => false,
     }
 }
 
@@ -600,9 +609,9 @@ fn is_gguf_candidate(file: &SourceFile) -> bool {
         && matches!(file.role, Role::Weight | Role::Projector)
 }
 
-/// License and notice bytes travel with a successful GGUF selection. The
-/// operator cannot name them with `--select`. Safe nested `Role::License` and
-/// `Role::Notice` paths verified by the resolver travel as well, while the
+/// License, notice, and publisher terms (`Role::Policy`) bytes travel with a
+/// successful GGUF selection. The operator cannot name them with `--select`.
+/// Safe nested `Role::License` and `Role::Notice` paths verified by the resolver travel as well, while the
 /// `Role::Other` fallback stays root-only.
 fn is_carried_rights(file: &SourceFile) -> bool {
     if file.path.starts_with('/')
@@ -611,7 +620,7 @@ fn is_carried_rights(file: &SourceFile) -> bool {
     {
         return false;
     }
-    if matches!(file.role, Role::License | Role::Notice) {
+    if matches!(file.role, Role::License | Role::Notice | Role::Policy) {
         return true;
     }
     if file.path.contains('/') {
@@ -867,6 +876,7 @@ mod tests {
             },
             files,
             base,
+            tokenizer_directory: None,
         }
     }
 

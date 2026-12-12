@@ -122,6 +122,7 @@ fn inventory() -> Inventory {
         },
         files: files(),
         base: None,
+        tokenizer_directory: None,
     }
 }
 

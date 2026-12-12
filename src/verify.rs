@@ -53,6 +53,15 @@ pub fn verify_tree(
     let mut known = BTreeSet::new();
     for file in &inventory.files {
         known.insert(known_key(&file.path));
+        if file.role == crate::inventory::Role::RepositoryCode {
+            // Untrusted repository code is never opened, hashed, copied, or sealed.
+            excluded.push(file.path.clone());
+            files.push(VerifiedFile {
+                path: file.path.clone(),
+                status: "untrusted_code_excluded",
+            });
+            continue;
+        }
         let status = file_status(root, file, progress)?;
         if status == "match" {
             selected.push(file.path.clone());
@@ -278,6 +287,7 @@ mod tests {
             },
             files,
             base: None,
+            tokenizer_directory: None,
         }
     }
 

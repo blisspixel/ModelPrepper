@@ -127,6 +127,7 @@ fn inventory(revision: &str) -> Inventory {
             })
             .collect(),
         base: None,
+        tokenizer_directory: None,
     }
 }
 

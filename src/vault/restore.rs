@@ -324,13 +324,23 @@ fn adoption_recovery_bundle(
     {
         return Err(conflict());
     }
+    let kept = inventory
+        .files
+        .iter()
+        .filter(|item| files.iter().any(|file| file.path == item.path))
+        .cloned()
+        .collect::<Vec<_>>();
     let bytes = seal::encode_verified_bundle(
         &row.plan_id,
         &inventory.source,
         &inventory.layout,
         &inventory.license.license_id,
-        files,
-        &excluded,
+        seal::BundleContents {
+            files,
+            excluded: &excluded,
+            policy_paths: seal::policy_paths(&kept),
+            tokenizer_directory: inventory.tokenizer_directory.clone(),
+        },
         adoption::PROVENANCE_LOCAL_UPSTREAM,
     )?;
     Ok((bytes, total))

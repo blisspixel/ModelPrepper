@@ -120,6 +120,7 @@ fn inventory() -> Inventory {
         },
         files: files(),
         base: None,
+        tokenizer_directory: None,
     }
 }
 
@@ -806,9 +807,7 @@ fn retryable_segment_errors_and_provenance_allowlist_fail_closed() {
     );
 }
 
-/// A bundle without terms files or a tokenizer directory keeps its exact bytes.
-#[test]
-fn a_plain_bundle_manifest_keeps_its_bytes() {
+fn plain_bundle(policy_paths: Vec<String>, tokenizer_directory: Option<String>) -> Vec<u8> {
     let files = files()
         .into_iter()
         .map(|file| BundleFile {
@@ -819,18 +818,192 @@ fn a_plain_bundle_manifest_keeps_its_bytes() {
             upstream_hash: file.upstream_hash,
         })
         .collect();
-    let bytes = encode_verified_bundle(
+    encode_verified_bundle(
         &"a".repeat(64),
         &source(),
         "transformers-safetensors-v1",
         "mit",
-        files,
-        &["README.md".into()],
+        BundleContents {
+            files,
+            excluded: &["README.md".into()],
+            policy_paths,
+            tokenizer_directory,
+        },
         PROVENANCE_RANGED_HTTPS,
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// A bundle without terms files or a tokenizer directory keeps its exact bytes.
+#[test]
+fn a_plain_bundle_manifest_keeps_its_bytes() {
+    let bytes = plain_bundle(Vec::new(), None);
     assert_eq!(
         digest(&bytes),
         "08eaf81bb3c314e3af47d5024e23d3fe2632b308f00f785fbe7d1c9fbe0343d7"
     );
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(!text.contains("policy_paths"), "{text}");
+    assert!(!text.contains("tokenizer_directory"), "{text}");
+}
+
+/// Terms files sit beside the verdict, which stays `matched`; the code-free
+/// tokenizer directory is named for runtimes. Both round-trip through a reader.
+#[test]
+fn a_bundle_records_terms_apart_from_the_verdict_and_names_the_tokenizer() {
+    let bytes = plain_bundle(vec!["USAGE_POLICY".into()], Some("tokenizer-compat".into()));
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["rights"]["status"], "matched");
+    assert_eq!(value["rights"]["policy_paths"][0], "USAGE_POLICY");
+    assert_eq!(value["tokenizer_directory"], "tokenizer-compat");
+    assert!(parse_published_bundle(&bytes).is_ok());
+}
+
+/// The fetch path seals a terms file beside the matched license, names the
+/// code-free tokenizer directory, and never transfers or places repository code.
+#[test]
+fn a_seal_keeps_terms_and_the_code_free_tokenizer_and_leaves_code_out() {
+    let (_dir, config, stage) = setup();
+    const TERMS: &[u8] = b"Use this model lawfully.\n";
+    const COMPAT: &[u8] = br#"{"tokenizer_class":"PreTrainedTokenizerFast"}"#;
+    let tokenizer = include_bytes!("../../../examples/readiness/tokenizer.json").as_slice();
+    let sealed: Vec<(&str, &[u8], Role)> = vec![
+        ("LICENSE", LICENSE, Role::License),
+        ("USAGE_POLICY", TERMS, Role::Policy),
+        (
+            "config.json",
+            include_bytes!("../../../examples/readiness/config.json"),
+            Role::Config,
+        ),
+        (
+            "model.safetensors",
+            include_bytes!("../../../examples/readiness/model.safetensors"),
+            Role::Weight,
+        ),
+        (
+            "tokenizer-compat/tokenizer.json",
+            tokenizer,
+            Role::Tokenizer,
+        ),
+        (
+            "tokenizer-compat/tokenizer_config.json",
+            COMPAT,
+            Role::Tokenizer,
+        ),
+    ];
+    let entry = |path: &str, bytes: &[u8], role, required| SourceFile {
+        path: path.into(),
+        size_bytes: bytes.len() as u64,
+        upstream_hash: Some(UpstreamHash {
+            algorithm: HashAlgorithm::Sha256,
+            value: digest(bytes),
+        }),
+        role,
+        required,
+    };
+    let mut files: Vec<SourceFile> = sealed
+        .iter()
+        .map(|(path, bytes, role)| entry(path, bytes, *role, true))
+        .collect();
+    files.push(entry(
+        "tokenization_fixture.py",
+        b"import os\n",
+        Role::RepositoryCode,
+        false,
+    ));
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut inventory = inventory();
+    inventory.files = files;
+    inventory.tokenizer_directory = Some("tokenizer-compat".into());
+    inventory.validate().unwrap();
+    let catalog = super::super::open_catalog(&config, false).unwrap();
+    let status = super::super::report(&catalog, &config).unwrap();
+    let volume = &status.volumes[0];
+    let proposal = super::super::review::save(
+        &catalog,
+        &config,
+        Resolution {
+            schema_version: 1,
+            mode: "resolved_inventory",
+            transfer_authorized: false,
+            inventory,
+            evidence: vec![
+                CapturedEvidence {
+                    path: "LICENSE".into(),
+                    sha256: digest(LICENSE),
+                    text: String::from_utf8(LICENSE.to_vec()).unwrap(),
+                },
+                CapturedEvidence {
+                    path: "USAGE_POLICY".into(),
+                    sha256: digest(TERMS),
+                    text: String::from_utf8(TERMS.to_vec()).unwrap(),
+                },
+            ],
+        },
+        (
+            status.vault_id.clone(),
+            volume.volume_id.clone(),
+            volume.available_bytes.unwrap(),
+        ),
+    )
+    .unwrap();
+    drop(catalog);
+    assert_eq!(
+        proposal.review.blockers,
+        vec![Blocker::TransferBackendUnqualified]
+    );
+    assert_eq!(
+        proposal.review.excluded_files,
+        vec!["tokenization_fixture.py"]
+    );
+    let shown = crate::present::render_proposal(&proposal, false, 120);
+    assert!(shown.contains("terms  USAGE_POLICY"), "{shown}");
+    assert!(shown.contains("tokenizer  tokenizer-compat/"), "{shown}");
+    assert!(shown.contains("1 repository code file excluded"), "{shown}");
+    super::super::grant::record_grant_with(&config, &proposal.plan_id, kernel()).unwrap();
+    let mut order = sealed.clone();
+    order.sort_by(|a, b| a.0.cmp(b.0));
+    let server = Server::new(order.iter().map(|(_, body, _)| ranged(body)).collect());
+    let seal = fetch_with(
+        &config,
+        &proposal.plan_id,
+        &stage,
+        &crate::http::Http::fixture(&server.origin),
+        &server.origin,
+        kernel(),
+        None,
+    )
+    .unwrap();
+    let requests = server.finish();
+    assert_eq!(requests.len(), sealed.len());
+    assert!(requests.iter().all(|request| !request.contains(".py")));
+    assert_eq!(seal.file_count, sealed.len());
+    let bundle: serde_json::Value =
+        serde_json::from_slice(&fs::read(seal.path.join("modelprepper-bundle.json")).unwrap())
+            .unwrap();
+    assert_eq!(bundle["rights"]["status"], "matched");
+    assert_eq!(bundle["rights"]["policy_paths"][0], "USAGE_POLICY");
+    assert_eq!(bundle["tokenizer_directory"], "tokenizer-compat");
+    assert_eq!(bundle["excluded"][0], "tokenization_fixture.py");
+    assert_eq!(fs::read(seal.path.join("USAGE_POLICY")).unwrap(), TERMS);
+    assert!(
+        seal.path
+            .join("tokenizer-compat")
+            .join("tokenizer_config.json")
+            .is_file()
+    );
+    let mut stack = vec![seal.path.clone()];
+    while let Some(directory) = stack.pop() {
+        for item in fs::read_dir(directory).unwrap() {
+            let path = item.unwrap().path();
+            assert_ne!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("py"),
+                "{path:?}"
+            );
+            if path.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
 }

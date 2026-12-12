@@ -13,10 +13,10 @@ The same commit can have several bundles, for example publisher tensors and a GG
 | Item | Required evidence |
 | --- | --- |
 | Weight representation | Exact files, dtypes, sizes, shard index closure. |
-| Tokenizer and processors | Referenced vocabulary, merges, configuration, preprocessing assets. |
+| Tokenizer and processors | Referenced vocabulary, merges, configuration, preprocessing assets. When the root tokenizer needs repository code, the code-free tokenizer directory named in `tokenizer_directory`; the code itself is excluded. |
 | Model configuration | Architecture and generation settings as published. |
 | Templates | Referenced chat or preprocessing templates. |
-| Rights | Original license/notice files and captured matching evidence. |
+| Rights | Original license/notice files and captured matching evidence. Publisher terms files (role `policy`) are kept and listed in `rights.policy_paths`, never license-matched. |
 | Source record | Requested reference, resolved identity, sanitized metadata and retrieval time. |
 | Manifest | Schema version, file hashes, exclusions, dependencies, profile, operation id. |
 | Use notes | Runtime requirements and available offline test results. |

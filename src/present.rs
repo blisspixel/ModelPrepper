@@ -143,6 +143,54 @@ fn role_word(role: crate::inventory::Role) -> String {
         .unwrap_or_else(|| "other".into())
 }
 
+/// Terms files, the code-free tokenizer directory, and excluded repository code,
+/// shown apart from the license verdict. Empty for a release with none of them.
+fn terms_and_code_lines(
+    files: &[crate::inventory::SourceFile],
+    tokenizer_directory: Option<&str>,
+    columns: usize,
+) -> Vec<String> {
+    use crate::inventory::Role;
+    let mut lines = Vec::new();
+    let terms = files
+        .iter()
+        .filter(|file| file.role == Role::Policy)
+        .map(|file| file.path.as_str())
+        .collect::<Vec<_>>();
+    if !terms.is_empty() {
+        lines.push(field(
+            columns,
+            "terms",
+            &format!(
+                "{}  (publisher terms, kept, not license-matched)",
+                terms.join(", ")
+            ),
+        ));
+    }
+    if let Some(directory) = tokenizer_directory {
+        lines.push(field(
+            columns,
+            "tokenizer",
+            &format!("{directory}/  (code-free; runtimes use this, not the root tokenizer)"),
+        ));
+    }
+    let code = files
+        .iter()
+        .filter(|file| file.role == Role::RepositoryCode)
+        .count();
+    if code > 0 {
+        lines.push(field(
+            columns,
+            "code",
+            &format!(
+                "{} excluded, untrusted, never run",
+                plural(code, "repository code file", "repository code files")
+            ),
+        ));
+    }
+    lines
+}
+
 fn field(columns: usize, label: &str, value: &str) -> String {
     let safe_label = sanitize_terminal(label);
     let safe_value = sanitize_terminal(value);
@@ -739,6 +787,11 @@ pub fn render_resolution(resolved: &crate::hub::Resolution, color: bool, columns
             ),
         ),
     ];
+    lines.extend(terms_and_code_lines(
+        &resolved.inventory.files,
+        resolved.inventory.tokenizer_directory.as_deref(),
+        columns,
+    ));
     let projectors = resolved
         .inventory
         .files
@@ -1748,6 +1801,11 @@ pub fn render_proposal(proposal: &crate::vault::Proposal, color: bool, columns: 
             ),
         ),
     ];
+    lines.extend(terms_and_code_lines(
+        &proposal.review.inventory.files,
+        proposal.review.inventory.tokenizer_directory.as_deref(),
+        columns,
+    ));
     if !proposal.policy_current {
         lines.push(field(columns, "policy", "stale (config changed)"));
     }
@@ -1854,6 +1912,11 @@ pub fn render_plan(plan: &crate::plan::Plan, color: bool, columns: usize) -> Str
         ),
         field(columns, "blockers", &blockers),
     ];
+    lines.extend(terms_and_code_lines(
+        &plan.selected_files,
+        plan.tokenizer_directory.as_deref(),
+        columns,
+    ));
     if let Some(representation) = &plan.representation {
         lines.push(field(columns, "representation", representation));
         lines.push(field(
@@ -2616,6 +2679,7 @@ mod tests {
             },
             files: Vec::new(),
             base: None,
+            tokenizer_directory: None,
         };
         let file = SourceFile {
             path: "model.safetensors".into(),
@@ -2762,6 +2826,7 @@ mod tests {
                     license_evidence_source: None,
                     license_id: None,
                     gguf_candidates: Vec::new(),
+                    tokenizer_directory: None,
                 },
                 color,
                 columns,

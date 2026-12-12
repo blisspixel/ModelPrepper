@@ -176,7 +176,12 @@ fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<R
             required: !gguf_weight
                 && matches!(
                     role,
-                    Role::Weight | Role::Config | Role::Tokenizer | Role::License | Role::Notice
+                    Role::Weight
+                        | Role::Config
+                        | Role::Tokenizer
+                        | Role::License
+                        | Role::Notice
+                        | Role::Policy
                 ),
         });
     }
@@ -205,26 +210,30 @@ fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<R
         },
         files,
         base: declared_base(&pinned.card_data),
+        tokenizer_directory: None,
     };
     inventory.validate()?;
     if inventory
         .files
         .iter()
-        .filter(|f| matches!(f.role, Role::License | Role::Notice))
+        .filter(|f| matches!(f.role, Role::License | Role::Notice | Role::Policy))
         .count()
         > 16
     {
         return Err(Error::new(
             "too_many_evidence_files",
-            "source exceeds the 16-file license evidence limit",
+            "source exceeds the 16-file license and terms evidence limit",
         ));
     }
     let mut evidence = Vec::new();
     let mut evidence_bytes = 0_u64;
+    // Terms files are captured and hashed beside license evidence. They are never
+    // matched against a license template: the verdict below reads only license
+    // paths and notice files.
     for file in inventory
         .files
         .iter()
-        .filter(|f| matches!(f.role, Role::License | Role::Notice))
+        .filter(|f| matches!(f.role, Role::License | Role::Notice | Role::Policy))
     {
         evidence_bytes = evidence_bytes.checked_add(file.size_bytes).ok_or_else(|| {
             Error::new(
@@ -240,7 +249,12 @@ fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<R
         }
         let bytes = fetch_file(http, base, &inventory.source, file)?;
         let text = String::from_utf8(bytes).map_err(|_| {
-            Error::new("invalid_license_encoding", "license evidence must be UTF-8")
+            let message = if file.role == Role::Policy {
+                "a terms file must be UTF-8"
+            } else {
+                "license evidence must be UTF-8"
+            };
+            Error::new("invalid_license_encoding", message)
         })?;
         evidence.push(CapturedEvidence {
             path: file.path.clone(),
@@ -265,8 +279,15 @@ fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<R
             EvidenceStatus::Matched
         };
     }
-    if supported_layout(http, base, &inventory)? {
+    if let Layout::Supported {
+        tokenizer_directory,
+    } = supported_layout(http, base, &inventory)?
+    {
         inventory.layout = "transformers-safetensors-v1".into();
+        if let Some(directory) = tokenizer_directory {
+            adopt_tokenizer_directory(&mut inventory, directory);
+            inventory.validate()?;
+        }
     } else if gguf_only(&inventory) {
         inventory.layout = "gguf-v1".into();
         for file in &mut inventory.files {
@@ -285,6 +306,110 @@ fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<R
         inventory,
         evidence,
     })
+}
+
+enum Layout {
+    Unsupported,
+    /// `transformers-safetensors-v1`. A tokenizer directory is named only when the
+    /// root tokenizer needs repository code and a complete code-free one exists.
+    Supported {
+        tokenizer_directory: Option<String>,
+    },
+}
+
+/// A remote-code mapping or an explicit `trust_remote_code` makes a loader import
+/// repository code.
+fn requires_code(value: &Value) -> bool {
+    value.get("auto_map").is_some() || value.get("trust_remote_code") == Some(&Value::Bool(true))
+}
+
+/// Selects the code-free tokenizer directory for runtimes and marks repository
+/// code as untrusted. Code is never fetched, selected, copied, imported, or run.
+fn adopt_tokenizer_directory(inventory: &mut Inventory, directory: String) {
+    for file in &mut inventory.files {
+        if let Some((parent, name)) = file.path.split_once('/')
+            && parent == directory
+        {
+            file.role = if name.starts_with("chat_template.") {
+                Role::Template
+            } else {
+                Role::Tokenizer
+            };
+            file.required = true;
+        } else if file.path.to_ascii_lowercase().ends_with(".py") {
+            file.role = Role::RepositoryCode;
+            file.required = false;
+        }
+    }
+    inventory.tokenizer_directory = Some(directory);
+}
+
+/// A complete code-free tokenizer directory is one root directory that holds,
+/// directly, `tokenizer.json` (non-empty) and `tokenizer_config.json`, holds no
+/// file outside `CODE_FREE_TOKENIZER_NAMES` and no subdirectory, and whose
+/// `tokenizer_config.json` is a JSON object with no remote-code mapping and no
+/// `trust_remote_code`. Exactly one such directory must exist; none, several, or
+/// a configuration that fails these checks keeps the layout unsupported.
+fn code_free_tokenizer_directory(
+    http: &Http,
+    base: &str,
+    inventory: &Inventory,
+) -> Result<Option<String>> {
+    let mut directories = BTreeSet::new();
+    for file in &inventory.files {
+        if let Some((parent, _)) = file.path.split_once('/') {
+            directories.insert(parent);
+        }
+    }
+    let mut complete = Vec::new();
+    for directory in directories {
+        if directory.starts_with('.') {
+            continue;
+        }
+        let members = inventory
+            .files
+            .iter()
+            .filter(|file| {
+                file.path
+                    .split_once('/')
+                    .is_some_and(|(parent, _)| parent == directory)
+            })
+            .collect::<Vec<_>>();
+        let clean = members.iter().all(|file| {
+            file.path.split_once('/').is_some_and(|(_, name)| {
+                !name.contains('/') && CODE_FREE_TOKENIZER_NAMES.contains(&name)
+            })
+        });
+        let has = |name: &str, nonempty: bool| {
+            members.iter().any(|file| {
+                file.path.split_once('/').map(|(_, rest)| rest) == Some(name)
+                    && (!nonempty || file.size_bytes > 0)
+            })
+        };
+        if clean && has("tokenizer.json", true) && has("tokenizer_config.json", false) {
+            complete.push(directory);
+        }
+    }
+    let [directory] = complete.as_slice() else {
+        return Ok(None);
+    };
+    let path = format!("{directory}/tokenizer_config.json");
+    let config = inventory
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .expect("a complete directory holds its configuration");
+    if config.size_bytes > METADATA_LIMIT {
+        return Ok(None);
+    }
+    let bytes = fetch_file(http, base, &inventory.source, config)?;
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(None);
+    };
+    if !value.is_object() || requires_code(&value) {
+        return Ok(None);
+    }
+    Ok(Some((*directory).to_owned()))
 }
 
 fn fetch_file(http: &Http, base: &str, source: &Source, file: &SourceFile) -> Result<Vec<u8>> {
@@ -369,6 +494,7 @@ fn classify(path: &str) -> Role {
         | "spiece.model" => Role::Tokenizer,
         "chat_template.jinja" | "chat_template.json" => Role::Template,
         "readme.md" => Role::Documentation,
+        _ if is_policy_name(&name) => Role::Policy,
         "model.safetensors" => Role::Weight,
         _ if name.starts_with("model-") && name.ends_with(".safetensors") => Role::Weight,
         _ if name.ends_with(".gguf") && name.contains("mmproj") => Role::Projector,
@@ -376,6 +502,41 @@ fn classify(path: &str) -> Role {
         _ => Role::Other,
     }
 }
+
+/// Publisher terms that ship beside a license. The list is explicit: a root file
+/// whose lowercase name is one of these stems, bare or with `.md` or `.txt`.
+const POLICY_STEMS: [&str; 6] = [
+    "usage_policy",
+    "usage-policy",
+    "use_policy",
+    "use-policy",
+    "acceptable_use_policy",
+    "acceptable-use-policy",
+];
+
+fn is_policy_name(lowercase: &str) -> bool {
+    let stem = lowercase
+        .strip_suffix(".md")
+        .or_else(|| lowercase.strip_suffix(".txt"))
+        .unwrap_or(lowercase);
+    POLICY_STEMS.contains(&stem)
+}
+
+/// Files a complete code-free tokenizer directory may hold. `tokenizer.json` and
+/// `tokenizer_config.json` are both required; any other name disqualifies it.
+const CODE_FREE_TOKENIZER_NAMES: [&str; 11] = [
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "vocab.json",
+    "vocab.txt",
+    "merges.txt",
+    "tokenizer.model",
+    "spiece.model",
+    "chat_template.jinja",
+    "chat_template.json",
+];
 
 fn gguf_only(inventory: &Inventory) -> bool {
     let mut gguf = false;
@@ -410,20 +571,20 @@ fn metadata_status(status: u16) -> Error {
     }
 }
 
-fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<bool> {
+fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<Layout> {
     let Some(config) = inventory.files.iter().find(|f| f.path == "config.json") else {
-        return Ok(false);
+        return Ok(Layout::Unsupported);
     };
     let bytes = fetch_file(http, base, &inventory.source, config)?;
     let config: Value = serde_json::from_slice(&bytes)
         .map_err(|_| Error::new("invalid_layout", "config.json is invalid JSON"))?;
     if !config.is_object()
-        || config.get("auto_map").is_some()
-        || config.get("trust_remote_code") == Some(&Value::Bool(true))
+        || requires_code(&config)
         || config.get("model_type").and_then(Value::as_str).is_none()
     {
-        return Ok(false);
+        return Ok(Layout::Unsupported);
     }
+    let mut root_needs_code = false;
     if let Some(tokenizer_config) = inventory
         .files
         .iter()
@@ -432,22 +593,33 @@ fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<bo
         let bytes = fetch_file(http, base, &inventory.source, tokenizer_config)?;
         let tokenizer_config: Value = serde_json::from_slice(&bytes)
             .map_err(|_| Error::new("invalid_layout", "tokenizer_config.json is invalid JSON"))?;
-        if !tokenizer_config.is_object()
-            || tokenizer_config.get("auto_map").is_some()
-            || tokenizer_config.get("trust_remote_code") == Some(&Value::Bool(true))
-        {
-            return Ok(false);
+        if !tokenizer_config.is_object() {
+            return Ok(Layout::Unsupported);
         }
+        root_needs_code = requires_code(&tokenizer_config);
     }
-    let tokenizer = inventory.files.iter().any(|f| {
+    let root_tokenizer = inventory.files.iter().any(|f| {
         matches!(
             f.path.as_str(),
             "tokenizer.json" | "tokenizer.model" | "spiece.model"
         )
     });
-    if !tokenizer {
-        return Ok(false);
-    }
+    let root_tiktoken = inventory.files.iter().any(|f| {
+        let name = f.path.to_ascii_lowercase();
+        !name.contains('/') && (name == "tiktoken.model" || name.ends_with(".tiktoken"))
+    });
+    let tokenizer_directory = if !root_needs_code && root_tokenizer {
+        None
+    } else if root_needs_code || root_tiktoken {
+        // The root tokenizer needs repository code. Only a complete code-free
+        // tokenizer directory can stand in; without one the layout stays unsupported.
+        match code_free_tokenizer_directory(http, base, inventory)? {
+            Some(directory) => Some(directory),
+            None => return Ok(Layout::Unsupported),
+        }
+    } else {
+        return Ok(Layout::Unsupported);
+    };
     let weights: BTreeSet<_> = inventory
         .files
         .iter()
@@ -462,24 +634,31 @@ fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<bo
         .files
         .iter()
         .find(|f| f.path == "model.safetensors.index.json");
-    if let Some(index) = index {
+    let closed = if let Some(index) = index {
         let bytes = fetch_bounded(http, base, &inventory.source, index, WEIGHT_INDEX_LIMIT)?;
         let index: Value = serde_json::from_slice(&bytes)
             .map_err(|_| Error::new("invalid_layout", "weight index is invalid JSON"))?;
         let Some(map) = index.get("weight_map").and_then(Value::as_object) else {
-            return Ok(false);
+            return Ok(Layout::Unsupported);
         };
         let Some(shards) = map
             .values()
             .map(Value::as_str)
             .collect::<Option<BTreeSet<_>>>()
         else {
-            return Ok(false);
+            return Ok(Layout::Unsupported);
         };
-        Ok(!shards.is_empty() && shards == weights && !weights.contains("model.safetensors"))
+        !shards.is_empty() && shards == weights && !weights.contains("model.safetensors")
     } else {
-        Ok(weights == BTreeSet::from(["model.safetensors"]))
-    }
+        weights == BTreeSet::from(["model.safetensors"])
+    };
+    Ok(if closed {
+        Layout::Supported {
+            tokenizer_directory,
+        }
+    } else {
+        Layout::Unsupported
+    })
 }
 
 #[cfg(test)]
