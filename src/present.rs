@@ -835,6 +835,16 @@ pub fn render_resolution(resolved: &crate::hub::Resolution, color: bool, columns
     lines.join("\n")
 }
 
+fn excluded_sample(columns: usize, paths: &[String]) -> String {
+    let shown = paths.len().min(3);
+    let label = if shown < paths.len() {
+        format!("excluded {} (showing {shown})", paths.len())
+    } else {
+        format!("excluded {}", paths.len())
+    };
+    field(columns, &label, &paths[..shown].join(", "))
+}
+
 pub fn render_verification(
     report: &crate::verify::Verification,
     color: bool,
@@ -856,13 +866,11 @@ pub fn render_verification(
             short_id(&report.resolved_revision)
         ),
     )];
-    lines.push(format!(
-        "  matched {}  excluded {}",
-        report.selected.len(),
-        report.excluded.len()
-    ));
-    if !report.excluded.is_empty() {
-        lines.push(field(columns, "excluded", &report.excluded.join(", ")));
+    if report.excluded.is_empty() {
+        lines.push(format!("  matched {}  excluded 0", report.selected.len()));
+    } else {
+        lines.push(format!("  matched {}", report.selected.len()));
+        lines.push(excluded_sample(columns, &report.excluded));
     }
     if !report.ok && !report.message.is_empty() {
         lines.push(field(columns, "files", &report.message));
@@ -912,11 +920,7 @@ pub fn render_adoption(adoption: &crate::vault::Adoption, color: bool, columns: 
         field(columns, "provenance", adoption.provenance),
     ];
     if !adoption.excluded.is_empty() {
-        lines.push(field(
-            columns,
-            "excluded",
-            &format!("{} (optional, absent)", adoption.excluded.join(", ")),
-        ));
+        lines.push(excluded_sample(columns, &adoption.excluded));
     }
     lines.push(next_line(
         color,
@@ -2639,6 +2643,30 @@ mod tests {
         let offline = render_status(&status, false, 80);
         assert!(offline.contains("offline"), "{offline}");
         assert!(!offline.contains("unmeasured"), "{offline}");
+    }
+
+    #[test]
+    fn exclusion_sample_keeps_full_paths_in_json_only() {
+        let report = crate::verify::Verification {
+            schema_version: 1,
+            mode: "local_verification",
+            ok: true,
+            repo_id: "example/model".into(),
+            resolved_revision: "0123456789abcdef0123456789abcdef01234567".into(),
+            files: Vec::new(),
+            selected: vec!["model.safetensors".into()],
+            excluded: (0..500).map(|n| format!("onnx/{n}.bin")).collect(),
+            message: String::new(),
+        };
+        let text = render_verification(&report, false, 80);
+        assert!(text.contains("excluded 500 (showing 3)"));
+        assert!(text.contains("onnx/2.bin"));
+        assert!(!text.contains("onnx/3.bin"));
+        assert!(!text.contains("onnx/499.bin"));
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["excluded"][499],
+            "onnx/499.bin"
+        );
     }
 
     #[test]

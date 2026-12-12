@@ -6,7 +6,7 @@ use super::{
 use crate::{
     Config, Error, Result,
     integrity::hash_exact,
-    inventory::{EvidenceStatus, HashAlgorithm, Role, SourceFile},
+    inventory::{EvidenceStatus, HashAlgorithm, SourceFile},
     verify::{self, Verification},
 };
 use serde::Serialize;
@@ -124,6 +124,7 @@ pub(crate) fn adopt_stopping(
                 ),
             ));
         }
+        verify::require_weight(&inventory, &check)?;
         let chosen = verify::selected_sources(&inventory, &check)?;
         let manifest = manifest_from_tree(&published, &chosen)?;
         check_destination()?;
@@ -194,14 +195,9 @@ pub(crate) fn adopt_stopping(
         rollback(&staging, &journal);
         return Ok(Outcome::Mismatch(verification));
     }
+    verify::require_weight(&inventory, &verification)
+        .inspect_err(|_| rollback(&staging, &journal))?;
     let chosen = verify::selected_sources(&inventory, &verification)?;
-    if !chosen.iter().any(|file| file.role == Role::Weight) {
-        rollback(&staging, &journal);
-        return Err(Error::new(
-            "no_selected_weights",
-            "this review selects no weight file to adopt; its layout is not supported by the profile",
-        ));
-    }
     super::seal::check_bundle_paths(chosen.iter().map(|file| file.path.as_str()))?;
     let excluded = verification.excluded.clone();
 
