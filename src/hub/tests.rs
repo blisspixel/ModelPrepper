@@ -668,3 +668,29 @@ fn evidence_requests_and_combined_bytes_are_bounded() {
         "metadata_too_large"
     );
 }
+
+/// A release without terms files or a separate tokenizer directory keeps the
+/// inventory, evidence, and preview bytes it had before those features existed.
+#[test]
+fn a_plain_release_keeps_its_inventory_evidence_and_plan_identity() {
+    let (meta, config) = document();
+    let resolved = inspect(&meta, vec![licenses::MIT.as_bytes().to_vec(), config]).unwrap();
+    let policy = crate::Config::default_for("catalog".into(), "models".into());
+    let preview = crate::build_plan(&policy, &resolved.inventory, u64::MAX).unwrap();
+    assert_eq!(
+        digest(&serde_json::to_vec(&resolved.inventory).unwrap()),
+        "a6edc177eabe902f5a6f1e4f6d99cb121152c146fd4c8097b0c481ec661a6969"
+    );
+    assert_eq!(
+        digest(&serde_json::to_vec(&resolved.evidence).unwrap()),
+        "96c59e4c1317da60f51d751bc3d2668c8b2e2b11d352dc0e6be7d08c373f3792"
+    );
+    assert_eq!(
+        preview.plan_id,
+        "b4a536c2942bd5f4ca8b3ee74c55193d0c478dd504d4e0fec67d3ceb0b9a18ab"
+    );
+    assert_eq!(
+        digest(&serde_json::to_vec(&preview).unwrap()),
+        "2a736b4681f8b9bfd23afedd83ed830d7d849527e920947fe1d258d24dc2cb80"
+    );
+}

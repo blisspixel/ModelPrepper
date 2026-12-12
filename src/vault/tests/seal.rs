@@ -805,3 +805,32 @@ fn retryable_segment_errors_and_provenance_allowlist_fail_closed() {
         "not_sealed"
     );
 }
+
+/// A bundle without terms files or a tokenizer directory keeps its exact bytes.
+#[test]
+fn a_plain_bundle_manifest_keeps_its_bytes() {
+    let files = files()
+        .into_iter()
+        .map(|file| BundleFile {
+            path: file.path.clone(),
+            size_bytes: file.size_bytes,
+            sha256: file.upstream_hash.as_ref().unwrap().value.clone(),
+            sha512: None,
+            upstream_hash: file.upstream_hash,
+        })
+        .collect();
+    let bytes = encode_verified_bundle(
+        &"a".repeat(64),
+        &source(),
+        "transformers-safetensors-v1",
+        "mit",
+        files,
+        &["README.md".into()],
+        PROVENANCE_RANGED_HTTPS,
+    )
+    .unwrap();
+    assert_eq!(
+        digest(&bytes),
+        "08eaf81bb3c314e3af47d5024e23d3fe2632b308f00f785fbe7d1c9fbe0343d7"
+    );
+}
