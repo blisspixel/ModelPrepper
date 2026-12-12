@@ -392,8 +392,11 @@ fn adopt_tokenizer_directory(inventory: &mut Inventory, directory: String) {
 
 /// Tokenizer classes that `tokenizers` and `transformers` provide without any
 /// repository code. A directory naming another class is not accepted.
-const CODE_FREE_TOKENIZER_CLASSES: [&str; 9] = [
+const CODE_FREE_TOKENIZER_CLASSES: [&str; 10] = [
     "PreTrainedTokenizerFast",
+    // The generic class transformers 5 writes for a `tokenizer.json` backend,
+    // as in the Qwen4 `tokenizer-compat` directory.
+    "TokenizersBackend",
     "GPT2TokenizerFast",
     "LlamaTokenizerFast",
     "CodeLlamaTokenizerFast",

@@ -1227,3 +1227,21 @@ fn a_tokenizer_directory_is_ignored_when_the_root_tokenizer_is_code_free() {
     assert_eq!(role("tokenizer-compat/tokenizer.json"), Role::Other);
     assert_eq!(role("modeling.py"), Role::Other);
 }
+
+/// The shape of the published Qwen4 `tokenizer-compat/tokenizer_config.json`:
+/// transformers 5 names its generic `tokenizer.json` backend class.
+#[test]
+fn a_qwen4_style_tokenizers_backend_directory_is_admitted() {
+    const QWEN4_COMPAT: &[u8] = br#"{"add_prefix_space":false,"bos_token":null,"eos_token":"<|im_end|>","model_max_length":262144,"pad_token":"<|endoftext|>","tokenizer_class":"TokenizersBackend","unk_token":null}"#;
+    let mut compat = complete_compat();
+    compat[1] = ("tokenizer_config.json", QWEN4_COMPAT);
+    let meta = code_tokenizer_release(&compat);
+    let mut bodies = complete_bodies();
+    bodies[3] = QWEN4_COMPAT.to_vec();
+    let resolved = inspect(&meta, bodies).unwrap();
+    assert_eq!(resolved.inventory.layout, "transformers-safetensors-v1");
+    assert_eq!(
+        resolved.inventory.tokenizer_directory.as_deref(),
+        Some("tokenizer-compat")
+    );
+}
