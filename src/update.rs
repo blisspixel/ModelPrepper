@@ -269,6 +269,7 @@ impl ReleaseHttp {
         let mut redirects = 0u8;
         loop {
             validate_release_url(&current, self.test_origin.as_deref())?;
+            crate::network::announce(&self.agent, &current);
             let mut request = self
                 .agent
                 .get(current.as_str())

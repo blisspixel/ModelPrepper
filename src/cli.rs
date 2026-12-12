@@ -672,6 +672,7 @@ pub(crate) fn execute_with(
     unit_dir: Option<&Path>,
 ) -> Result<CommandOutput> {
     let quiet = cli.quiet;
+    let _notices = crate::network::Notices::begin(view.stderr_terminal && !view.json && !quiet);
     match cli.command {
         Command::Review(ReviewCommand::Propose {
             config,
