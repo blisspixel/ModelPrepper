@@ -312,6 +312,8 @@ pub(crate) fn stage_with_hasher(
             let mut buffer = [0; APPLICATION_READ_BYTES];
             while left > 0 {
                 let requested = left.min(buffer.len() as u64) as usize;
+                #[cfg(test)]
+                let requested = crate::fixture::transfer_read_limit(requested);
                 let bytes = reader.read(&mut buffer[..requested]).map_err(|_| {
                     Error::new("source_read_failed", "segment body was interrupted")
                 })?;
@@ -320,6 +322,8 @@ pub(crate) fn stage_with_hasher(
                 }
                 http.record_read(bytes);
                 file.write_all(&buffer[..bytes]).map_err(disk)?;
+                #[cfg(test)]
+                crate::fixture::transfer_checkpoint("body");
                 next_hasher.update(&buffer[..bytes]);
                 left -= bytes as u64;
             }

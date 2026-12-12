@@ -2124,3 +2124,29 @@ fn two_watches_of_one_missing_source_record_one_observation_per_pass() {
     assert_eq!(events[0].observations, 1);
     assert!(!events[0].open);
 }
+
+#[test]
+fn concurrent_plans_cannot_both_reserve_the_last_payload_allowance() {
+    let (_dir, config, _) = setup();
+    let start = std::sync::Barrier::new(2);
+    let reserve = |plan: &str| {
+        start.wait();
+        match reserve_remaining_charge(&config, WEEK, plan, 10, 10) {
+            Ok(admitted) => admitted,
+            Err(error) if error.code == "writer_busy" => false,
+            Err(error) => panic!("unexpected reservation error: {error:?}"),
+        }
+    };
+    let a = "ad".repeat(32);
+    let b = "bc".repeat(32);
+    let (first, second) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| reserve(&a));
+        let second = reserve(&b);
+        (worker.join().unwrap(), second)
+    });
+    assert_ne!(first, second);
+    assert_eq!(period_total(&config, WEEK).unwrap(), 10);
+    let (winner, loser) = if first { (&a, &b) } else { (&b, &a) };
+    assert!(reserve_remaining_charge(&config, WEEK, winner, 5, 10).unwrap());
+    assert!(!reserve_remaining_charge(&config, WEEK, loser, 1, 10).unwrap());
+}

@@ -1,6 +1,6 @@
-ready  vault 542e94de
+ready  vault 8af025ad
   network route  direct
   primary  mounted  tmpfs  4.3 GB (4.0 GiB) free
-  path  /var/tmp/modelprepper-demo-YSWTJl/models
+  path  /var/tmp/modelprepper-demo-ZdxKuE/models
   preserved  none yet
 next: modelprepper resolve --repo <org/model>
