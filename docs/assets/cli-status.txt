@@ -1,5 +1,5 @@
-ready  vault cd543bdb
+ready  vault 94aa6e87
   primary  mounted  tmpfs  4.3 GB (4.0 GiB) free
-  path  /var/tmp/modelprepper-demo-5J1szf/models
+  path  /var/tmp/modelprepper-demo-bfpjul/models
   preserved  none yet
 next: modelprepper resolve --repo <org/model>
