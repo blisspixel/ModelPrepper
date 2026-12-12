@@ -24,7 +24,7 @@ The active SQLite catalog lives on a local filesystem of the single writer host.
 
 Do not place the active WAL database on a mounted network share. [SQLite documents this limitation](https://www.sqlite.org/wal.html). Use its [backup API](https://www.sqlite.org/backup.html) for consistent database backups rather than copying only a live database file.
 
-Implemented on-disk layout (current prototype, catalog schema 8):
+Implemented on-disk layout (current prototype, catalog schema 9):
 
 ```text
 catalog/
@@ -102,7 +102,11 @@ Use transactional reservations to prevent overcommitting final capacity. Reconci
 
 The current implemented ledger (`period_charges`) bounds admitted payload bytes once per plan per UTC week touched (reserving only remaining uncommitted checkpoint bytes when a plan retries in a later UTC week); actual wire/response body bytes, retries, and metadata fetches are not yet charged by that ledger. Because the window is a Monday-anchored UTC calendar week, two plans started across the Sunday 23:59:59 / Monday 00:00:00 UTC boundary can each admit up to the weekly ceiling (`2C` across a seven-day span). The scheduled systemd and Task Scheduler timers also cap one run at 12 hours, so a single all-or-nothing file must finish within that window to commit a checkpoint.
 
-Target wire-byte accounting: `max_transfer_bytes_per_period` should reserve remaining unstaged payload before starting and record actual accepted HTTP response body bytes (including retries) per attempt so wire overhead stays observable. Protocol overhead is excluded and must be stated.
+Before opening an older catalog, run `modelprepper catalog-backup --config <file> --output <new-file>` with the previous version. Opening the catalog upgrades it to schema 9. Older binaries refuse that schema. To [restore the snapshot](headless-linux.md#recover-before-depending-on-the-archive), include an empty `writer.lock` alongside `catalog.sqlite3` in a fresh private directory. Existing charges survive the upgrade. Earlier reads cannot be reconstructed.
+
+`status` shows how much payload the application has read since measurement began in this catalog. The JSON fields are `payload_reads.body_bytes` and `payload_reads.unfinished_attempts`. The catalog groups observations by plan and the UTC week when the run started. Each staging attempt increments a durable pending counter before the request. On return, even on error, one update adds the bytes read and decrements the counter. A crash can leave an unfinished attempt. The total then excludes its unknown bytes, even after a successful retry. An active transfer can also appear unfinished.
+
+This includes discarded partial reads, retries, failed hashes and any extra byte read to detect an oversized body. Redirect and error pages that the reader skips, metadata requests, transport buffering and protocol overhead are outside this count. Use a separate network meter for a metered connection. Rebuilding solely from sealed folders loses this history.
 
 The default period is a UTC calendar week. Configuration specifies the boundary. Reset a period's transfer allowance without forgetting unfinished work or its storage reservation.
 

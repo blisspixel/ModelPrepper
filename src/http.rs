@@ -6,9 +6,11 @@
 //! matched in any letter case.
 use crate::{Error, Result};
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
 
 pub struct Http {
+    payload_read: AtomicU64,
     agent: ureq::Agent,
     // A private loopback scope is used only by this crate's hermetic tests.
     test_origin: Option<String>,
@@ -19,6 +21,7 @@ impl Default for Http {
     fn default() -> Self {
         Self {
             agent: crate::network::agent(None, 60),
+            payload_read: AtomicU64::new(0),
             test_origin: None,
         }
     }
@@ -28,8 +31,27 @@ impl Http {
     pub(crate) fn routed(proxy: Option<&str>) -> Result<Self> {
         Ok(Self {
             agent: crate::network::agent(crate::network::route(proxy)?, 60),
+            payload_read: AtomicU64::new(0),
             test_origin: None,
         })
+    }
+
+    // Share connection pooling and route policy, never the byte counter. Each
+    // segment attempt has its own scope even when callers share an Http.
+    pub(crate) fn segment_scope(&self) -> Self {
+        Self {
+            agent: self.agent.clone(),
+            payload_read: AtomicU64::new(0),
+            test_origin: self.test_origin.clone(),
+        }
+    }
+
+    pub(crate) fn record_read(&self, bytes: usize) {
+        self.payload_read.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn payload_read(&self) -> u64 {
+        self.payload_read.load(Ordering::Relaxed)
     }
 
     pub fn get(&self, url: &Url, limit: u64) -> Result<Vec<u8>> {
@@ -138,6 +160,7 @@ impl Http {
     #[cfg(test)]
     pub(crate) fn fixture(origin: &str) -> Self {
         Self {
+            payload_read: AtomicU64::new(0),
             test_origin: Some(origin.to_owned()),
             ..Self::default()
         }

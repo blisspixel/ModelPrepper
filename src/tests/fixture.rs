@@ -119,3 +119,30 @@ pub fn response(status: u16, headers: &str, body: &[u8]) -> Vec<u8> {
     result.extend(body);
     result
 }
+
+thread_local! {
+    pub(crate) static TRANSFER_STOP: std::cell::OnceCell<(String, std::path::PathBuf)> = const { std::cell::OnceCell::new() };
+}
+
+/// Only the dedicated child test opts in. Hold open handles until its parent
+/// terminates the process, without returning an error or running destructors.
+pub(crate) fn transfer_checkpoint(phase: &str) {
+    TRANSFER_STOP.with(|stop| {
+        if let Some((wanted, ready)) = stop.get()
+            && wanted == phase
+        {
+            std::fs::write(ready, b"ready").unwrap();
+            loop {
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+    });
+}
+
+// Leave unread body data in the stream when the transfer child stops.
+pub(crate) fn transfer_read_limit(requested: usize) -> usize {
+    TRANSFER_STOP.with(|stop| match stop.get() {
+        Some((phase, _)) if phase == "body" => requested.min(1),
+        _ => requested,
+    })
+}

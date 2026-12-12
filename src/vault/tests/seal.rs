@@ -1010,3 +1010,108 @@ fn a_seal_keeps_terms_and_the_code_free_tokenizer_and_leaves_code_out() {
         }
     }
 }
+
+fn fixture_fetch(config: &crate::Config, stage: &Path, plan: &str, offline: bool) -> Seal {
+    let server = Server::new(if offline {
+        Vec::new()
+    } else {
+        bodies().iter().map(|(_, body, _)| ranged(body)).collect()
+    });
+    let http = crate::http::Http::fixture(&server.origin);
+    let result = fetch_in_period(
+        config,
+        plan,
+        stage,
+        &watch::WatchIo {
+            now: 1_794_139_200,
+            http: &http,
+            base: &server.origin,
+            kernel: kernel(),
+            stop: None,
+            segment_bytes: FETCH_SEGMENT_BYTES,
+            max_segment_retries: 0,
+            retry_backoff: Duration::ZERO,
+        },
+    )
+    .unwrap();
+    server.finish();
+    result
+}
+
+#[test]
+fn transfer_termination_worker() {
+    let Some(root) = std::env::var_os("MODELPREPPER_TEST_FETCH_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let mut config = crate::Config::default_for(root.join("catalog"), root.join("models"));
+    config.storage.min_free_bytes = 1024 * 1024;
+    let phase = std::env::var("MODELPREPPER_TEST_FETCH_PHASE").unwrap();
+    let plan = std::env::var("MODELPREPPER_TEST_FETCH_PLAN").unwrap();
+    crate::fixture::TRANSFER_STOP.with(|stop| stop.set((phase, root.join("ready"))).unwrap());
+    fixture_fetch(&config, &root.join("stage"), &plan, false);
+    panic!("worker missed transfer stop");
+}
+
+#[test]
+fn killed_fetch_reuses_charge_and_recovers_published_bytes_offline() {
+    use std::process::{Child, Command};
+    use std::time::Instant;
+    struct Worker(Child);
+    impl Drop for Worker {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    for phase in ["before_request", "body", "published"] {
+        let (_dir, config, stage) = setup();
+        let plan = granted(&config).plan_id;
+        let root = stage.parent().unwrap();
+        let mut worker = Worker(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "vault::seal::tests::transfer_termination_worker",
+                    "--nocapture",
+                ])
+                .env("MODELPREPPER_TEST_FETCH_ROOT", root)
+                .env("MODELPREPPER_TEST_FETCH_PHASE", phase)
+                .env("MODELPREPPER_TEST_FETCH_PLAN", &plan)
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !root.join("ready").exists() {
+            assert!(
+                worker.0.try_wait().unwrap().is_none(),
+                "early exit at {phase}"
+            );
+            assert!(Instant::now() < deadline, "worker timeout at {phase}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(worker);
+        let offline = phase == "published";
+        assert_eq!(published(&config).join(BUNDLE_NAME).is_file(), offline);
+        assert_eq!(custody_count(&config), 0);
+        let payload: u64 = files().iter().map(|file| file.size_bytes).sum();
+        let before = crate::vault::status(&config).unwrap().payload_reads;
+        assert_eq!(before.body_bytes, if offline { payload } else { 0 });
+        assert_eq!(before.unfinished_attempts, u64::from(!offline));
+        let seal = fixture_fetch(&config, &stage, &plan, offline);
+        assert!(seal.workspace_bytes.is_none());
+        assert_eq!(custody_count(&config), 1);
+        assert!(!stage.join(&plan).exists());
+        let after = crate::vault::status(&config).unwrap().payload_reads;
+        assert_eq!(after.body_bytes, payload);
+        assert_eq!(after.unfinished_attempts, before.unfinished_attempts);
+        let catalog = super::super::open_catalog(&config, false).unwrap();
+        let billed: i64 = catalog
+            .db
+            .query_row("SELECT SUM(payload_bytes) FROM period_charges", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(billed as u64, payload);
+    }
+}

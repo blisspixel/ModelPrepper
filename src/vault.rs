@@ -20,7 +20,9 @@ const PENDING: &str = ".modelprepper-volume.pending";
 #[path = "vault/adopt.rs"]
 mod adoption;
 mod backup;
+mod measurement;
 pub use backup::{CatalogBackup, backup_catalog};
+pub use measurement::PayloadReads;
 mod grant;
 #[cfg(all(test, unix))]
 #[path = "vault/tests/ownership.rs"]
@@ -61,6 +63,7 @@ struct Identity {
 
 #[derive(Debug, Serialize)]
 pub struct Status {
+    pub payload_reads: PayloadReads,
     pub network_route: &'static str,
     pub schema_version: u32,
     pub state: String,
@@ -373,7 +376,7 @@ fn open_catalog_mode(config: &Config, create: bool, recover: bool) -> Result<Cat
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db)?;
-    if (!new && !matches!(version, 1..=8)) || (new && version != 0) {
+    if (!new && !matches!(version, 1..=9)) || (new && version != 0) {
         return Err(Error::new(
             "unsupported_catalog_schema",
             "catalog schema is not supported",
@@ -560,6 +563,22 @@ fn open_catalog_mode(config: &Config, create: bool, recover: bool) -> Result<Cat
             );
             PRAGMA user_version=8;
             COMMIT;",
+            )
+            .map_err(db)?;
+    }
+    if version < 9 {
+        connection
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS payload_reads (
+                period_start TEXT NOT NULL,
+                plan_id TEXT NOT NULL CHECK(length(plan_id)=64),
+                body_bytes INTEGER NOT NULL CHECK(body_bytes >= 0),
+                pending INTEGER NOT NULL CHECK(pending >= 0),
+                PRIMARY KEY (period_start, plan_id)
+             ) STRICT;
+             PRAGMA user_version=9;
+             COMMIT;",
             )
             .map_err(db)?;
     }
@@ -787,6 +806,7 @@ fn report(catalog: &Catalog, config: &Config) -> Result<Status> {
         .map(|(identity, path)| volume_status(identity, path))
         .collect::<Result<_>>()?;
     Ok(Status {
+        payload_reads: measurement::totals(&catalog.db)?,
         network_route: crate::network::label(config.proxy()),
         schema_version: 1,
         state,

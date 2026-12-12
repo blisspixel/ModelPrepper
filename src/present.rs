@@ -487,6 +487,24 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
         &format!("  vault {}", short_id(&status.vault_id)),
     )];
     lines.push(field(columns, "network route", status.network_route));
+    let reads = &status.payload_reads;
+    if reads.body_bytes > 0 || reads.unfinished_attempts > 0 {
+        lines.push(field(
+            columns,
+            "payload read",
+            &format!(
+                "{} including retries (catalog)",
+                human_pair(reads.body_bytes)
+            ),
+        ));
+    }
+    if reads.unfinished_attempts > 0 {
+        lines.push(field(
+            columns,
+            "incomplete",
+            &format!("{} unfinished attempts excluded", reads.unfinished_attempts),
+        ));
+    }
     for volume in &status.volumes {
         let space = match volume.available_bytes {
             Some(bytes) => format!("{} free", human_pair(bytes)),
@@ -2601,6 +2619,7 @@ mod tests {
     #[test]
     fn status_keeps_volume_state_when_the_path_is_long() {
         let mut status = crate::vault::Status {
+            payload_reads: Default::default(),
             network_route: "direct",
             schema_version: 1,
             state: "ready".into(),
@@ -2902,6 +2921,7 @@ mod tests {
         }
 
         let mut blocked = crate::vault::Status {
+            payload_reads: Default::default(),
             network_route: "direct",
             schema_version: 1,
             state: "blocked".into(),

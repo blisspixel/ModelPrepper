@@ -313,7 +313,13 @@ pub(super) fn fetch_in_period(
             ));
         }
         steps += 1;
-        match session.stage_next_with(http, base, allowance) {
+        super::measurement::begin(config, &period, plan_id)?;
+        #[cfg(test)]
+        crate::fixture::transfer_checkpoint("before_request");
+        let attempt = http.segment_scope();
+        let result = session.stage_next_with(&attempt, base, allowance);
+        super::measurement::finish(config, &period, plan_id, attempt.payload_read())?;
+        match result {
             Ok(segment) => {
                 consecutive_retries = 0;
                 if segment.staged {
@@ -643,6 +649,8 @@ fn copy_and_publish(
         adoption::sync_dir(parent)?;
     }
     bundle_agrees(&prepared.published.join(BUNDLE_NAME), &prepared, &hashes)?;
+    #[cfg(test)]
+    crate::fixture::transfer_checkpoint("published");
     if stop == Some(SealStop::BeforeCatalog) {
         return Err(Error::new(
             "seal_interrupted",
