@@ -17,9 +17,9 @@ volume/
   .modelprepper-volume.json
   .modelprepper-adopt/<plan-id>/
   preserved/<org>/<model>/<40-hex-commit>/
-    modelprepper-bundle.json          # direct layout (local-baseline / legacy)
+    modelprepper-bundle.json          # baseline import or older seal
     <16-hex-selection-id>/            # per-selection layout (fetch / adopt)
-      modelprepper-bundle.json
+      modelprepper-bundle.json        # downloaded seal or replica only
       <verified model and license files>
 ```
 

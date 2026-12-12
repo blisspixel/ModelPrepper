@@ -83,14 +83,14 @@ struct ManifestFile {
     size_bytes: u64,
 }
 
-struct CustodyRow {
-    plan_id: String,
-    repo: String,
-    revision: String,
-    provenance: String,
-    volume_label: String,
-    relative: String,
-    manifest: String,
+pub(super) struct CustodyRow {
+    pub(super) plan_id: String,
+    pub(super) repo: String,
+    pub(super) revision: String,
+    pub(super) provenance: String,
+    pub(super) volume_label: String,
+    pub(super) relative: String,
+    pub(super) manifest: String,
 }
 
 struct Found {
@@ -281,6 +281,17 @@ fn adoption_recovery_bundle(
     let mut excluded = Vec::new();
     let mut total = 0_u64;
     for item in &inventory.files {
+        // Older reviews may lack a selected list. Only an explicit exclusion
+        // can exempt a required inventory file such as another GGUF quant.
+        if proposal
+            .review
+            .excluded_files
+            .binary_search(&item.path)
+            .is_ok()
+        {
+            excluded.push(item.path.clone());
+            continue;
+        }
         let Ok(index) = recorded.binary_search_by(|file| file.path.cmp(&item.path)) else {
             if item.required {
                 return Err(conflict());
@@ -977,7 +988,7 @@ fn sealed_status(
     }
 }
 
-fn load_custody(catalog: &super::Catalog, plan_id: &str) -> Result<Option<CustodyRow>> {
+pub(super) fn load_custody(catalog: &super::Catalog, plan_id: &str) -> Result<Option<CustodyRow>> {
     match catalog.db.query_row(
         "SELECT plan_id, repo_id, resolved_revision, provenance, volume_label, relative_dir, manifest FROM custody WHERE plan_id = ?1",
         [plan_id],

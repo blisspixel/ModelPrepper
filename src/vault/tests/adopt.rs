@@ -1,4 +1,4 @@
-use super::super::review::save;
+use super::super::review::save_choosing;
 use super::{Outcome, PROVENANCE_LOCAL_UPSTREAM, adopt, adopt_stopping, publish_dir};
 use crate::{
     Config, Inventory,
@@ -111,9 +111,13 @@ fn sample(matched: bool) -> Sample {
 }
 
 fn stored(config: &Config, sample: &Sample) -> String {
+    stored_with(config, sample, &crate::config::FileChoice::default())
+}
+
+fn stored_with(config: &Config, sample: &Sample, choice: &crate::config::FileChoice) -> String {
     let catalog = super::super::open_catalog(config, false).unwrap();
     let current = super::super::report(&catalog, config).unwrap();
-    let proposal = save(
+    let proposal = save_choosing(
         &catalog,
         config,
         Resolution {
@@ -129,6 +133,7 @@ fn stored(config: &Config, sample: &Sample) -> String {
             current.volumes[0].volume_id.clone(),
             current.volumes[0].available_bytes.unwrap(),
         ),
+        choice,
     )
     .unwrap();
     drop(catalog);
@@ -209,14 +214,14 @@ fn mismatch_names_the_file_and_interruption_rolls_forward() {
     assert_eq!(error.code, "adopt_interrupted");
     assert!(volume.join(".modelprepper-adopt").join(&plan).exists());
     assert!(!publish_dir(&volume, "example/model", COMMIT).exists());
-    let Outcome::Recorded(_) =
+    let Outcome::Recorded(resumed) =
         adopt(&config, &plan, &download, false, &mut |_, _, _, _| {}).unwrap()
     else {
         panic!("resume should publish");
     };
     assert!(!volume.join(".modelprepper-adopt").join(&plan).exists());
     assert_eq!(
-        fs::read(publish_dir(&volume, "example/model", COMMIT).join("config.json")).unwrap(),
+        fs::read(resumed.path.join("config.json")).unwrap(),
         br#"{"model_type":"fixture"}"#
     );
     let _ = dir;
@@ -388,7 +393,12 @@ fn move_preserves_source_changed_after_staging_started() {
     assert!(sample.download.join("LICENSE").exists());
     assert_eq!(
         fs::read(
-            publish_dir(&config.volumes[0].path, "example/model", COMMIT).join("model.safetensors")
+            publish_dir(&config.volumes[0].path, "example/model", COMMIT)
+                .join(super::selection_id(
+                    &sample.inventory.layout,
+                    &["config.json", "LICENSE", "model.safetensors"]
+                ))
+                .join("model.safetensors")
         )
         .unwrap(),
         b"weights"
@@ -1173,4 +1183,124 @@ fn a_review_without_a_selected_weight_is_not_adopted() {
     assert_eq!(error.code, "no_selected_weights");
     assert!(status(&config).unwrap().preserved.is_empty());
     assert!(sample.download.join("model-Q4_K_M.gguf").exists());
+}
+
+#[test]
+fn two_local_quants_retry_and_rebuild_independently() {
+    let dir = TempDir::new().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let mut config = Config::default_for(root.join("catalog"), root.join("primary"));
+    config.storage.min_free_bytes = 1024 * 1024;
+    config.volumes.push(crate::config::Volume {
+        label: "secondary".into(),
+        path: root.join("secondary"),
+    });
+    initialize(&config).unwrap();
+    let mut sample = sample(true);
+    sample.inventory.layout = "gguf-v1".into();
+    sample.inventory.files.retain(|f| f.role == Role::License);
+    let names = ["model-Q4_K_M.gguf", "model-Q8_0.gguf"];
+    for name in names {
+        fs::write(sample.download.join(name), name).unwrap();
+        sample.inventory.files.push(source_file(
+            name,
+            name.as_bytes(),
+            Role::Weight,
+            HashAlgorithm::Sha256,
+        ));
+    }
+    let plans = names.map(|name| {
+        stored_with(
+            &config,
+            &sample,
+            &crate::config::FileChoice {
+                profile: Some("selected-gguf-v1".into()),
+                select: vec![name.into()],
+            },
+        )
+    });
+    for i in [0, 1, 0, 1] {
+        let name = names[i];
+        let Outcome::Recorded(copy) = adopt(
+            &config,
+            &plans[i],
+            &sample.download,
+            false,
+            &mut |_, _, _, _| {},
+        )
+        .unwrap() else {
+            panic!("selected quant did not match")
+        };
+        let id = super::selection_id("gguf-v1", &["LICENSE", name]);
+        assert_eq!(
+            copy.path,
+            publish_dir(&config.volumes[0].path, "example/model", COMMIT).join(id)
+        );
+        assert_eq!(fs::read(copy.path.join(name)).unwrap(), name.as_bytes());
+        assert!(!copy.path.join(names[1 - i]).exists());
+        let backup = crate::vault::replica(&config, &plans[i], "secondary").unwrap();
+        assert!(!backup.path.join(names[1 - i]).exists());
+    }
+    assert_eq!(status(&config).unwrap().preserved.len(), 2);
+    fs::remove_file(config.catalog_path.join("catalog.sqlite3")).unwrap();
+    crate::vault::rebuild(&config).unwrap();
+    let recovered = status(&config).unwrap();
+    assert_eq!(recovered.preserved.len(), 2);
+    assert!(
+        recovered
+            .preserved
+            .iter()
+            .all(|row| row.provenance == PROVENANCE_LOCAL_UPSTREAM)
+    );
+}
+
+#[test]
+fn legacy_adoption_retries_in_place_and_rejects_a_redirected_catalog_path() {
+    let (_dir, config) = setup();
+    let sample = sample(true);
+    let plan = stored(&config, &sample);
+    let run = |moving| {
+        adopt(
+            &config,
+            &plan,
+            &sample.download,
+            moving,
+            &mut |_, _, _, _| {},
+        )
+    };
+    let Outcome::Recorded(copy) = run(false).unwrap() else {
+        panic!("copy failed")
+    };
+    let volume = &config.volumes[0].path;
+    let legacy = publish_dir(volume, "example/model", COMMIT);
+    let temp = volume.join("legacy-fixture");
+    fs::rename(&copy.path, &temp).unwrap();
+    fs::remove_dir(&legacy).unwrap();
+    fs::rename(&temp, &legacy).unwrap();
+    let set_path = |path: &str| {
+        let catalog = super::super::open_catalog(&config, false).unwrap();
+        assert_eq!(
+            catalog
+                .db
+                .execute(
+                    "UPDATE custody SET relative_dir=?1 WHERE plan_id=?2",
+                    rusqlite::params![path, &plan]
+                )
+                .unwrap(),
+            1
+        );
+    };
+    set_path("../download");
+    assert_eq!(run(true).unwrap_err().code, "destination_conflict");
+    assert!(sample.download.join("model.safetensors").exists());
+    set_path(&super::relative_dir("example/model", COMMIT));
+    let Outcome::Recorded(retry) = run(true).unwrap() else {
+        panic!("retry failed")
+    };
+    assert_eq!(retry.path, legacy);
+    assert!(!sample.download.join("model.safetensors").exists());
+    assert_eq!(
+        fs::read(legacy.join("model.safetensors")).unwrap(),
+        b"weights"
+    );
 }
