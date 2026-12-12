@@ -4,6 +4,8 @@ This records executable behavior through wave 52 and the December 2026 hardening
 
 Opening a catalog upgrades it to schema 9. [Transfer measurements](storage.md#transfer-budget) in `status` include bytes read from failed attempts and flag unfinished attempts. The weekly ceiling still applies to reserved payload.
 
+[Offline setup](getting-started.md#preview-an-empty-vault) previews a single local disk and creates an empty vault with an explicit budget and confirmation. Hardware fit, starter recommendations and guided model intake are still open.
+
 ## Executable features
 
 | Operation | Current behavior | Remaining boundary |

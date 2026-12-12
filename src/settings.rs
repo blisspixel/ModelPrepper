@@ -135,7 +135,7 @@ pub fn format_size(bytes: u64) -> String {
 }
 
 /// The exact text written to the config file: a whole unit when exact, otherwise bytes.
-fn exact_size(bytes: u64) -> Option<String> {
+pub(crate) fn exact_size(bytes: u64) -> Option<String> {
     if bytes >= UNLIMITED {
         return Some("unlimited".into());
     }

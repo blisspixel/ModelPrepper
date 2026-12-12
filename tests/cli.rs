@@ -444,6 +444,8 @@ fn help_is_grouped_and_fits_eighty_columns() {
     let output = binary(&["--help"]);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.matches("Watches:").count(), 1);
+    assert!(!text.contains("Approval stays blocked"));
     for needle in [
         "Keep verified copies of open-weight models on your own disks.",
         "Setup",
@@ -1215,4 +1217,139 @@ fn network_route_is_visible_without_disclosing_the_endpoint_or_contacting_it() {
         assert!(!text.contains("private.invalid"));
         assert!(!text.contains("secret"));
     }
+}
+
+#[test]
+fn offline_setup_previews_then_creates_an_empty_vault_without_a_grant() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let config = home.join("private").join("config.toml");
+    let root = home.join("ModelPrepper");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("MODELPREPPER_CONFIG", &config)
+            .args(["--json", "setup", "--reserve", "1MB"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = run(&[]);
+    assert!(output.status.success(), "{output:?}");
+    let preview: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(preview["status"], "setup_preview");
+    assert_eq!(preview["transfer_authorized"], false);
+    assert!(preview["vault_id"].is_null());
+    assert!(preview["workspace_bytes"].is_null());
+    assert!(
+        preview["budget_bytes"].as_u64().unwrap()
+            <= (preview["available_bytes"].as_u64().unwrap() - 1_000_000) / 2
+    );
+    for (args, code) in [
+        (vec!["--yes"], "budget_required"),
+        (vec!["--budget", "0", "--yes"], "insufficient_space"),
+        (vec!["--budget", "900PB", "--yes"], "insufficient_space"),
+        (vec!["--budget", "unlimited", "--yes"], "invalid_size"),
+    ] {
+        let out = run(&args);
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(code),
+            "{out:?}"
+        );
+    }
+    assert!(!root.exists());
+    assert!(!config.parent().unwrap().exists());
+    let output = run(&["--budget", "4MiB", "--yes"]);
+    assert!(output.status.success(), "{output:?}");
+    let created: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(created["status"], "vault_created");
+    assert_eq!(created["budget_bytes"], 4 * 1024 * 1024);
+    assert_eq!(created["reserve_bytes"], 1_000_000);
+    assert_eq!(created["transfer_authorized"], false);
+    assert!(root.join("catalog/catalog.sqlite3").is_file());
+    assert!(root.join("models/.modelprepper-volume.json").is_file());
+    assert!(!root.join("modelprepper-stage").exists());
+    let original = fs::read_to_string(&config).unwrap();
+    let saved = modelprepper::Config::parse(&original).unwrap();
+    assert_eq!(saved.storage.max_stored_bytes, 4 * 1024 * 1024);
+    assert_eq!(saved.storage.min_free_bytes, 1_000_000);
+    assert!(saved.watches.is_empty());
+    let status = modelprepper::vault::status(&saved).unwrap();
+    assert_eq!(created["vault_id"], status.vault_id);
+    assert!(status.preserved.is_empty());
+    assert!(!run(&["--budget", "3MB", "--yes"]).status.success());
+    assert_eq!(fs::read_to_string(config).unwrap(), original);
+}
+
+#[test]
+fn setup_refuses_conflicts_and_uses_the_selected_folder() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let folder = base.join("existing");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("mine"), "keep").unwrap();
+    let run = |root: &str, config: &str, yes: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_modelprepper"));
+        command
+            .current_dir(&base)
+            .env("MODELPREPPER_TEXT", "1")
+            .args([
+                "setup",
+                "--root",
+                root,
+                "--config",
+                config,
+                "--reserve",
+                "1MB",
+                "--budget",
+                "2MB",
+            ]);
+        if yes {
+            command.arg("--yes");
+        }
+        command.output().unwrap()
+    };
+    for (root, output) in [
+        ("existing", "test.toml"),
+        ("missing/sub", "test.toml"),
+        ("new", "new/private.toml"),
+        ("../escape", "test.toml"),
+    ] {
+        assert!(!run(root, output, true).status.success());
+        assert!(!base.join("test.toml").exists());
+    }
+    assert_eq!(fs::read_to_string(folder.join("mine")).unwrap(), "keep");
+    let preview = run("new", "test.toml", false);
+    let text = String::from_utf8(preview.stdout).unwrap();
+    assert!(
+        text.contains("no files written") && text.contains("--budget 2MB --yes"),
+        "{text}"
+    );
+    assert!(!base.join("new").exists());
+    assert!(run("new", "test.toml", true).status.success());
+    assert!(base.join("new/catalog/catalog.sqlite3").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_never_follows_redirected_roots_or_config_parents() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let target = base.join("target");
+    fs::create_dir(&target).unwrap();
+    let redirect = base.join("redirect");
+    std::os::unix::fs::symlink(&target, &redirect).unwrap();
+    for (config, root) in [
+        (base.join("config.toml"), redirect.clone()),
+        (redirect.join("config.toml"), base.join("vault")),
+    ] {
+        let error =
+            modelprepper::vault::setup(&config, Some(&root), Some("2MB"), Some("1MB"), true)
+                .err()
+                .unwrap();
+        assert_eq!(error.code, "unsafe_vault_path");
+    }
+    assert_eq!(fs::read_dir(target).unwrap().count(), 0);
 }

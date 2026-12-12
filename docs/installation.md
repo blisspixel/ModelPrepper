@@ -2,20 +2,30 @@
 
 Installer scripts are implemented for release binaries and have offline fixture tests. Production binaries are not qualified. Current builds are `v0.x` previews, published as GitHub prereleases for Windows, Linux and macOS; see [preview releases](release.md#preview-releases). The default `latest` lookup selects a stable GitHub release and ignores prereleases, so until Version 1 it finds nothing; name a preview version as shown below. Tag `v0.1.0` is a historical Windows x64 preview and is never selected. You can also build from source; see [getting started](getting-started.md).
 
+## Before upgrading
+
+If you already have a vault, stop scheduled jobs and use your existing version to make a private snapshot outside your vault. Supply the same `--config` you normally use.
+
+```text
+modelprepper catalog-backup --output catalog-before-upgrade.sqlite3
+```
+
+Keep the returned checksum, original config and previous binary. [Restore instructions](headless-linux.md#recover-before-depending-on-the-archive) explain how to open the snapshot in a fresh private directory. Model files need their own backups. The first catalog open with v0.5.0 upgrades it to schema 9. Older versions refuse that schema.
+
 ## Install a preview
 
-Previews are installed by naming the version. Replace `v0.4.0` with the preview you want from the [releases page](https://github.com/blisspixel/ModelPrepper/releases).
+Previews are installed by naming the version. Replace `v0.5.0` with the preview you want from the [releases page](https://github.com/blisspixel/ModelPrepper/releases).
 
 Windows PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.4.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.5.0
 ```
 
 Linux and macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.4.0
+curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.5.0
 ```
 
 The installer verifies the archive against the release `SHA256SUMS` and checks the executable version before installing. Later, `modelprepper update --version <tag>` moves to another preview.
@@ -73,7 +83,7 @@ Installed native binaries provide an explicit `update` command that contacts Git
 ```text
 modelprepper update --check
 modelprepper update
-modelprepper update --version v0.4.0 --yes
+modelprepper update --version v0.5.0 --yes
 ```
 
 `update --check` reports the current version, the latest stable release version, and the release notes URL without downloading an archive. `update` prompts for confirmation (or requires `--yes` when non-interactive), downloads `SHA256SUMS` (and `SHA512SUMS` when published) plus the platform archive, verifies the exact SHA-256 and SHA-512 digests, checks archive entries and `--version`, and replaces the executable only after all checks pass. Any failure or cancellation leaves the current binary untouched.

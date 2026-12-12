@@ -146,4 +146,7 @@ mv -f "$license_candidate" "$install_dir/modelprepper.LICENSE"
 license_candidate=
 printf '%s\n' "Installed ModelPrepper ${version#v} at $install_dir/modelprepper"
 case ":${PATH:-}:" in *":$install_dir:"*) ;; *) printf '%s\n' "Add $install_dir to PATH, or run the executable by its full path." ;; esac
-printf '%s\n' 'Next: modelprepper config init --output config.local.toml --catalog catalog --volume models'
+case "$version" in
+    v0.[0-4].*) printf '%s\n' 'Next: modelprepper config init --output config.local.toml --catalog catalog --volume models' ;;
+    *) printf '%s\n' 'New vault? Run modelprepper setup to preview local storage.' ;;
+esac

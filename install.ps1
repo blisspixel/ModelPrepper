@@ -197,7 +197,11 @@ try {
         if (@($env:Path -split ';') -notcontains $InstallDir) { $env:Path += ';' + $InstallDir }
     }
     Write-Output "Installed ModelPrepper $($Version.Substring(1)) at $destination"
-    Write-Output 'Next: modelprepper config init --output config.local.toml --catalog catalog --volume models'
+    if ($Version -match '^v0\.[0-4]\.') {
+        Write-Output 'Next: modelprepper config init --output config.local.toml --catalog catalog --volume models'
+    } else {
+        Write-Output 'New vault? Run modelprepper setup to preview local storage.'
+    }
     if (!$NoPath) { Write-Output 'Open a new terminal to use the updated user PATH.' }
 } finally {
     [Net.ServicePointManager]::SecurityProtocol = $originalTls
