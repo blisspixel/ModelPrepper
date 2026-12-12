@@ -90,10 +90,7 @@ fn clap_exit(error: clap::Error) -> ExitCode {
 /// Clap 4 applies `next_help_heading` to arguments, not to subcommands.
 /// Root help still lists one command block, so the workflow groups are inserted here.
 fn group_root_help(text: &str) -> String {
-    if !text
-        .lines()
-        .any(|line| line.trim_start().starts_with("config "))
-    {
+    if !text.lines().any(|line| line.starts_with("  config ")) {
         return text.to_owned();
     }
     let mut out = String::new();
@@ -102,7 +99,10 @@ fn group_root_help(text: &str) -> String {
             out.push_str("Setup:\n");
             continue;
         }
-        let name = line.split_whitespace().next().unwrap_or("");
+        let name = line
+            .strip_prefix("  ")
+            .and_then(|entry| entry.split_once(' '))
+            .map_or("", |(name, _)| name);
         if name == "resolve" {
             out.push_str("\nReview a source:\n");
         } else if name == "verify-local" {

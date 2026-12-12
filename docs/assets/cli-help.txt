@@ -3,6 +3,7 @@ Keep verified copies of open-weight models on your own disks.
 Usage: modelprepper [OPTIONS] <COMMAND>
 
 Setup:
+  setup           Preview an empty vault. Create with --budget and --yes
   config          Create or check a vault configuration file
   init            Initialize the local catalog and adopt empty storage
                   directories
@@ -19,8 +20,6 @@ Review a source:
                   destination
   proposals       Browse saved source reviews offline
   decide          Approve or reject a saved review. Approval lets fetch and
-
-Watches:
                   watch download it
 
 Local copies:
@@ -29,7 +28,7 @@ Local copies:
   verify-sealed   Hash one preserved plan on its custody volume or a named
                   replica
   adopt           Copy or move a verified local folder into the vault
-  fetch           Stage and seal one granted revision. Approval stays blocked
+  fetch           Download, verify and seal an approved revision
   replica         Copy a sealed revision or verified local adoption to another
                   volume offline
   rebuild         Rebuild custody from on-volume bundles. No network and no
@@ -72,9 +71,8 @@ Global options:
   -h, --help           Print help
 
 First run:
-  modelprepper config init --output c.toml --catalog catalog --volume models
-  modelprepper init --config c.toml
+  modelprepper setup
+  modelprepper setup --budget 400GB --yes
+  modelprepper status
   modelprepper resolve --repo <org/model>
-  modelprepper propose --config c.toml --repo <org/model> --revision <sha>
-  modelprepper verify-local --config c.toml --plan <id> --path <dir>
-  modelprepper adopt --config c.toml --plan <id> --path <dir> --copy
+  modelprepper propose --repo <org/model> --revision <sha>

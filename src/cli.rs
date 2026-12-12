@@ -53,12 +53,11 @@ const MAX_INPUT_BYTES: u64 = 2 * 1024 * 1024;
 
 const AFTER_HELP: &str = "\
 First run:
-  modelprepper config init --output c.toml --catalog catalog --volume models
-  modelprepper init --config c.toml
+  modelprepper setup
+  modelprepper setup --budget 400GB --yes
+  modelprepper status
   modelprepper resolve --repo <org/model>
-  modelprepper propose --config c.toml --repo <org/model> --revision <sha>
-  modelprepper verify-local --config c.toml --plan <id> --path <dir>
-  modelprepper adopt --config c.toml --plan <id> --path <dir> --copy";
+  modelprepper propose --repo <org/model> --revision <sha>";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -122,6 +121,24 @@ pub enum Command {
 #[derive(Debug, Subcommand)]
 #[command(term_width = 80)]
 pub enum SetupCommand {
+    /// Preview an empty vault. Create with --budget and --yes.
+    Setup {
+        /// New config file outside the vault. Defaults to the settings location.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Empty or new folder for models, staging and catalog. Default ~/ModelPrepper.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Storage quota such as 400GB. Required when creating a vault.
+        #[arg(long)]
+        budget: Option<String>,
+        /// Space to keep free on this disk. Default 20GB.
+        #[arg(long)]
+        reserve: Option<String>,
+        /// Create only the empty vault and config. Never approve a transfer.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Create or check a vault configuration file.
     Config {
         #[command(subcommand)]
@@ -331,7 +348,7 @@ pub enum LocalCopiesCommand {
         #[arg(long)]
         copy: bool,
     },
-    /// Stage and seal one granted revision. Approval stays blocked.
+    /// Download, verify and seal an approved revision.
     Fetch {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
@@ -721,6 +738,24 @@ pub(crate) fn execute_with(
             let proposal = crate::vault::decide(&located_config(&config)?, &plan, decision)?;
             show(&view, &proposal, true, |proposal| {
                 crate::present::render_proposal(proposal, view.color, view.columns)
+            })
+        }
+        Command::Setup(SetupCommand::Setup {
+            config,
+            root,
+            budget,
+            reserve,
+            yes,
+        }) => {
+            let report = crate::vault::setup(
+                &config,
+                root.as_deref(),
+                budget.as_deref(),
+                reserve.as_deref(),
+                yes,
+            )?;
+            show(&view, &report, true, |report| {
+                crate::present::render_setup(report, view.color, view.columns)
             })
         }
         Command::Setup(SetupCommand::Init { config }) => {

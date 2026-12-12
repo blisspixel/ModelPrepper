@@ -651,6 +651,52 @@ fn revision_label(revision: &str) -> String {
     }
 }
 
+pub fn render_setup(plan: &crate::vault::Setup, color: bool, columns: usize) -> String {
+    let created = plan.vault_id.is_some();
+    let mut lines = vec![
+        if created {
+            verdict(color, columns, GREEN, "created", "  empty vault")
+        } else {
+            verdict(color, columns, GREEN, "preview", "  no files written")
+        },
+        field(columns, "models", &display_path(&plan.models)),
+        field(columns, "catalog", &display_path(&plan.catalog)),
+        field(columns, "downloads", &display_path(&plan.staging)),
+        field(columns, "config", &display_path(&plan.config)),
+        field(columns, "disk free", &human_pair(plan.available_bytes)),
+        field(columns, "keep free", &human_pair(plan.reserve_bytes)),
+        field(columns, "storage limit", &human_pair(plan.budget_bytes)),
+        field(
+            columns,
+            "weekly limit",
+            &human_pair(plan.weekly_limit_bytes),
+        ),
+        field(columns, "network route", plan.network_route),
+        "  Downloads need extra temporary space and separate approval.".into(),
+        "  No models downloaded. No scheduled checks enabled.".into(),
+        "  Check licenses and local rules before downloading or sharing.".into(),
+    ];
+    lines.push(if created {
+        next_line(
+            color,
+            columns,
+            "modelprepper status (use the same --config if specified)",
+        )
+    } else {
+        next_line(
+            color,
+            columns,
+            &format!(
+                "repeat setup with --budget {} --yes to create the vault",
+                crate::settings::exact_size(plan.budget_bytes)
+                    .map(|s| s.replace(' ', ""))
+                    .unwrap_or_else(|| plan.budget_bytes.to_string())
+            ),
+        )
+    });
+    lines.join("\n")
+}
+
 pub fn render_config_created(path: &std::path::Path, color: bool, columns: usize) -> String {
     [
         verdict(color, columns, GREEN, "created", "  config"),

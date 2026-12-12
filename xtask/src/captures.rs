@@ -13,7 +13,7 @@ use crate::{Result, io};
 
 /// This file is part of the digest: changing the renderer marks captures stale.
 const RENDERER: &str = "xtask/src/captures.rs";
-const NAMES: [&str; 2] = ["cli-help", "cli-status"];
+const NAMES: [&str; 3] = ["cli-help", "cli-setup", "cli-status"];
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -100,11 +100,8 @@ pub fn check(root: &Path) -> Result<()> {
     {
         return Err("CLI captures are stale; run cargo xtask capture".into());
     }
-    for capture in &manifest.captures {
-        let known = NAMES.iter().any(|name| {
-            capture.output == format!("{name}.txt") && capture.image == format!("{name}.png")
-        });
-        if !known {
+    for (name, capture) in NAMES.iter().zip(&manifest.captures) {
+        if capture.output != format!("{name}.txt") || capture.image != format!("{name}.png") {
             return Err("Invalid capture paths".into());
         }
         for (file, digest) in [
@@ -174,26 +171,28 @@ pub fn capture(root: &Path) -> Result<()> {
         .tempdir()
         .map_err(io("temporary folder"))?;
     let demo = demo.path();
-    execute(
-        &binary,
-        &[
-            "config",
-            "init",
-            "--output",
-            "config.toml",
-            "--catalog",
-            "catalog",
-            "--volume",
-            "models",
-        ],
-        demo,
-    )?;
-    execute(&binary, &["init", "--config", "config.toml"], demo)?;
+    let setup = vec![
+        "setup",
+        "--root",
+        "vault",
+        "--config",
+        "config.toml",
+        "--reserve",
+        "1GB",
+        "--budget",
+        "1GB",
+    ];
+    let mut create = setup.clone();
+    create.push("--yes");
     let mut captures = Vec::new();
-    for (name, args) in NAMES
-        .iter()
-        .zip([vec!["--help"], vec!["status", "--config", "config.toml"]])
-    {
+    for (name, args) in NAMES.iter().zip([
+        vec!["--help"],
+        setup,
+        vec!["status", "--config", "config.toml"],
+    ]) {
+        if *name == "cli-status" {
+            execute(&binary, &create, demo)?;
+        }
         let command = std::iter::once("modelprepper")
             .chain(args.iter().copied())
             .collect::<Vec<_>>()
@@ -223,7 +222,7 @@ pub fn capture(root: &Path) -> Result<()> {
     let mut json = serde_json::to_string_pretty(&manifest).expect("serializable");
     json.push('\n');
     fs::write(folder.join("captures.json"), json).map_err(io("captures.json"))?;
-    println!("Captured current native CLI help and offline status.");
+    println!("Captured current native CLI help, setup and offline status.");
     Ok(())
 }
 

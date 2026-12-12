@@ -1,0 +1,14 @@
+preview  no files written
+  models  /var/tmp/modelprepper-demo-SP8bnN/vault/models
+  catalog  /var/tmp/modelprepper-demo-SP8bnN/vault/catalog
+  downloads  /var/tmp/modelprepper-demo-SP8bnN/vault/modelprepper-stage
+  config  /var/tmp/modelprepper-demo-SP8bnN/config.toml
+  disk free  4.3 GB (4.0 GiB)
+  keep free  1.0 GB (953.7 MiB)
+  storage limit  1.0 GB (953.7 MiB)
+  weekly limit  5.0 TB (4.5 TiB)
+  network route  direct
+  Downloads need extra temporary space and separate approval.
+  No models downloaded. No scheduled checks enabled.
+  Check licenses and local rules before downloading or sharing.
+next: repeat setup with --budget 1GB --yes to create the vault

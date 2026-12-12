@@ -21,24 +21,26 @@ You are responsible for what you download, keep, run, and share, and for the law
 - **Back up and rebuild.** Keep a verified second copy on another disk, and rebuild the catalog from your disks with the internet unreachable.
 - **Stay in control.** `modelprepper settings` shows the quota, free-space reserve, weekly download cap, downloads folder, and check frequency in plain words, and `settings set quota 400GB` changes one. Nothing downloads without your approval and nothing uploads.
 
-You can [install the v0.4.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
+You can [install the v0.5.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
 
 ## Quick start
 
 You can [choose a network route](docs/getting-started.md#choose-a-network-route) before contacting a publisher. [Privacy on disk](docs/storage.md#privacy-on-disk) explains what the vault records locally.
 
-Build from source with the pinned Rust toolchain, then create and check a vault:
+**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Opening it with v0.5.0 upgrades the database. Older versions cannot open the upgraded file.
 
-    git clone https://github.com/blisspixel/ModelPrepper.git
-    cd ModelPrepper
-    cargo build --locked --release
-    cargo run --locked --release -- config init --output config.local.toml --catalog catalog --volume models
-    cargo run --locked --release -- init --config config.local.toml
-    cargo run --locked --release -- status --config config.local.toml
+For a new vault, install the preview and run `modelprepper setup`. You can see where files would go and how much space is free before anything is written. To use a different disk, include `--root` with an empty folder on that disk.
 
-Look at a public model without downloading its weights:
+![Offline setup preview with a 1 GB example budget and 1 GB reserve on a small test disk](docs/assets/cli-setup.png)
 
-    cargo run --locked --release -- resolve --repo Qwen/Qwen2.5-0.5B-Instruct --revision main
+Choose your own storage limit. This example creates an empty vault under your home folder and keeps the default 20 GB free. Use the same folder and reserve options you previewed.
+
+    modelprepper setup --budget 400GB --yes
+    modelprepper status
+
+The confirmation creates the vault. Every download still needs separate approval. Inspect a public model without downloading its weights.
+
+    modelprepper resolve --repo Qwen/Qwen2.5-0.5B-Instruct --revision main
 
 [Getting started](docs/getting-started.md) walks through every workflow: adopting a folder you already have, replicas, offline rebuild, watches, and the timer. [Installation](docs/installation.md) covers the native installers.
 
