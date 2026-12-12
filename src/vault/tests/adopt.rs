@@ -120,6 +120,7 @@ fn stored(config: &Config, sample: &Sample) -> String {
             schema_version: 1,
             mode: "resolved_inventory",
             transfer_authorized: false,
+            terms_not_captured: Vec::new(),
             inventory: sample.inventory.clone(),
             evidence: sample.evidence.clone(),
         },

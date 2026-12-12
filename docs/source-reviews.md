@@ -19,7 +19,7 @@ Rejection retains evidence and records a final decision for that exact review. D
 
 ## Identity and evidence
 
-Reviews contain the pinned commit and complete inventory, original evidence and hashes, selected/excluded files, payload cost, minimum reserve, policy digest, vault UUID, destination UUID/label, and blockers. Creation time and observed free bytes are stored separately. Times use local-clock Unix seconds, not an external timestamp authority.
+Reviews contain the pinned commit and complete inventory, original evidence and hashes, any terms files whose text was not captured (`terms_not_captured`, omitted when empty), selected/excluded files, payload cost, minimum reserve, policy digest, vault UUID, destination UUID/label, and blockers. Creation time and observed free bytes are stored separately. Times use local-clock Unix seconds, not an external timestamp authority.
 
 The document uses modelprepper.source-review.v1 and compact declaration-order JSON hashed with SHA-256. Sort inventory files, license paths, and evidence records first. Policy, source, evidence, destination, selection, costs, and blockers bind identity. Observation time, observed free bytes, and decision do not. A change in space sufficiency can change the captured insufficient_space blocker and produce another review.
 

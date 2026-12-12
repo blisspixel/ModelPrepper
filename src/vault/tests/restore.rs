@@ -141,6 +141,7 @@ fn granted(config: &crate::Config) -> crate::vault::Proposal {
             schema_version: 1,
             mode: "resolved_inventory",
             transfer_authorized: false,
+            terms_not_captured: Vec::new(),
             inventory: inventory(),
             evidence: vec![CapturedEvidence {
                 path: "LICENSE".into(),
@@ -1767,4 +1768,128 @@ fn round2_hardening_blocks_provenance_forgery_unsafe_paths_and_handles_legacy_sh
             "bad path {bad_path} must be rejected"
         );
     }
+}
+
+/// A recovery bundle for a local adoption lists terms files beside the matched
+/// verdict, names the code-free tokenizer, and leaves repository code out.
+#[test]
+fn an_adoption_recovery_bundle_keeps_terms_and_the_tokenizer_directory() {
+    const TERMS: &[u8] = b"Use this model lawfully.\n";
+    const COMPAT: &[u8] = br#"{"tokenizer_class":"PreTrainedTokenizerFast"}"#;
+    let tokenizer = include_bytes!("../../../examples/readiness/tokenizer.json").as_slice();
+    let kept: Vec<(&str, &[u8], Role)> = vec![
+        ("LICENSE", LICENSE, Role::License),
+        ("USAGE_POLICY", TERMS, Role::Policy),
+        (
+            "config.json",
+            include_bytes!("../../../examples/readiness/config.json"),
+            Role::Config,
+        ),
+        (
+            "model.safetensors",
+            include_bytes!("../../../examples/readiness/model.safetensors"),
+            Role::Weight,
+        ),
+        (
+            "tokenizer-compat/tokenizer.json",
+            tokenizer,
+            Role::Tokenizer,
+        ),
+        (
+            "tokenizer-compat/tokenizer_config.json",
+            COMPAT,
+            Role::Tokenizer,
+        ),
+    ];
+    let entry = |path: &str, bytes: &[u8], role, required| SourceFile {
+        path: path.into(),
+        size_bytes: bytes.len() as u64,
+        upstream_hash: Some(UpstreamHash {
+            algorithm: HashAlgorithm::Sha256,
+            value: digest(bytes),
+        }),
+        role,
+        required,
+    };
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("tokenizer-compat")).unwrap();
+    let mut files = Vec::new();
+    let mut recorded = Vec::new();
+    for (path, bytes, role) in &kept {
+        fs::write(root.path().join(path), bytes).unwrap();
+        files.push(entry(path, bytes, *role, true));
+        recorded.push(ManifestFile {
+            path: (*path).into(),
+            sha256: digest(bytes),
+            size_bytes: bytes.len() as u64,
+        });
+    }
+    files.push(entry(
+        "tokenization_fixture.py",
+        b"import os\n",
+        Role::RepositoryCode,
+        false,
+    ));
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    recorded.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut inventory = inventory();
+    inventory.files = files;
+    inventory.tokenizer_directory = Some("tokenizer-compat".into());
+    let evidence = |path: &str, bytes: &[u8]| CapturedEvidence {
+        path: path.into(),
+        sha256: digest(bytes),
+        text: String::from_utf8(bytes.to_vec()).unwrap(),
+    };
+    let proposal = crate::vault::Proposal {
+        schema_version: 1,
+        plan_id: "a".repeat(64),
+        decision: crate::vault::Decision::Approved,
+        created_at: 0,
+        observed_available_bytes: 1,
+        decided_at: None,
+        policy_current: true,
+        transfer_authorized: false,
+        review: crate::vault::SourceReview {
+            schema_version: 1,
+            domain: "modelprepper.source-review.v1".into(),
+            vault_id: "vault".into(),
+            volume_id: "volume".into(),
+            volume_label: "primary".into(),
+            policy_digest: "abc".into(),
+            inventory,
+            evidence: vec![
+                evidence("LICENSE", LICENSE),
+                evidence("USAGE_POLICY", TERMS),
+            ],
+            terms_not_captured: Vec::new(),
+            selected_files: Vec::new(),
+            excluded_files: Vec::new(),
+            payload_bytes: 0,
+            min_free_bytes: 1,
+            workspace_bytes: None,
+            blockers: Vec::new(),
+        },
+    };
+    let row = CustodyRow {
+        plan_id: "a".repeat(64),
+        repo: "example/model".into(),
+        revision: REVISION.into(),
+        provenance: adoption::PROVENANCE_LOCAL_UPSTREAM.into(),
+        volume_label: "primary".into(),
+        relative: String::new(),
+        manifest: String::new(),
+    };
+    let (bytes, _) = adoption_recovery_bundle(&proposal, &row, root.path(), &recorded).unwrap();
+    let bundle: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(bundle["rights"]["status"], "matched");
+    assert_eq!(
+        bundle["rights"]["policy_paths"],
+        serde_json::json!(["USAGE_POLICY"])
+    );
+    assert_eq!(bundle["tokenizer_directory"], "tokenizer-compat");
+    assert_eq!(
+        bundle["excluded"],
+        serde_json::json!(["tokenization_fixture.py"])
+    );
+    assert_eq!(bundle["files"].as_array().unwrap().len(), kept.len());
 }

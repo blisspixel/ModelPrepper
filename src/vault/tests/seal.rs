@@ -140,6 +140,7 @@ fn save(config: &crate::Config) -> crate::vault::Proposal {
             schema_version: 1,
             mode: "resolved_inventory",
             transfer_authorized: false,
+            terms_not_captured: Vec::new(),
             inventory: inventory(),
             evidence: vec![CapturedEvidence {
                 path: "LICENSE".into(),
@@ -700,6 +701,7 @@ fn two_selections_from_one_revision_coexist_without_collision() {
             schema_version: 1,
             mode: "resolved_inventory",
             transfer_authorized: false,
+            terms_not_captured: Vec::new(),
             inventory: alt_inventory,
             evidence: vec![CapturedEvidence {
                 path: "LICENSE".into(),
@@ -926,6 +928,7 @@ fn a_seal_keeps_terms_and_the_code_free_tokenizer_and_leaves_code_out() {
             schema_version: 1,
             mode: "resolved_inventory",
             transfer_authorized: false,
+            terms_not_captured: Vec::new(),
             inventory,
             evidence: vec![
                 CapturedEvidence {

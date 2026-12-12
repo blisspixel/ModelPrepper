@@ -142,6 +142,7 @@ fn resolution_for(repo: &str, revision: &str) -> Resolution {
         schema_version: 1,
         mode: "resolved_inventory",
         transfer_authorized: false,
+        terms_not_captured: Vec::new(),
         inventory: inv,
         evidence: vec![CapturedEvidence {
             path: "LICENSE".into(),

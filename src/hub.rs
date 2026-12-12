@@ -29,6 +29,20 @@ pub struct Resolution {
     pub transfer_authorized: bool,
     pub inventory: Inventory,
     pub evidence: Vec<CapturedEvidence>,
+    /// Terms files whose text could not be kept as evidence. Each stays in the
+    /// selected set with its upstream identity. Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub terms_not_captured: Vec<UncapturedTerms>,
+}
+
+/// A `policy` file whose text was not captured, and why: `not_utf8`,
+/// `file_too_large`, `evidence_file_limit`, or `evidence_byte_limit`. It never
+/// fails resolution and never affects the license verdict.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UncapturedTerms {
+    pub path: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -213,27 +227,23 @@ fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<R
         tokenizer_directory: None,
     };
     inventory.validate()?;
-    if inventory
+    let mut evidence_files = inventory
         .files
         .iter()
-        .filter(|f| matches!(f.role, Role::License | Role::Notice | Role::Policy))
-        .count()
-        > 16
-    {
+        .filter(|f| matches!(f.role, Role::License | Role::Notice))
+        .count();
+    if evidence_files > 16 {
         return Err(Error::new(
             "too_many_evidence_files",
-            "source exceeds the 16-file license and terms evidence limit",
+            "source exceeds the 16-file license evidence limit",
         ));
     }
     let mut evidence = Vec::new();
     let mut evidence_bytes = 0_u64;
-    // Terms files are captured and hashed beside license evidence. They are never
-    // matched against a license template: the verdict below reads only license
-    // paths and notice files.
     for file in inventory
         .files
         .iter()
-        .filter(|f| matches!(f.role, Role::License | Role::Notice | Role::Policy))
+        .filter(|f| matches!(f.role, Role::License | Role::Notice))
     {
         evidence_bytes = evidence_bytes.checked_add(file.size_bytes).ok_or_else(|| {
             Error::new(
@@ -249,13 +259,48 @@ fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<R
         }
         let bytes = fetch_file(http, base, &inventory.source, file)?;
         let text = String::from_utf8(bytes).map_err(|_| {
-            let message = if file.role == Role::Policy {
-                "a terms file must be UTF-8"
-            } else {
-                "license evidence must be UTF-8"
-            };
-            Error::new("invalid_license_encoding", message)
+            Error::new("invalid_license_encoding", "license evidence must be UTF-8")
         })?;
+        evidence.push(CapturedEvidence {
+            path: file.path.clone(),
+            sha256: digest(text.as_bytes()),
+            text,
+        });
+    }
+    // Terms files are captured and hashed after license evidence, inside the same
+    // limits. They are never matched against a license template: the verdict
+    // below reads only license paths and notice files. A terms file that cannot be
+    // captured is recorded, stays selected, and never fails resolution.
+    let mut terms_not_captured = Vec::new();
+    for file in inventory.files.iter().filter(|f| f.role == Role::Policy) {
+        let mut skip = |reason: &str| {
+            terms_not_captured.push(UncapturedTerms {
+                path: file.path.clone(),
+                reason: reason.into(),
+            });
+        };
+        if file.size_bytes > METADATA_LIMIT {
+            skip("file_too_large");
+            continue;
+        }
+        if evidence_files >= 16 {
+            skip("evidence_file_limit");
+            continue;
+        }
+        let Some(total) = evidence_bytes
+            .checked_add(file.size_bytes)
+            .filter(|total| *total <= METADATA_LIMIT)
+        else {
+            skip("evidence_byte_limit");
+            continue;
+        };
+        let bytes = fetch_file(http, base, &inventory.source, file)?;
+        let Ok(text) = String::from_utf8(bytes) else {
+            skip("not_utf8");
+            continue;
+        };
+        evidence_files += 1;
+        evidence_bytes = total;
         evidence.push(CapturedEvidence {
             path: file.path.clone(),
             sha256: digest(text.as_bytes()),
@@ -305,6 +350,7 @@ fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<R
         transfer_authorized: false,
         inventory,
         evidence,
+        terms_not_captured,
     })
 }
 
@@ -344,61 +390,86 @@ fn adopt_tokenizer_directory(inventory: &mut Inventory, directory: String) {
     inventory.tokenizer_directory = Some(directory);
 }
 
-/// A complete code-free tokenizer directory is one root directory that holds,
-/// directly, `tokenizer.json` (non-empty) and `tokenizer_config.json`, holds no
-/// file outside `CODE_FREE_TOKENIZER_NAMES` and no subdirectory, and whose
-/// `tokenizer_config.json` is a JSON object with no remote-code mapping and no
-/// `trust_remote_code`. Exactly one such directory must exist; none, several, or
-/// a configuration that fails these checks keeps the layout unsupported.
+/// Tokenizer classes that `tokenizers` and `transformers` provide without any
+/// repository code. A directory naming another class is not accepted.
+const CODE_FREE_TOKENIZER_CLASSES: [&str; 9] = [
+    "PreTrainedTokenizerFast",
+    "GPT2TokenizerFast",
+    "LlamaTokenizerFast",
+    "CodeLlamaTokenizerFast",
+    "GemmaTokenizerFast",
+    "Qwen2TokenizerFast",
+    "BertTokenizerFast",
+    "T5TokenizerFast",
+    "BloomTokenizerFast",
+];
+
+/// Bound for reading a candidate directory's `tokenizer.json`. Large vocabularies
+/// publish files of 10 to 20 MiB.
+const TOKENIZER_JSON_LIMIT: u64 = 32 * 1024 * 1024;
+
+/// A complete code-free tokenizer directory is one root directory, unique under
+/// case-insensitive comparison, that:
+/// - directly holds `tokenizer.json` and `tokenizer_config.json`;
+/// - holds no file outside `CODE_FREE_TOKENIZER_NAMES` and no subdirectory;
+/// - has a `tokenizer_config.json` of at most 2 MiB that is a JSON object with no
+///   remote-code mapping, no `trust_remote_code`, and a `tokenizer_class` that is
+///   absent or in `CODE_FREE_TOKENIZER_CLASSES`;
+/// - has a `tokenizer.json` of at most 32 MiB that is a JSON object whose `model`
+///   is an object.
+///
+/// None, several, or one that fails a check keeps the layout unsupported. This
+/// does not prove a runtime can load the tokenizer or that it matches the root.
 fn code_free_tokenizer_directory(
     http: &Http,
     base: &str,
     inventory: &Inventory,
 ) -> Result<Option<String>> {
-    let mut directories = BTreeSet::new();
+    let mut spellings = std::collections::BTreeMap::<String, BTreeSet<&str>>::new();
     for file in &inventory.files {
         if let Some((parent, _)) = file.path.split_once('/') {
-            directories.insert(parent);
+            spellings
+                .entry(parent.to_ascii_lowercase())
+                .or_default()
+                .insert(parent);
         }
     }
     let mut complete = Vec::new();
-    for directory in directories {
+    for names in spellings.values() {
+        // Two spellings of one directory are refused rather than merged.
+        let [directory] = names.iter().copied().collect::<Vec<_>>()[..] else {
+            continue;
+        };
         if directory.starts_with('.') {
             continue;
         }
         let members = inventory
             .files
             .iter()
-            .filter(|file| {
-                file.path
-                    .split_once('/')
-                    .is_some_and(|(parent, _)| parent == directory)
+            .filter_map(|file| {
+                let (parent, rest) = file.path.split_once('/')?;
+                (parent == directory).then_some((rest, file))
             })
             .collect::<Vec<_>>();
-        let clean = members.iter().all(|file| {
-            file.path.split_once('/').is_some_and(|(_, name)| {
-                !name.contains('/') && CODE_FREE_TOKENIZER_NAMES.contains(&name)
-            })
-        });
-        let has = |name: &str, nonempty: bool| {
-            members.iter().any(|file| {
-                file.path.split_once('/').map(|(_, rest)| rest) == Some(name)
-                    && (!nonempty || file.size_bytes > 0)
-            })
-        };
-        if clean && has("tokenizer.json", true) && has("tokenizer_config.json", false) {
-            complete.push(directory);
+        let clean = members
+            .iter()
+            .all(|(rest, _)| !rest.contains('/') && CODE_FREE_TOKENIZER_NAMES.contains(rest));
+        let has = |name: &str| members.iter().any(|(rest, _)| *rest == name);
+        if clean && has("tokenizer.json") && has("tokenizer_config.json") {
+            complete.push((directory, members));
         }
     }
-    let [directory] = complete.as_slice() else {
+    let [(directory, members)] = complete.as_slice() else {
         return Ok(None);
     };
-    let path = format!("{directory}/tokenizer_config.json");
-    let config = inventory
-        .files
-        .iter()
-        .find(|file| file.path == path)
-        .expect("a complete directory holds its configuration");
+    let member = |name: &str| {
+        members
+            .iter()
+            .find(|(rest, _)| *rest == name)
+            .map(|(_, file)| *file)
+            .expect("a complete directory holds this file")
+    };
+    let config = member("tokenizer_config.json");
     if config.size_bytes > METADATA_LIMIT {
         return Ok(None);
     }
@@ -406,7 +477,30 @@ fn code_free_tokenizer_directory(
     let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
         return Ok(None);
     };
-    if !value.is_object() || requires_code(&value) {
+    let class_ok = match value.get("tokenizer_class") {
+        None => true,
+        Some(class) => class
+            .as_str()
+            .is_some_and(|class| CODE_FREE_TOKENIZER_CLASSES.contains(&class)),
+    };
+    if !value.is_object() || requires_code(&value) || !class_ok {
+        return Ok(None);
+    }
+    let tokenizer = member("tokenizer.json");
+    if tokenizer.size_bytes == 0 || tokenizer.size_bytes > TOKENIZER_JSON_LIMIT {
+        return Ok(None);
+    }
+    let bytes = fetch_bounded(
+        http,
+        base,
+        &inventory.source,
+        tokenizer,
+        TOKENIZER_JSON_LIMIT,
+    )?;
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(None);
+    };
+    if !value.get("model").is_some_and(Value::is_object) {
         return Ok(None);
     }
     Ok(Some((*directory).to_owned()))
