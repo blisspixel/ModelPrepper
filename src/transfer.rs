@@ -60,7 +60,7 @@ pub fn stage_segment(
     max_new_bytes: u64,
 ) -> Result<Segment> {
     stage_with(
-        &Http::default(),
+        &Http::routed(None)?,
         "https://huggingface.co",
         source,
         expected,

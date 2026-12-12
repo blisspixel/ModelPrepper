@@ -177,7 +177,7 @@ impl RevisionStage {
 
     /// Stage the next incomplete member. A finished set makes no request.
     pub fn stage_next(&mut self, allowance: u64) -> Result<RevisionSegment> {
-        self.stage_next_with(&Http::default(), "https://huggingface.co", allowance)
+        self.stage_next_with(&Http::routed(None)?, "https://huggingface.co", allowance)
     }
 
     pub(crate) fn stage_next_with(

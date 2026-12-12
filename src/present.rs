@@ -486,6 +486,7 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
         word,
         &format!("  vault {}", short_id(&status.vault_id)),
     )];
+    lines.push(field(columns, "network route", status.network_route));
     for volume in &status.volumes {
         let space = match volume.available_bytes {
             Some(bytes) => format!("{} free", human_pair(bytes)),
@@ -2600,6 +2601,7 @@ mod tests {
     #[test]
     fn status_keeps_volume_state_when_the_path_is_long() {
         let mut status = crate::vault::Status {
+            network_route: "direct",
             schema_version: 1,
             state: "ready".into(),
             vault_id: "8397c2c3aaaaaaaaaaaaaaaaaaaaaaaa".into(),
@@ -2900,6 +2902,7 @@ mod tests {
         }
 
         let mut blocked = crate::vault::Status {
+            network_route: "direct",
             schema_version: 1,
             state: "blocked".into(),
             vault_id: "vault-id-long-enough".into(),

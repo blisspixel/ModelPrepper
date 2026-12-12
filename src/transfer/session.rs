@@ -308,7 +308,11 @@ impl StagingSession {
     /// The allowance is journaled before the request. Journal failure after the
     /// payload sync reports failure even if those bytes have reached disk.
     pub fn stage(&mut self, max_new_bytes: u64) -> Result<Segment> {
-        self.stage_with(&Http::default(), "https://huggingface.co", max_new_bytes)
+        self.stage_with(
+            &Http::routed(None)?,
+            "https://huggingface.co",
+            max_new_bytes,
+        )
     }
 
     fn reserve(&mut self, amount: u64) -> Result<()> {

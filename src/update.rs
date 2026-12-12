@@ -1,10 +1,7 @@
 //! User-run release update check and verified native archive installation.
 //! Contacts GitHub Releases only when invoked by the user. Never runs in the
 //! background, sends no telemetry, and writes no log files.
-use crate::{
-    Error, Result,
-    buffers::{APPLICATION_READ_BYTES, TLS_INPUT_BYTES, TLS_OUTPUT_BYTES},
-};
+use crate::{Error, Result, buffers::APPLICATION_READ_BYTES};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 use std::cmp::Ordering;
@@ -14,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(not(windows))]
 use std::process::Stdio;
-use std::time::Duration;
 use tempfile::Builder as TempBuilder;
 use url::Url;
 use uuid::Uuid;
@@ -256,32 +252,15 @@ struct GitHubRelease {
 
 pub(crate) struct ReleaseHttp {
     agent: ureq::Agent,
-    user_agent: String,
     test_origin: Option<String>,
 }
 
 impl ReleaseHttp {
-    pub(crate) fn new(version: &str) -> Self {
-        Self {
-            agent: ureq::Agent::config_builder()
-                .max_redirects(0)
-                .http_status_as_error(false)
-                .timeout_global(Some(Duration::from_secs(120)))
-                .input_buffer_size(TLS_INPUT_BYTES)
-                .output_buffer_size(TLS_OUTPUT_BYTES)
-                .accept_encoding("")
-                .build()
-                .new_agent(),
-            user_agent: format!("modelprepper/{version}"),
-            test_origin: None,
-        }
-    }
-
     #[cfg(test)]
-    pub(crate) fn fixture(origin: &str, version: &str) -> Self {
+    pub(crate) fn fixture(origin: &str, _version: &str) -> Self {
         Self {
             test_origin: Some(origin.to_owned()),
-            ..Self::new(version)
+            agent: crate::network::agent(None, 120),
         }
     }
 
@@ -293,7 +272,6 @@ impl ReleaseHttp {
             let mut request = self
                 .agent
                 .get(current.as_str())
-                .header("User-Agent", &self.user_agent)
                 .header("Accept-Encoding", "identity");
             if let Some(accept) = accept {
                 request = request.header("Accept", accept);
@@ -448,6 +426,10 @@ fn validate_release_url(url: &Url, test_origin: Option<&str>) -> Result<()> {
 }
 
 pub fn run_update(options: &UpdateOptions) -> Result<UpdateReport> {
+    run_routed(options, None)
+}
+
+pub(crate) fn run_routed(options: &UpdateOptions, proxy: Option<&str>) -> Result<UpdateReport> {
     let current_version = env!("CARGO_PKG_VERSION");
     let current_exe = std::env::current_exe()
         .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
@@ -456,7 +438,10 @@ pub fn run_update(options: &UpdateOptions) -> Result<UpdateReport> {
         .map_err(|error| Error::new("untrusted_url", error.to_string()))?;
     let download_base = Url::parse(DEFAULT_DOWNLOAD_BASE)
         .map_err(|error| Error::new("untrusted_url", error.to_string()))?;
-    let http = ReleaseHttp::new(current_version);
+    let http = ReleaseHttp {
+        agent: crate::network::agent(crate::network::route(proxy)?, 120),
+        test_origin: None,
+    };
     let mut confirm = |prompt: &str| prompt_terminal_confirmation(prompt);
     run_update_with(
         options,

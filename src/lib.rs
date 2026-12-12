@@ -14,6 +14,7 @@ pub mod integrity;
 pub mod inventory;
 pub mod kit;
 pub mod licenses;
+mod network;
 pub mod plan;
 mod present;
 mod readiness;

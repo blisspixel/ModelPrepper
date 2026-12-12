@@ -141,7 +141,7 @@ pub fn propose(
         let catalog = open_catalog(config, false)?;
         destination(&catalog, config)?
     }; // Never hold the writer lock during publisher requests.
-    let resolved = crate::hub::resolve(repo, revision)?;
+    let resolved = crate::hub::resolve_routed(repo, revision, config.proxy())?;
     let catalog = open_catalog(config, false)?;
     let current = destination(&catalog, config)?;
     if original.0 != current.0 || original.1 != current.1 {

@@ -108,11 +108,11 @@ pub fn run_watches(config: &Config, stage: &Path) -> Result<WatchReport> {
         ));
     }
     let kernel = crate::buffers::measure_kernel_socket_buffers()?;
-    let http = crate::http::Http::default();
+    let http = crate::http::Http::routed(config.proxy())?;
     run_with(
         config,
         stage,
-        crate::hub::resolve,
+        |repo, revision| crate::hub::resolve_with(&http, "https://huggingface.co", repo, revision),
         &WatchIo {
             now,
             http: &http,

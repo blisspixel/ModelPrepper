@@ -16,6 +16,14 @@ Every command that takes `--config` defaults to `MODELPREPPER_CONFIG`, else `%AP
 
 Offline previews record catalog and volume paths as provided. Vault commands resolve relative paths against the canonical configuration file's directory. Overlap is compared after that resolution. ASCII case and a Windows verbatim prefix do not make one directory into two, including when a configured path does not exist yet. Init creates bundled SQLite and volume identities; status measures free space only for a matching mounted volume. Neither command mounts disks.
 
+## Network routing
+
+The native CLI uses one routing policy for publisher metadata, evidence files, ranged transfers, redirects and GitHub release checks and downloads. `[network] proxy` takes precedence. Otherwise the first nonempty value wins in the following order, `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, `all_proxy`, `HTTP_PROXY`, `http_proxy`. A configured route ignores `NO_PROXY` and never retries directly. The proxy host itself can require local DNS. HTTP CONNECT, HTTPS CONNECT and `socks5h` delegate the target hostname to the proxy. Proxy credentials, paths, query strings and fragments are unsupported. Requests use the fixed client name `ModelPrepper`. Redirects still require an allowed HTTPS destination.
+
+Standalone `resolve`, `verify-local --repo` and `update` accept `--config` and can run before a default configuration exists. A path supplied explicitly or via `MODELPREPPER_CONFIG` must be readable. Invalid proxy settings fail with `invalid_proxy` without disclosing the URL. An invalid environment route does not prevent offline status or recovery. The route is outside the review policy digest and cannot create a grant.
+
+`status` reports `network_route` as `direct`, `proxy`, `socks5h` or `blocked`. This describes the current process configuration. It does not test connectivity or anonymity. The standalone shell and PowerShell installers run before the CLI and use their own networking. Use [offline installation](installation.md) to avoid installer traffic.
+
 ## Implemented inventory
 
 [tests/fixtures/inventory.json](../tests/fixtures/inventory.json) is synthetic, not captured publisher evidence.

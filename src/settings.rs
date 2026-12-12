@@ -468,6 +468,14 @@ pub fn view(config_path: &Path, located: &Config, stored_bytes: Option<u64>) -> 
             ),
         },
         Setting {
+            group: "Network",
+            key: None,
+            label: "network route",
+            value: crate::network::label(located.proxy()).into(),
+            default: None,
+            note: Some("from [network] proxy or the environment of this process".into()),
+        },
+        Setting {
             group: "Retention",
             key: None,
             label: "retention",

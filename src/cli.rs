@@ -158,6 +158,9 @@ pub enum SetupCommand {
     },
     /// Check GitHub Releases or install a verified native update.
     Update {
+        /// Read network routing from this vault configuration.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Check for a release without downloading or modifying the binary.
         #[arg(long)]
         check: bool,
@@ -175,6 +178,9 @@ pub enum SetupCommand {
 pub enum ReviewCommand {
     /// Resolve a public model to a pinned commit and inspect its license evidence.
     Resolve {
+        /// Read network routing from this vault configuration.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Hugging Face repository id or official hub URL.
         #[arg(long)]
         repo: String,
@@ -608,6 +614,22 @@ pub enum DecisionChoice {
     Reject,
 }
 
+// Standalone commands work before setup. A named config must exist, and
+// unreadable defaults must not silently turn a proxy into a direct route.
+fn network_proxy(path: Option<PathBuf>) -> Result<Option<String>> {
+    let required = path.is_some()
+        || std::env::var_os(crate::settings::CONFIG_ENV).is_some_and(|v| !v.is_empty());
+    let path = path.unwrap_or_else(crate::settings::default_config_path);
+    if !required
+        && (!path.is_absolute()
+            || std::fs::symlink_metadata(&path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+    {
+        return Ok(None);
+    }
+    Ok(Config::parse(&read_text(&path)?)?.network.map(|n| n.proxy))
+}
+
 fn located_config(path: &Path) -> Result<Config> {
     crate::vault::locate(&Config::parse(&read_text(path)?)?, path)
 }
@@ -739,21 +761,30 @@ pub(crate) fn execute_with(
             })
         }
         Command::Setup(SetupCommand::Update {
+            config,
             check,
             yes,
             version,
         }) => {
-            let report = crate::update::run_update(&crate::update::UpdateOptions {
-                check,
-                yes,
-                version,
-            })?;
+            let report = crate::update::run_routed(
+                &crate::update::UpdateOptions {
+                    check,
+                    yes,
+                    version,
+                },
+                network_proxy(config)?.as_deref(),
+            )?;
             show(&view, &report, true, |report| {
                 crate::present::render_update(report, view.color, view.columns)
             })
         }
-        Command::Review(ReviewCommand::Resolve { repo, revision }) => {
-            let resolved = crate::hub::resolve(&repo, &revision)?;
+        Command::Review(ReviewCommand::Resolve {
+            config,
+            repo,
+            revision,
+        }) => {
+            let resolved =
+                crate::hub::resolve_routed(&repo, &revision, network_proxy(config)?.as_deref())?;
             show(&view, &resolved, true, |resolved| {
                 crate::present::render_resolution(resolved, view.color, view.columns)
             })
@@ -1156,7 +1187,11 @@ fn verify_local(
         let review = crate::vault::show_proposal(&located_config(&config)?, &plan)?.review;
         (review.inventory, Some(review.selected_files))
     } else if let Some(repo) = repo {
-        (crate::hub::resolve(&repo, &revision)?.inventory, None)
+        (
+            crate::hub::resolve_routed(&repo, &revision, network_proxy(config)?.as_deref())?
+                .inventory,
+            None,
+        )
     } else {
         return Err(Error::new(
             "invalid_usage",

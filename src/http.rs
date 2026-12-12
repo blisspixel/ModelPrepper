@@ -4,11 +4,8 @@
 //! when the refreshed request redirects to it. A 401 or 403 is classified before
 //! content encoding. A body that may be stored must use identity encoding,
 //! matched in any letter case.
-use crate::{
-    Error, Result,
-    buffers::{TLS_INPUT_BYTES, TLS_OUTPUT_BYTES},
-};
-use std::{io::Read, time::Duration};
+use crate::{Error, Result};
+use std::io::Read;
 use url::Url;
 
 pub struct Http {
@@ -17,27 +14,24 @@ pub struct Http {
     test_origin: Option<String>,
 }
 
+#[cfg(test)]
 impl Default for Http {
     fn default() -> Self {
         Self {
-            agent: ureq::Agent::config_builder()
-                .max_redirects(0)
-                .http_status_as_error(false)
-                .timeout_global(Some(Duration::from_secs(60)))
-                .input_buffer_size(TLS_INPUT_BYTES)
-                .output_buffer_size(TLS_OUTPUT_BYTES)
-                // Empty disables ureq's automatic Accept-Encoding. A ranged
-                // request must not send that header. An unscoped request sets
-                // identity itself.
-                .accept_encoding("")
-                .build()
-                .new_agent(),
+            agent: crate::network::agent(None, 60),
             test_origin: None,
         }
     }
 }
 
 impl Http {
+    pub(crate) fn routed(proxy: Option<&str>) -> Result<Self> {
+        Ok(Self {
+            agent: crate::network::agent(crate::network::route(proxy)?, 60),
+            test_origin: None,
+        })
+    }
+
     pub fn get(&self, url: &Url, limit: u64) -> Result<Vec<u8>> {
         let mut response = self.open(url, None).map_err(source_status_for_rejected)?;
         let status = response.status().as_u16();
