@@ -8,9 +8,13 @@ allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "CDLA-Permis
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
-# Ring and UUID use different maintained getrandom APIs. Neither is replaced
-# merely to deduplicate a small OS randomness adapter.
-skip = [{ name = "getrandom", version = "0.2" }]
+# Hold, expires 2027-03-12: fs4 and volume-kind use windows-sys 0.101 while
+# rustix, tempfile, socket2 and terminal_size still use 0.61. Remove these
+# skips once they move. Tracked in the repository issue on this hold.
+skip = [
+  { name = "windows-sys", version = "0.61" },
+  { name = "windows-link", version = "0.2" },
+]
 
 [sources]
 unknown-registry = "deny"

@@ -23,9 +23,7 @@ updates:
           - "minor"
           - "patch"
   - package-ecosystem: "cargo"
-    directories:
-      - "/"
-      - "/crates/volume-kind"
+    directory: "/"
     schedule:
       interval: "cron"
       cronjob: "23 3 * * *"
