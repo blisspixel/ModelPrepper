@@ -101,17 +101,81 @@ pub(crate) fn adopt_stopping(
     let volume_label = volume.label.clone();
     let repo = inventory.source.repo_id.clone();
     let revision = inventory.source.resolved_revision.clone();
-    let published = publish_dir(&volume_path, &repo, &revision);
+    let legacy = relative_dir(&repo, &revision);
     let staging_root = volume_path.join(".modelprepper-adopt");
     let staging = staging_root.join(plan_id);
     let journal = staging_root.join(format!("{plan_id}.json"));
     // create_dir_all and rename follow a directory junction. Reject one at
     // preserved or the staging directory before either call can leave the volume.
-    check_path(&published)?;
+    check_path(&volume_path.join(&legacy))?;
     check_path(&staging)?;
     check_path(&journal)?;
     let source = checked_source(config, source)?;
 
+    // A move retry can start after some source files were already removed.
+    // Only an existing custody row can select the legacy revision directory.
+    let previous = super::restore::load_custody(&catalog, plan_id)?;
+    let conflict = || {
+        Error::new(
+            "destination_conflict",
+            "the destination does not match this local adoption",
+        )
+    };
+    let selection_path = |report: &Verification| {
+        let paths: Vec<_> = report.selected.iter().map(String::as_str).collect();
+        selection_relative_dir(&repo, &revision, &selection_id(&inventory.layout, &paths))
+    };
+    let (relative, fresh) = if let Some(row) = &previous {
+        let relative = &row.relative;
+        if row.provenance != PROVENANCE_LOCAL_UPSTREAM
+            || row.volume_label != volume_label
+            || row.repo != repo
+            || row.revision != revision
+            || !valid_relative_dir(&repo, &revision, relative)
+        {
+            return Err(conflict());
+        }
+        (relative.clone(), None)
+    } else {
+        for item in &evidence {
+            let mismatch = || {
+                Error::new(
+                    "evidence_mismatch",
+                    format!("{} does not match captured license evidence", item.path),
+                )
+            };
+            let size = item.text.len() as u64;
+            let meta = verify::metadata_nofollow(&source, &item.path)?.ok_or_else(mismatch)?;
+            if !meta.is_file() || meta.len() != size {
+                return Err(mismatch());
+            }
+            let input =
+                File::open(verify::local_path(&source, &item.path)).map_err(|_| mismatch())?;
+            let hashed =
+                hash_exact(input, size, HashAlgorithm::Sha256, |_| {}).map_err(|_| mismatch())?;
+            if hashed.sha256 != item.sha256 {
+                return Err(Error::new(
+                    "evidence_mismatch",
+                    format!("{} does not match captured license evidence", item.path),
+                ));
+            }
+        }
+
+        let verification = {
+            let mut verifying = |path: &str, done, total| progress("verifying", path, done, total);
+            verify::verify_selection(&inventory, &source, &admit, &mut verifying)?
+        };
+        check_destination()?;
+        if !verification.ok {
+            rollback(&staging, &journal);
+            return Ok(Outcome::Mismatch(verification));
+        }
+        verify::require_weight(&inventory, &verification)
+            .inspect_err(|_| rollback(&staging, &journal))?;
+        (selection_path(&verification), Some(verification))
+    };
+    let published = volume_path.join(&relative);
+    check_path(&published)?;
     if published.exists() {
         let mut verifying = |path: &str, done, total| progress("verifying", path, done, total);
         let check = verify::verify_selection(&inventory, &published, &admit, &mut verifying)?;
@@ -125,15 +189,24 @@ pub(crate) fn adopt_stopping(
             ));
         }
         verify::require_weight(&inventory, &check)?;
+        if let Some(verified) = &fresh
+            && (check.files.iter().any(|f| f.status == "extra")
+                || verified.selected != check.selected)
+        {
+            return Err(conflict());
+        }
         let chosen = verify::selected_sources(&inventory, &check)?;
         let manifest = manifest_from_tree(&published, &chosen)?;
         check_destination()?;
-        match recorded_manifest(&catalog, plan_id)? {
-            Some(stored) if stored != manifest => {
+        match previous {
+            Some(row) if row.manifest != manifest => {
                 return Err(Error::new(
                     "destination_conflict",
                     "published copy does not match its recorded custody manifest",
                 ));
+            }
+            Some(_) if relative != legacy && selection_path(&check) != relative => {
+                return Err(conflict());
             }
             Some(_) => {}
             None => record(
@@ -142,7 +215,7 @@ pub(crate) fn adopt_stopping(
                 &repo,
                 &revision,
                 &volume_label,
-                &relative_dir(&repo, &revision),
+                &relative,
                 &manifest,
             )?,
         }
@@ -163,40 +236,7 @@ pub(crate) fn adopt_stopping(
         ));
     }
 
-    for item in &evidence {
-        let mismatch = || {
-            Error::new(
-                "evidence_mismatch",
-                format!("{} does not match captured license evidence", item.path),
-            )
-        };
-        let size = item.text.len() as u64;
-        let meta = verify::metadata_nofollow(&source, &item.path)?.ok_or_else(mismatch)?;
-        if !meta.is_file() || meta.len() != size {
-            return Err(mismatch());
-        }
-        let input = File::open(verify::local_path(&source, &item.path)).map_err(|_| mismatch())?;
-        let hashed =
-            hash_exact(input, size, HashAlgorithm::Sha256, |_| {}).map_err(|_| mismatch())?;
-        if hashed.sha256 != item.sha256 {
-            return Err(Error::new(
-                "evidence_mismatch",
-                format!("{} does not match captured license evidence", item.path),
-            ));
-        }
-    }
-
-    let verification = {
-        let mut verifying = |path: &str, done, total| progress("verifying", path, done, total);
-        verify::verify_selection(&inventory, &source, &admit, &mut verifying)?
-    };
-    check_destination()?;
-    if !verification.ok {
-        rollback(&staging, &journal);
-        return Ok(Outcome::Mismatch(verification));
-    }
-    verify::require_weight(&inventory, &verification)
-        .inspect_err(|_| rollback(&staging, &journal))?;
+    let verification = fresh.ok_or_else(conflict)?;
     let chosen = verify::selected_sources(&inventory, &verification)?;
     super::seal::check_bundle_paths(chosen.iter().map(|file| file.path.as_str()))?;
     let excluded = verification.excluded.clone();
@@ -269,7 +309,7 @@ pub(crate) fn adopt_stopping(
         &repo,
         &revision,
         &volume_label,
-        &relative_dir(&repo, &revision),
+        &relative,
         &manifest,
     )?;
     let _ = fs::remove_file(&journal);
