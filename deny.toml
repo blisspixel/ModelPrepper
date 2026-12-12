@@ -10,7 +10,7 @@ multiple-versions = "deny"
 wildcards = "deny"
 # Hold, expires 2027-03-12: fs4 and volume-kind use windows-sys 0.101 while
 # rustix, tempfile, socket2 and terminal_size still use 0.61. Remove these
-# skips once they move. Tracked in the repository issue on this hold.
+# skips once they move. Tracked in issue #148.
 skip = [
   { name = "windows-sys", version = "0.61" },
   { name = "windows-link", version = "0.2" },
