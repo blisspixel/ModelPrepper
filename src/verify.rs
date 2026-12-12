@@ -32,9 +32,13 @@ pub struct VerifiedFile {
     pub status: &'static str,
 }
 
-pub fn verify_tree(
+/// Verifies only the files `admit` accepts, so adoption copies exactly the set a
+/// fetch of the same plan would seal. A rejected file is never opened; it is
+/// reported as excluded, even when the inventory marks it required.
+pub fn verify_selection(
     inventory: &Inventory,
     root: &Path,
+    admit: &dyn Fn(&SourceFile) -> bool,
     progress: &mut dyn FnMut(&str, u64, u64),
 ) -> Result<Verification> {
     inventory.validate()?;
@@ -59,6 +63,15 @@ pub fn verify_tree(
             files.push(VerifiedFile {
                 path: file.path.clone(),
                 status: "untrusted_code_excluded",
+            });
+            continue;
+        }
+        if !admit(file) {
+            // Outside the selected set: not opened, hashed, copied, or sealed.
+            excluded.push(file.path.clone());
+            files.push(VerifiedFile {
+                path: file.path.clone(),
+                status: "not_selected",
             });
             continue;
         }
@@ -265,6 +278,15 @@ mod tests {
     use crate::inventory::{EvidenceStatus, LicenseEvidence, Source, UpstreamHash};
     use std::io::Read;
     use tempfile::TempDir;
+
+    /// Hash checks below are independent of profile admission, which has its own test.
+    fn verify_tree(
+        inventory: &Inventory,
+        root: &Path,
+        progress: &mut dyn FnMut(&str, u64, u64),
+    ) -> Result<Verification> {
+        verify_selection(inventory, root, &|_| true, progress)
+    }
 
     fn inventory(files: Vec<SourceFile>) -> Inventory {
         Inventory {

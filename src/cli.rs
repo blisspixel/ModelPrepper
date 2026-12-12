@@ -1136,13 +1136,14 @@ fn verify_local(
     revision: String,
     path: PathBuf,
 ) -> Result<CommandOutput> {
-    let inventory = if let Some(plan) = plan {
+    // With a saved review, verify exactly its selected set, as adopt does.
+    // With --repo, verify what the default fetch profile would select.
+    let (inventory, planned) = if let Some(plan) = plan {
         let config = config.unwrap_or_else(crate::settings::default_config_path);
-        crate::vault::show_proposal(&located_config(&config)?, &plan)?
-            .review
-            .inventory
+        let review = crate::vault::show_proposal(&located_config(&config)?, &plan)?.review;
+        (review.inventory, Some(review.selected_files))
     } else if let Some(repo) = repo {
-        crate::hub::resolve(&repo, &revision)?.inventory
+        (crate::hub::resolve(&repo, &revision)?.inventory, None)
     } else {
         return Err(Error::new(
             "invalid_usage",
@@ -1155,9 +1156,14 @@ fn verify_local(
         view.columns,
         inventory.files.len(),
     );
-    let report = crate::verify::verify_tree(&inventory, &path, &mut |file, done, total| {
-        progress.update("verifying", file, done, total);
-    })?;
+    let admit = |file: &crate::inventory::SourceFile| match &planned {
+        Some(selected) => selected.iter().any(|chosen| chosen.path == file.path),
+        None => crate::plan::admitted(file),
+    };
+    let report =
+        crate::verify::verify_selection(&inventory, &path, &admit, &mut |file, done, total| {
+            progress.update("verifying", file, done, total);
+        })?;
     show(view, &report, report.ok, |report| {
         crate::present::render_verification(report, view.color, view.columns)
     })

@@ -386,7 +386,7 @@ fn build_selected_gguf(
     })
 }
 
-fn admitted(file: &SourceFile) -> bool {
+pub(crate) fn admitted(file: &SourceFile) -> bool {
     let path = file.path.to_ascii_lowercase();
     let name = path.rsplit('/').next().unwrap_or_default();
     let extension = name.rsplit_once('.').map_or("", |(_, ext)| ext);
@@ -420,7 +420,7 @@ fn admitted(file: &SourceFile) -> bool {
         }
         Role::Documentation => extension == "md",
         // The resolver assigns this role only to an explicit list of terms filenames.
-        Role::Policy => matches!(extension, "" | "md" | "txt"),
+        Role::Policy => is_root_policy(file),
         // Untrusted repository code is never selected, under any profile.
         Role::Other | Role::Projector | Role::RepositoryCode => false,
     }
@@ -602,6 +602,12 @@ fn resolve_gguf_selection(inventory: &Inventory, requested: &[String]) -> Resolv
     }
 }
 
+/// A terms file is admitted only at the root and only under an explicit name,
+/// whatever role a local inventory claims.
+fn is_root_policy(file: &SourceFile) -> bool {
+    !file.path.contains(['/', '\\']) && crate::hub::is_policy_name(&file.path.to_ascii_lowercase())
+}
+
 fn is_gguf_candidate(file: &SourceFile) -> bool {
     !file.path.starts_with('/')
         && !file.path.split(['/', '\\']).any(|part| part == "..")
@@ -609,10 +615,11 @@ fn is_gguf_candidate(file: &SourceFile) -> bool {
         && matches!(file.role, Role::Weight | Role::Projector)
 }
 
-/// License, notice, and publisher terms (`Role::Policy`) bytes travel with a
-/// successful GGUF selection. The operator cannot name them with `--select`.
-/// Safe nested `Role::License` and `Role::Notice` paths verified by the resolver travel as well, while the
-/// `Role::Other` fallback stays root-only.
+/// License, notice, and root publisher terms (`Role::Policy`) bytes travel with
+/// a successful GGUF selection. The operator cannot name them with `--select`.
+/// Safe nested `Role::License` and `Role::Notice` paths verified by the
+/// resolver travel as well, while terms and the `Role::Other` fallback stay
+/// root-only.
 fn is_carried_rights(file: &SourceFile) -> bool {
     if file.path.starts_with('/')
         || file.path.contains('\\')
@@ -620,8 +627,11 @@ fn is_carried_rights(file: &SourceFile) -> bool {
     {
         return false;
     }
-    if matches!(file.role, Role::License | Role::Notice | Role::Policy) {
+    if matches!(file.role, Role::License | Role::Notice) {
         return true;
+    }
+    if file.role == Role::Policy {
+        return is_root_policy(file);
     }
     if file.path.contains('/') {
         return false;

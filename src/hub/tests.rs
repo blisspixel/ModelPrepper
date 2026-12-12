@@ -874,7 +874,13 @@ fn a_complete_code_free_tokenizer_directory_admits_a_code_tokenizer_release() {
     for (path, bytes) in complete_compat() {
         std::fs::write(dir.path().join("tokenizer-compat").join(path), bytes).unwrap();
     }
-    let report = crate::verify::verify_tree(inventory, dir.path(), &mut |_, _, _| {}).unwrap();
+    let report = crate::verify::verify_selection(
+        inventory,
+        dir.path(),
+        &crate::plan::admitted,
+        &mut |_, _, _| {},
+    )
+    .unwrap();
     assert!(report.ok, "{report:?}");
     assert!(
         report

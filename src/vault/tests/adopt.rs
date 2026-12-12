@@ -1061,3 +1061,100 @@ fn a_local_adoption_recovers_from_its_replica_with_its_original_provenance() {
     );
     assert!(verify_sealed(&config, &plan).unwrap().matched);
 }
+
+/// Adoption copies exactly the review's selected set, the set a fetch of the same
+/// plan seals. Pickle weights, repository code, and native libraries in the
+/// source folder are never opened or copied and are reported as excluded.
+#[test]
+fn adoption_copies_only_the_planned_set_and_excludes_pickle_and_code() {
+    let (_dir, config) = setup();
+    let mut sample = sample(true);
+    let unselected: [(&str, &[u8], Role); 5] = [
+        ("pytorch_model.bin", b"pickle", Role::Other),
+        ("training_args.pt", b"pickle", Role::Other),
+        ("configuration_x.py", b"import os\n", Role::Other),
+        ("kernel.so", b"\x7fELF", Role::Other),
+        ("scripts/RUN.PY", b"import os\n", Role::RepositoryCode),
+    ];
+    fs::create_dir(sample.download.join("scripts")).unwrap();
+    for (path, bytes, role) in unselected {
+        fs::write(sample.download.join(path), bytes).unwrap();
+        let mut file = source_file(path, bytes, role, HashAlgorithm::GitSha1);
+        file.required = false;
+        sample.inventory.files.push(file);
+    }
+    sample.inventory.files.sort_by(|a, b| a.path.cmp(&b.path));
+    let plan = stored(&config, &sample);
+    let review = crate::vault::show_proposal(&config, &plan).unwrap().review;
+    let mut planned: Vec<String> = review
+        .selected_files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect();
+    planned.sort();
+    assert_eq!(planned, ["LICENSE", "config.json", "model.safetensors"]);
+    let Outcome::Recorded(adopted) = adopt(
+        &config,
+        &plan,
+        &sample.download,
+        false,
+        &mut |_, _, _, _| {},
+    )
+    .unwrap() else {
+        panic!("expected adoption");
+    };
+    for (path, _, _) in unselected {
+        assert!(!adopted.path.join(path).exists(), "{path} was copied");
+        assert!(adopted.excluded.iter().any(|item| item == path), "{path}");
+        assert!(sample.download.join(path).exists());
+    }
+    assert!(!adopted.path.join("scripts").exists());
+    assert_eq!(adopted.file_count, planned.len());
+    let manifest: Vec<serde_json::Value> =
+        serde_json::from_str(&manifest_for(&config, &plan)).unwrap();
+    let mut recorded: Vec<String> = manifest
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap().to_owned())
+        .collect();
+    recorded.sort();
+    assert_eq!(recorded, planned);
+    let mut on_disk: Vec<String> = fs::read_dir(&adopted.path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "modelprepper-bundle.json")
+        .collect();
+    on_disk.sort();
+    assert_eq!(on_disk, planned);
+}
+
+/// A review whose plan selects no weight (here a GGUF release under the
+/// safetensors profile) is not adopted as a license-only copy.
+#[test]
+fn a_review_without_a_selected_weight_is_not_adopted() {
+    let (_dir, config) = setup();
+    let mut sample = sample(true);
+    fs::remove_file(sample.download.join("model.safetensors")).unwrap();
+    sample
+        .inventory
+        .files
+        .retain(|file| file.path != "model.safetensors");
+    fs::write(sample.download.join("model-Q4_K_M.gguf"), b"quant").unwrap();
+    sample.inventory.files.push(source_file(
+        "model-Q4_K_M.gguf",
+        b"quant",
+        Role::Weight,
+        HashAlgorithm::Sha256,
+    ));
+    let plan = stored(&config, &sample);
+    let error = adopt(
+        &config,
+        &plan,
+        &sample.download,
+        false,
+        &mut |_, _, _, _| {},
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "no_selected_weights");
+    assert!(status(&config).unwrap().preserved.is_empty());
+    assert!(sample.download.join("model-Q4_K_M.gguf").exists());
+}

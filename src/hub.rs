@@ -514,7 +514,7 @@ const POLICY_STEMS: [&str; 6] = [
     "acceptable-use-policy",
 ];
 
-fn is_policy_name(lowercase: &str) -> bool {
+pub(crate) fn is_policy_name(lowercase: &str) -> bool {
     let stem = lowercase
         .strip_suffix(".md")
         .or_else(|| lowercase.strip_suffix(".txt"))
