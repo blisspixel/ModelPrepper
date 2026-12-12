@@ -18,6 +18,12 @@ The utility does not bypass publisher gates or obtain unoffered private files. F
 
 A stored revision does not erase an order that applies to you. Archiving does not expand upstream rights.
 
+Laws and their enforcement change. Something lawful to download, keep, modify, run, or share today may not be tomorrow, and the reverse. ModelPrepper does not track legal changes for you and does not decide what is lawful where you are. Keeping your use lawful as rules change is your responsibility.
+
+## Third-party sources and sharing
+
+ModelPrepper does not transfer files over peer networks or share them with anyone; see [model sources](model-sources.md#out-of-scope-torrent-transfer-and-sharing). Its documentation names some third-party projects that list copies of models. Naming a project is not an endorsement, a statement that its listings are lawful or licensed for you, or advice to use it. If you obtain files from such a source, or use any other tool to share files, that is your decision and your responsibility, including the license terms, the law where you are, and what your network connection reveals about you. ModelPrepper only checks whether the bytes match the publisher identity it recorded.
+
 ## Preservation and execution
 
 The utility copies published artifacts. It does not remove safety training or execute arbitrary repository code during preservation.
