@@ -8,6 +8,8 @@
 
 ModelPrepper is a native command-line tool that keeps complete, verified copies of open-weight AI models on your own disks, so they stay usable if a publisher disappears, a host changes its terms, or access is restricted. It needs no account, sends no telemetry, and runs without Python, Docker, a GPU, or a server.
 
+![Two checkmarked disks in an open vault drawer guarded by a golden rattlesnake](docs/assets/vault-guardian.webp)
+
 ## Why
 
 This project holds that publishing and keeping code, mathematics, and model weights is free expression, and that people anywhere should be able to keep the tools they rely on without permission or surveillance. Access to knowledge has been cut off before, and pressure on open models is growing. Read the full stance, its history, and where things are headed in [why ModelPrepper exists](docs/why.md).
