@@ -55,6 +55,7 @@ impl Http {
         let mut rejected: Option<Url> = None;
         loop {
             validate_url(&current, self.test_origin.as_deref())?;
+            crate::network::announce(&self.agent, &current);
             let mut request = self.agent.get(current.as_str());
             if let Some((start, end)) = range {
                 // CloudFront can answer Range plus Accept-Encoding with HTTP 200.

@@ -27,7 +27,9 @@ Storage/transfer limits are configuration, not preallocated space. Init stays of
 
 ## Choose a network route
 
-This option applies to builds after v0.3.0. Use `modelprepper status` to see the route the current process would use. It does not connect to a server. A scheduled job may have different environment variables from your terminal. Put the route in the vault configuration when both should use the same proxy.
+Use `modelprepper status` to see the route the current process would use. It does not connect to a server. A scheduled job may have different environment variables from your terminal. Put the route in the vault configuration when both should use the same proxy.
+
+In a terminal you will see a line such as `Connecting to huggingface.co (direct)` before the first request to each host. A redirect can add a different host. These notices omit the model name, URL path and proxy address. They stay out of JSON and unattended logs. Other output can still include local paths and model names. See [privacy on disk](storage.md#privacy-on-disk).
 
 For a SOCKS proxy already listening locally on port 9050, add this table at the end of the TOML file.
 

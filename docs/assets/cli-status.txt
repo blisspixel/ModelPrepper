@@ -1,6 +1,6 @@
-ready  vault b2735b2c
+ready  vault c705e7e4
   network route  direct
   primary  mounted  tmpfs  4.3 GB (4.0 GiB) free
-  path  /var/tmp/modelprepper-demo-Q8F0NJ/models
+  path  /var/tmp/modelprepper-demo-co6JM7/models
   preserved  none yet
 next: modelprepper resolve --repo <org/model>

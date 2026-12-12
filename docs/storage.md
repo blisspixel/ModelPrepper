@@ -1,5 +1,23 @@
 # Storage
 
+## Privacy on disk
+
+Use encrypted storage for the catalog, the downloads folder, every models disk and each backup. ModelPrepper works with ordinary mounted files and never needs encryption keys. Check the protection of external drives separately. Keep recovery keys somewhere you can reach without the computer or an internet connection. See [FileVault on macOS](https://support.apple.com/guide/mac-help/mh11785/mac), [BitLocker on Windows](https://support.microsoft.com/en-us/windows/bitlocker-drive-encryption-76b92ac9-1040-48d6-9f5f-d14b3c5fa178) and [disk encryption on Ubuntu](https://documentation.ubuntu.com/security/security-features/storage/encryption-full-disk/).
+
+Run `settings` and `status` locally to identify the paths and attached disks. Both work offline. Treat the output as private. Even a model you decided against can appear in a saved review.
+
+| Location | What may remain |
+| --- | --- |
+| [Configuration file](contracts.md#implemented-configuration) | Watched repositories, selected files, storage paths and an optional proxy address. |
+| Catalog directory | SQLite database and sidecars, saved reviews, decisions, custody records, upstream events and stored collections. The writer lock belongs here too. |
+| Downloads folder and volume staging areas | Partial bytes, checkpoints, reservations and adoption journals. Check any explicit `--stage` path as well. |
+| Models disks and replicas | Identity markers, model files, licenses and bundle metadata. A catalog backup does not include those payloads. |
+| Other locations you chose | Catalog snapshots, collection exports, original source folders, redirected output and runtime recipes. Also check shell history, terminal scrollback, OS job logs, filesystem snapshots and host backups. |
+
+To retire an entire private test vault, first remove its schedule if you installed one, stop any separate service and wait for writers to exit. Check for shared directories and verify a restore of anything you want to keep. Removing the catalog loses saved reviews and grants. A local adoption without a recovery bundle cannot be rebuilt from the primary folder alone.
+
+Remove only that vault's dedicated files and directories, including its configuration, closed catalog and sidecars, staging data and any copies you deliberately want to discard. Review snapshots and exports separately. Removing the executable leaves these files in place. Ordinary deletion does not guarantee erasure on flash storage or in snapshots. For media disposal, follow the device and operating system guidance and [NIST media sanitization guidance](https://csrc.nist.gov/pubs/sp/800/88/r2/final). ModelPrepper has no secure wipe command.
+
 ## Paths and authority
 
 The active SQLite catalog lives on a local filesystem of the single writer host. A NAS can run the binary with its catalog on local storage and its bulk dataset as a volume. A desktop can keep its catalog local and write weights to SMB/NFS.

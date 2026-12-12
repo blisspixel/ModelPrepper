@@ -4,7 +4,8 @@ use crate::{
     Error, Result,
     buffers::{TLS_INPUT_BYTES, TLS_OUTPUT_BYTES},
 };
-use std::{ffi::OsString, time::Duration};
+use std::{cell::RefCell, collections::BTreeSet, ffi::OsString, io::Write, time::Duration};
+use url::Url;
 
 fn invalid() -> Error {
     Error::new(
@@ -70,11 +71,54 @@ pub(crate) fn route(explicit: Option<&str>) -> Result<Option<ureq::Proxy>> {
 }
 
 pub(crate) fn label(explicit: Option<&str>) -> &'static str {
-    match route(explicit) {
-        Ok(None) => "direct",
-        Ok(Some(p)) if p.protocol() == ureq::ProxyProtocol::Socks5h => "socks5h",
-        Ok(Some(_)) => "proxy",
-        Err(_) => "blocked",
+    route(explicit)
+        .as_ref()
+        .map_or("blocked", |proxy| route_label(proxy.as_ref()))
+}
+
+fn route_label(proxy: Option<&ureq::Proxy>) -> &'static str {
+    match proxy {
+        None => "direct",
+        Some(p) if p.protocol() == ureq::ProxyProtocol::Socks5h => "socks5h",
+        Some(_) => "proxy",
+    }
+}
+
+// Only interactive CLI calls opt in. A scoped list prevents range requests
+// from repeating the same notice while keeping separate CLI calls independent.
+type Destinations = BTreeSet<(&'static str, String)>;
+thread_local! {
+    static NOTICES: RefCell<Option<Destinations>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct Notices(Option<Destinations>);
+
+impl Notices {
+    pub(crate) fn begin(enabled: bool) -> Self {
+        Self(NOTICES.replace(enabled.then(Destinations::new)))
+    }
+}
+
+impl Drop for Notices {
+    fn drop(&mut self) {
+        NOTICES.replace(self.0.take());
+    }
+}
+
+fn notice(agent: &ureq::Agent, url: &Url) -> Option<String> {
+    NOTICES.with_borrow_mut(|state| {
+        let seen = state.as_mut()?;
+        let route = route_label(agent.config().proxy());
+        let host = url.host_str()?;
+        seen.insert((route, host.to_owned()))
+            .then(|| format!("Connecting to {host} ({route})"))
+    })
+}
+
+/// Called after URL validation and before sending the request or following a redirect.
+pub(crate) fn announce(agent: &ureq::Agent, url: &Url) {
+    if let Some(line) = notice(agent, url) {
+        let _ = writeln!(std::io::stderr().lock(), "{line}");
     }
 }
 
@@ -98,6 +142,33 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn notices_are_scoped_and_disclose_only_destination_and_route() {
+        let direct = agent(None, 5);
+        let proxy = agent(Some(parse("socks5h://private.invalid:9050").unwrap()), 5);
+        let url = Url::parse("https://github.com/private/model?signature=secret").unwrap();
+        assert_eq!(notice(&direct, &url), None);
+        {
+            let _scope = Notices::begin(true);
+            assert_eq!(
+                notice(&direct, &url).as_deref(),
+                Some("Connecting to github.com (direct)")
+            );
+            assert_eq!(notice(&direct, &url), None);
+            assert_eq!(
+                notice(&proxy, &url).as_deref(),
+                Some("Connecting to github.com (socks5h)")
+            );
+            let redirect =
+                Url::parse("https://release-assets.githubusercontent.com/file?secret").unwrap();
+            assert_eq!(
+                notice(&proxy, &redirect).as_deref(),
+                Some("Connecting to release-assets.githubusercontent.com (socks5h)")
+            );
+        }
+        assert_eq!(notice(&proxy, &url), None);
+    }
 
     #[test]
     fn explicit_route_wins_and_invalid_values_never_fall_through() {

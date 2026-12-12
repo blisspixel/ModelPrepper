@@ -18,6 +18,8 @@ Offline previews record catalog and volume paths as provided. Vault commands res
 
 ## Network routing
 
+When stderr is a terminal and neither `--quiet` nor `--json` is set, the CLI announces each destination hostname and route once per command. The notice follows URL validation and precedes the request, including the first request to a new redirect host. No path, query, credential or proxy address appears in this notice. It does not change stdout or the JSON error stream.
+
 The native CLI uses one routing policy for publisher metadata, evidence files, ranged transfers, redirects and GitHub release checks and downloads. `[network] proxy` takes precedence. Otherwise the first nonempty value wins in the following order, `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, `all_proxy`, `HTTP_PROXY`, `http_proxy`. A configured route ignores `NO_PROXY` and never retries directly. The proxy host itself can require local DNS. HTTP CONNECT, HTTPS CONNECT and `socks5h` delegate the target hostname to the proxy. Proxy credentials, paths, query strings and fragments are unsupported. Requests use the fixed client name `ModelPrepper`. Redirects still require an allowed HTTPS destination.
 
 Standalone `resolve`, `verify-local --repo` and `update` accept `--config` and can run before a default configuration exists. A path supplied explicitly or via `MODELPREPPER_CONFIG` must be readable. Invalid proxy settings fail with `invalid_proxy` without disclosing the URL. An invalid environment route does not prevent offline status or recovery. The route is outside the review policy digest and cannot create a grant.
