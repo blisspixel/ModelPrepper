@@ -434,7 +434,9 @@ fn packaging_refuses_to_replace_existing_release_asset(case: &Case) -> Result<()
         &case.root.join("release"),
     );
     ensure!(
-        again.as_ref().is_err_and(|e| e.contains("exists")),
+        again
+            .as_ref()
+            .is_err_and(|e| e.ends_with(crate::package::ALREADY_EXISTS)),
         "{again:?}"
     );
     ensure!(read(&case.archive)? == before);

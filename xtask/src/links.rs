@@ -160,7 +160,11 @@ fn percent_decode(text: &str) -> Option<String> {
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' {
+            // Exactly two hex digits, as decodeURIComponent requires.
             let pair = text.get(index + 1..index + 3)?;
+            if !pair.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
             out.push(u8::from_str_radix(pair, 16).ok()?);
             index += 3;
         } else {
@@ -211,11 +215,18 @@ mod tests {
             "{errors:?}"
         );
         assert!(errors[1].contains("invalid URL encoding"), "{errors:?}");
-        let root = fixture(&[("README.md", "[bad](%FF.md) [title](gone.md \"t\")")]);
+        let root = fixture(&[(
+            "README.md",
+            "[bad](%FF.md) [title](gone.md \"t\") [sign](%+1.md)",
+        )]);
         let errors = check_links(root.path()).unwrap();
         assert!(errors[0].contains("invalid URL encoding"), "{errors:?}");
         assert!(
             errors[1].contains("missing local target: gone.md"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[2].contains("invalid URL encoding: %+1.md"),
             "{errors:?}"
         );
     }

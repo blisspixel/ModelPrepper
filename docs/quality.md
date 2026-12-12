@@ -15,7 +15,7 @@ node --test tests/omarchy-presence.test.mjs
 
 rumdl 0.4.2 is the Markdown linter. Node 24 or newer is needed only for the optional Omarchy widget, which is JavaScript because Omarchy plugins are.
 
-The single CI workflow runs native checks on Linux x64/ARM64, macOS ARM64/Intel, and Windows x64, and documentation checks on Linux, macOS and Windows, with separate coverage and dependency jobs. Its aggregate Main checks job passes only when every required job succeeds. `cargo test --workspace` covers the xtask link checker, coverage gate, release packaging and assembly. Capture fingerprints and image/output hashes are checked without regenerating screenshots. External URLs and Markdown anchors are excluded from automatic link checking; reference-style links are not currently parsed. Online research links are reviewed during research rather than fetched on every CI run.
+The single CI workflow runs native checks on Linux x64/ARM64, macOS ARM64/Intel, and Windows x64, and documentation checks on Linux, macOS and Windows, with separate coverage and dependency jobs. Its aggregate Main checks job passes only when every required job succeeds. `cargo test --workspace` covers the xtask link checker, coverage gate, checksum and tag rules, archive writers, release assembly, and process deadlines. The link checker and the coverage gate each need 80% line and branch coverage on their own. Packaging itself is exercised by the installer run. Capture fingerprints and image/output hashes are checked without regenerating screenshots. External URLs and Markdown anchors are excluded from automatic link checking; reference-style links are not currently parsed. Online research links are reviewed during research rather than fetched on every CI run.
 
 Linux ARM64 CI uses the Ubuntu 26.04 runner. Intel macOS uses the [current standard macOS 26 runner](https://github.blog/changelog/2026-02-26-macos-26-is-now-generally-available-for-github-hosted-runners/); Apple Silicon uses `macos-latest`. The earlier Ubuntu 24.04 ARM64 trial passed Rust tests and the release build, but its host policy refused Bubblewrap loopback setup (`RTM_NEWADDR: Operation not permitted`). That is not a failed model transfer. The isolated handoff fixture remains required on the selected runner with its user, network and mount namespaces and dropped capabilities intact. An operator needs a host that permits that namespace setup to run this optional developer drill. The native application does not use Bubblewrap. See [Ubuntu namespace mediation](https://ubuntu.com/blog/ubuntu-23-10-restricted-unprivileged-user-namespaces).
 
@@ -37,6 +37,8 @@ Line and branch coverage use a separate pinned nightly toolchain because cargo-l
 ```text
 cargo +nightly-2026-11-09 llvm-cov --locked --branch --json --output-path target/coverage.json --ignore-filename-regex 'tests[\\/]' --fail-under-lines 80
 cargo xtask check-coverage target/coverage.json
+cargo +nightly-2026-11-09 llvm-cov --locked --branch --json --package xtask --output-path target/xtask-coverage.json
+cargo xtask check-coverage --file xtask/src/links.rs --file xtask/src/coverage.rs target/xtask-coverage.json
 ```
 
 Install cargo-llvm-cov 0.9.1 and the nightly llvm-tools-preview component for that development-only check. The gate requires real line and branch measurements of at least 80%; it rejects an empty branch report. Tests are excluded from the coverage denominator, while the entire owned src tree, including the CLI, remains included.

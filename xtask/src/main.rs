@@ -48,6 +48,9 @@ enum Command {
     CheckCoverage {
         #[arg(default_value = "target/coverage.json")]
         report: PathBuf,
+        /// Gate these source files (path suffixes) one by one instead of the totals.
+        #[arg(long = "file")]
+        files: Vec<String>,
     },
     /// Verify the systemd service and timer without installing them.
     CheckUnits {
@@ -91,7 +94,7 @@ fn main() -> ExitCode {
         Command::CheckLinks => links::main(root()),
         Command::CheckCaptures => captures::check(root()),
         Command::Capture => captures::capture(root()),
-        Command::CheckCoverage { report } => coverage::main(&report),
+        Command::CheckCoverage { report, files } => coverage::main(&report, &files),
         Command::CheckUnits { binary } => units::main(&binary),
         Command::TestContainer { image } => container::main(&image),
         Command::TestInstallers { binary } => installers::main(&binary),

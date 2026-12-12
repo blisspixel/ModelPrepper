@@ -132,6 +132,10 @@ jobs:
       - run: echo "$RUNNER_TEMP/modelprepper-tools/bin" >> "$GITHUB_PATH"
       - run: cargo +nightly-2026-11-09 llvm-cov --locked --branch --json --output-path target/coverage.json --ignore-filename-regex 'tests[\\/]' --fail-under-lines 80
       - run: cargo xtask check-coverage target/coverage.json
+      - name: Gate the link checker and coverage gate in the repository tooling
+        run: |
+          cargo +nightly-2026-11-09 llvm-cov --locked --branch --json --package xtask --output-path target/xtask-coverage.json
+          cargo xtask check-coverage --file xtask/src/links.rs --file xtask/src/coverage.rs target/xtask-coverage.json
       - name: Save coverage tools from main
         if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

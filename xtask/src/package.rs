@@ -14,6 +14,9 @@ use crate::{Result, io};
 /// The installers refuse a larger entry; packaging refuses it first.
 pub const ENTRY_LIMIT: u64 = 128 * 1024 * 1024;
 
+/// Reported only when the asset name is already taken, never for other failures.
+pub const ALREADY_EXISTS: &str = "release asset already exists; refusing to replace it";
+
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -161,10 +164,11 @@ pub fn package(binary: &Path, version: &str, output: &Path) -> Result<(PathBuf, 
         .create_new(true)
         .open(&archive)
         .map_err(|error| {
-            format!(
-                "{}: release asset exists or cannot be created: {error}",
-                archive.display()
-            )
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("{}: {ALREADY_EXISTS}", archive.display())
+            } else {
+                format!("{}: {error}", archive.display())
+            }
         })?;
     file.write_all(&bytes).map_err(io(archive.display()))?;
     file.sync_all().map_err(io(archive.display()))?;
