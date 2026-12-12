@@ -66,6 +66,10 @@ pub struct Plan {
     pub license_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gguf_candidates: Vec<GgufCandidate>,
+    /// Code-free tokenizer directory runtimes should use, when the root tokenizer
+    /// needs repository code. Omitted otherwise, so existing preview JSON stays stable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokenizer_directory: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -222,6 +226,7 @@ fn build_safetensors_plan(
         license_evidence_source: None,
         license_id: None,
         gguf_candidates: Vec::new(),
+        tokenizer_directory: inventory.tokenizer_directory.clone(),
     })
 }
 
@@ -377,10 +382,11 @@ fn build_selected_gguf(
         license_evidence_source: Some(license_source),
         license_id: Some(license_id),
         gguf_candidates: candidates,
+        tokenizer_directory: None,
     })
 }
 
-fn admitted(file: &SourceFile) -> bool {
+pub(crate) fn admitted(file: &SourceFile) -> bool {
     let path = file.path.to_ascii_lowercase();
     let name = path.rsplit('/').next().unwrap_or_default();
     let extension = name.rsplit_once('.').map_or("", |(_, ext)| ext);
@@ -413,7 +419,10 @@ fn admitted(file: &SourceFile) -> bool {
             matches!(name, "license" | "notice" | "copying") || matches!(extension, "txt" | "md")
         }
         Role::Documentation => extension == "md",
-        Role::Other | Role::Projector => false,
+        // The resolver assigns this role only to an explicit list of terms filenames.
+        Role::Policy => is_root_policy(file),
+        // Untrusted repository code is never selected, under any profile.
+        Role::Other | Role::Projector | Role::RepositoryCode => false,
     }
 }
 
@@ -593,6 +602,12 @@ fn resolve_gguf_selection(inventory: &Inventory, requested: &[String]) -> Resolv
     }
 }
 
+/// A terms file is admitted only at the root and only under an explicit name,
+/// whatever role a local inventory claims.
+fn is_root_policy(file: &SourceFile) -> bool {
+    !file.path.contains(['/', '\\']) && crate::hub::is_policy_name(&file.path.to_ascii_lowercase())
+}
+
 fn is_gguf_candidate(file: &SourceFile) -> bool {
     !file.path.starts_with('/')
         && !file.path.split(['/', '\\']).any(|part| part == "..")
@@ -600,10 +615,11 @@ fn is_gguf_candidate(file: &SourceFile) -> bool {
         && matches!(file.role, Role::Weight | Role::Projector)
 }
 
-/// License and notice bytes travel with a successful GGUF selection. The
-/// operator cannot name them with `--select`. Safe nested `Role::License` and
-/// `Role::Notice` paths verified by the resolver travel as well, while the
-/// `Role::Other` fallback stays root-only.
+/// License, notice, and root publisher terms (`Role::Policy`) bytes travel with
+/// a successful GGUF selection. The operator cannot name them with `--select`.
+/// Safe nested `Role::License` and `Role::Notice` paths verified by the
+/// resolver travel as well, while terms and the `Role::Other` fallback stay
+/// root-only.
 fn is_carried_rights(file: &SourceFile) -> bool {
     if file.path.starts_with('/')
         || file.path.contains('\\')
@@ -613,6 +629,9 @@ fn is_carried_rights(file: &SourceFile) -> bool {
     }
     if matches!(file.role, Role::License | Role::Notice) {
         return true;
+    }
+    if file.role == Role::Policy {
+        return is_root_policy(file);
     }
     if file.path.contains('/') {
         return false;
@@ -867,6 +886,7 @@ mod tests {
             },
             files,
             base,
+            tokenizer_directory: None,
         }
     }
 

@@ -28,6 +28,7 @@ fn fixture(config: &Config) -> Proposal {
             schema_version: 1,
             mode: "resolved_inventory",
             transfer_authorized: false,
+            terms_not_captured: Vec::new(),
             inventory,
             evidence,
         },

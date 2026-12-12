@@ -6,7 +6,7 @@ use super::{
 use crate::{
     Config, Error, Result,
     integrity::hash_exact,
-    inventory::{EvidenceStatus, HashAlgorithm, SourceFile},
+    inventory::{EvidenceStatus, HashAlgorithm, Role, SourceFile},
     verify::{self, Verification},
 };
 use serde::Serialize;
@@ -67,6 +67,10 @@ pub(crate) fn adopt_stopping(
     }
     let inventory = proposal.review.inventory.clone();
     let evidence = proposal.review.evidence.clone();
+    // Adoption copies exactly the files this review's plan would fetch. Pickle
+    // weights, repository code, and other unselected files are never opened.
+    let planned = proposal.review.selected_files.clone();
+    let admit = |file: &SourceFile| planned.iter().any(|chosen| chosen.path == file.path);
     if inventory.license.status != EvidenceStatus::Matched || inventory.license.paths.is_empty() {
         return Err(Error::new(
             "license_needs_review",
@@ -110,7 +114,7 @@ pub(crate) fn adopt_stopping(
 
     if published.exists() {
         let mut verifying = |path: &str, done, total| progress("verifying", path, done, total);
-        let check = verify::verify_tree(&inventory, &published, &mut verifying)?;
+        let check = verify::verify_selection(&inventory, &published, &admit, &mut verifying)?;
         if !check.ok {
             return Err(Error::new(
                 "destination_conflict",
@@ -183,7 +187,7 @@ pub(crate) fn adopt_stopping(
 
     let verification = {
         let mut verifying = |path: &str, done, total| progress("verifying", path, done, total);
-        verify::verify_tree(&inventory, &source, &mut verifying)?
+        verify::verify_selection(&inventory, &source, &admit, &mut verifying)?
     };
     check_destination()?;
     if !verification.ok {
@@ -191,6 +195,13 @@ pub(crate) fn adopt_stopping(
         return Ok(Outcome::Mismatch(verification));
     }
     let chosen = verify::selected_sources(&inventory, &verification)?;
+    if !chosen.iter().any(|file| file.role == Role::Weight) {
+        rollback(&staging, &journal);
+        return Err(Error::new(
+            "no_selected_weights",
+            "this review selects no weight file to adopt; its layout is not supported by the profile",
+        ));
+    }
     super::seal::check_bundle_paths(chosen.iter().map(|file| file.path.as_str()))?;
     let excluded = verification.excluded.clone();
 
@@ -221,7 +232,7 @@ pub(crate) fn adopt_stopping(
     }
     let staged = {
         let mut reverifying = |path: &str, done, total| progress("re-verifying", path, done, total);
-        verify::verify_tree(&inventory, &staging, &mut reverifying)?
+        verify::verify_selection(&inventory, &staging, &admit, &mut reverifying)?
     };
     check_destination()?;
     if !staged.ok {

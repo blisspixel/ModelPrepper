@@ -143,6 +143,61 @@ fn role_word(role: crate::inventory::Role) -> String {
         .unwrap_or_else(|| "other".into())
 }
 
+/// Terms files, the code-free tokenizer directory, and excluded repository code,
+/// shown apart from the license verdict. Empty for a release with none of them.
+fn terms_and_code_lines(
+    files: &[crate::inventory::SourceFile],
+    uncaptured: &[crate::hub::UncapturedTerms],
+    tokenizer_directory: Option<&str>,
+    show_code: bool,
+    columns: usize,
+) -> Vec<String> {
+    use crate::inventory::Role;
+    let mut lines = Vec::new();
+    let terms = files
+        .iter()
+        .filter(|file| file.role == Role::Policy)
+        .map(
+            |file| match uncaptured.iter().find(|item| item.path == file.path) {
+                Some(item) => format!("{} (text not captured: {})", file.path, item.reason),
+                None => file.path.clone(),
+            },
+        )
+        .collect::<Vec<_>>();
+    if !terms.is_empty() {
+        lines.push(field(
+            columns,
+            "terms",
+            &format!(
+                "{}  (publisher terms, kept, not license-matched)",
+                terms.join(", ")
+            ),
+        ));
+    }
+    if let Some(directory) = tokenizer_directory {
+        lines.push(field(
+            columns,
+            "tokenizer",
+            &format!("{directory}/  (code-free; runtimes use this, not the root tokenizer)"),
+        ));
+    }
+    let code = files
+        .iter()
+        .filter(|file| file.role == Role::RepositoryCode)
+        .count();
+    if show_code && code > 0 {
+        lines.push(field(
+            columns,
+            "code",
+            &format!(
+                "{} excluded, untrusted, never run",
+                plural(code, "repository code file", "repository code files")
+            ),
+        ));
+    }
+    lines
+}
+
 fn field(columns: usize, label: &str, value: &str) -> String {
     let safe_label = sanitize_terminal(label);
     let safe_value = sanitize_terminal(value);
@@ -739,6 +794,13 @@ pub fn render_resolution(resolved: &crate::hub::Resolution, color: bool, columns
             ),
         ),
     ];
+    lines.extend(terms_and_code_lines(
+        &resolved.inventory.files,
+        &resolved.terms_not_captured,
+        resolved.inventory.tokenizer_directory.as_deref(),
+        true,
+        columns,
+    ));
     let projectors = resolved
         .inventory
         .files
@@ -1748,6 +1810,13 @@ pub fn render_proposal(proposal: &crate::vault::Proposal, color: bool, columns: 
             ),
         ),
     ];
+    lines.extend(terms_and_code_lines(
+        &proposal.review.inventory.files,
+        &proposal.review.terms_not_captured,
+        proposal.review.inventory.tokenizer_directory.as_deref(),
+        true,
+        columns,
+    ));
     if !proposal.policy_current {
         lines.push(field(columns, "policy", "stale (config changed)"));
     }
@@ -1854,6 +1923,15 @@ pub fn render_plan(plan: &crate::plan::Plan, color: bool, columns: usize) -> Str
         ),
         field(columns, "blockers", &blockers),
     ];
+    lines.extend(terms_and_code_lines(
+        &plan.selected_files,
+        &[],
+        plan.tokenizer_directory.as_deref(),
+        // A plan's selected set never holds repository code; its paths are listed
+        // under excluded files instead.
+        false,
+        columns,
+    ));
     if let Some(representation) = &plan.representation {
         lines.push(field(columns, "representation", representation));
         lines.push(field(
@@ -2616,6 +2694,7 @@ mod tests {
             },
             files: Vec::new(),
             base: None,
+            tokenizer_directory: None,
         };
         let file = SourceFile {
             path: "model.safetensors".into(),
@@ -2646,6 +2725,7 @@ mod tests {
                         schema_version: 1,
                         mode: "resolution",
                         transfer_authorized: false,
+                        terms_not_captured: Vec::new(),
                         inventory: inventory(status),
                         evidence: Vec::new(),
                     },
@@ -2698,6 +2778,7 @@ mod tests {
                             policy_digest: "abc".into(),
                             inventory: inventory(lic_status),
                             evidence: Vec::new(),
+                            terms_not_captured: Vec::new(),
                             selected_files: vec![file.clone()],
                             excluded_files: Vec::new(),
                             payload_bytes: 5504,
@@ -2762,6 +2843,7 @@ mod tests {
                     license_evidence_source: None,
                     license_id: None,
                     gguf_candidates: Vec::new(),
+                    tokenizer_directory: None,
                 },
                 color,
                 columns,

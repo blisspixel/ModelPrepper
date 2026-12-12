@@ -807,6 +807,7 @@ mod tests {
             },
             files,
             base,
+            tokenizer_directory: None,
         }
     }
 

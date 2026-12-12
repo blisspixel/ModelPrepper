@@ -2,7 +2,7 @@
 use super::{Catalog, db, identities, open_catalog, report};
 use crate::{
     Config, Error, Inventory, Result, build_plan,
-    hub::{CapturedEvidence, Resolution},
+    hub::{CapturedEvidence, Resolution, UncapturedTerms},
     inventory::SourceFile,
     plan::{Blocker, digest},
     validation::validate_hex,
@@ -43,6 +43,10 @@ pub struct SourceReview {
     pub policy_digest: String,
     pub inventory: Inventory,
     pub evidence: Vec<CapturedEvidence>,
+    /// Terms files kept in the selection whose text was not captured. Omitted
+    /// when empty, so reviews without them keep their identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms_not_captured: Vec<UncapturedTerms>,
     pub selected_files: Vec<SourceFile>,
     pub excluded_files: Vec<String>,
     pub payload_bytes: u64,
@@ -155,6 +159,7 @@ pub(crate) fn save(
         policy_digest: preview.policy_digest,
         inventory: resolved.inventory,
         evidence: resolved.evidence,
+        terms_not_captured: resolved.terms_not_captured,
         selected_files: preview.selected_files,
         excluded_files: preview.excluded_files,
         payload_bytes: preview.payload_bytes,

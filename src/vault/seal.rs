@@ -76,6 +76,10 @@ struct BundleDocument {
     /// Absent on a seal written before provenance was stored in the bundle.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     provenance: String,
+    /// Code-free tokenizer directory runtimes should use. Present only when the
+    /// root tokenizer needs repository code, which is excluded and never run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tokenizer_directory: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,6 +87,18 @@ struct BundleDocument {
 struct BundleRights {
     license_id: String,
     status: String,
+    /// Publisher terms files kept beside the license. They are not license-matched
+    /// and do not change `status`. Omitted when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    policy_paths: Vec<String>,
+}
+
+/// What a bundle manifest lists besides its identity and rights verdict.
+pub(super) struct BundleContents<'a> {
+    pub(super) files: Vec<BundleFile>,
+    pub(super) excluded: &'a [String],
+    pub(super) policy_paths: Vec<String>,
+    pub(super) tokenizer_directory: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -136,6 +152,7 @@ struct Prepared {
     copy_root: PathBuf,
     reservation: PathBuf,
     layout: String,
+    tokenizer_directory: Option<String>,
 }
 
 /// Fetch one granted revision and seal it. The payload socket stays closed until the grant checks.
@@ -523,6 +540,7 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
         copy_root,
         reservation,
         layout,
+        tokenizer_directory: proposal.review.inventory.tokenizer_directory.clone(),
     })
 }
 
@@ -771,8 +789,12 @@ fn write_bundle(
         &prepared.source,
         &prepared.layout,
         &prepared.license_id,
-        files,
-        &prepared.excluded,
+        BundleContents {
+            files,
+            excluded: &prepared.excluded,
+            policy_paths: policy_paths(&prepared.selected),
+            tokenizer_directory: prepared.tokenizer_directory.clone(),
+        },
         PROVENANCE_RANGED_HTTPS,
     )?;
     let path = directory.join(BUNDLE_NAME);
@@ -781,13 +803,23 @@ fn write_bundle(
     Ok(())
 }
 
+/// Paths of the publisher terms files in a selected set, in path order.
+pub(super) fn policy_paths(files: &[SourceFile]) -> Vec<String> {
+    let mut paths = files
+        .iter()
+        .filter(|file| file.role == crate::inventory::Role::Policy)
+        .map(|file| file.path.clone())
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths
+}
+
 pub(super) fn encode_verified_bundle(
     plan_id: &str,
     source: &Source,
     profile: &str,
     license_id: &str,
-    files: Vec<BundleFile>,
-    excluded: &[String],
+    contents: BundleContents<'_>,
     provenance: &str,
 ) -> Result<Vec<u8>> {
     let document = BundleDocument {
@@ -798,11 +830,13 @@ pub(super) fn encode_verified_bundle(
         rights: BundleRights {
             license_id: license_id.into(),
             status: "matched".into(),
+            policy_paths: contents.policy_paths,
         },
-        files,
-        excluded: excluded.into(),
+        files: contents.files,
+        excluded: contents.excluded.into(),
         dependencies: Vec::new(),
         provenance: provenance.into(),
+        tokenizer_directory: contents.tokenizer_directory,
     };
     let mut bytes = serde_json::to_vec_pretty(&document)
         .map_err(|error| Error::new("output_failed", error.to_string()))?;

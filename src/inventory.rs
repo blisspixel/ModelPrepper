@@ -17,6 +17,12 @@ pub struct Inventory {
     /// so publisher-safetensors previews keep their existing plan id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<BaseDependency>,
+    /// Root-relative directory of the code-free tokenizer that runtimes should use.
+    /// Set only when the root tokenizer needs repository code and the resolver found
+    /// one complete code-free tokenizer directory. Omitted from identity bytes when
+    /// absent, so every other inventory keeps its existing plan id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokenizer_directory: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -104,6 +110,13 @@ pub enum Role {
     Other,
     /// Vision projector named beside a GGUF quant. It is not a main weight.
     Projector,
+    /// Publisher terms beside the license, such as `USAGE_POLICY` or `USE_POLICY.md`.
+    /// Captured and hashed like license evidence, never matched against a license
+    /// template, and never part of the license verdict.
+    Policy,
+    /// Repository source code (`.py`) of a release accepted through a code-free
+    /// tokenizer directory. Untrusted: never selected, copied, imported, or run.
+    RepositoryCode,
 }
 
 impl Inventory {
@@ -162,6 +175,25 @@ impl Inventory {
                 return Err(Error::new(
                     "invalid_inventory",
                     format!("license evidence path is not a license or notice file: {path:?}"),
+                ));
+            }
+        }
+        if let Some(directory) = &self.tokenizer_directory {
+            let named = |name: &str| {
+                self.files.iter().any(|file| {
+                    file.role == Role::Tokenizer
+                        && file.path.split_once('/') == Some((directory.as_str(), name))
+                })
+            };
+            if directory.is_empty()
+                || directory.contains(['/', '\\'])
+                || directory.starts_with('.')
+                || !named("tokenizer.json")
+                || !named("tokenizer_config.json")
+            {
+                return Err(Error::new(
+                    "invalid_inventory",
+                    "tokenizer_directory must name one root directory holding tokenizer.json and tokenizer_config.json",
                 ));
             }
         }

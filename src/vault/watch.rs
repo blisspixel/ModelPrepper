@@ -185,7 +185,7 @@ fn one_watch(
             "the revision is already sealed".to_owned()
         } else {
             format!(
-                "the revision is already preserved under plan {}; a settings change does not need a new copy",
+                "the same files of this commit are already preserved under plan {}; a new review of the same files does not need a new copy",
                 &held[..12]
             )
         };
