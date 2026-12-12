@@ -5,8 +5,48 @@ use super::{grant, open_catalog, review, seal, upstream};
 use crate::{Config, Error, Result, hub::Resolution, transfer::KernelSocketBuffers};
 use rusqlite::OptionalExtension;
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// One repository and requested revision, as stored.
+type SourceKey = (String, String);
+
+/// What one pass already learned about each source. Two watches of one
+/// repository and revision (an original and a quant) resolve once, and the
+/// upstream event is recorded or cleared once per pass.
+#[derive(Default)]
+struct Pass {
+    resolved: BTreeMap<SourceKey, std::result::Result<Resolution, (&'static str, String)>>,
+    recorded: BTreeMap<SourceKey, std::result::Result<u64, &'static str>>,
+    cleared: BTreeSet<SourceKey>,
+}
+
+impl Pass {
+    fn resolve(
+        &mut self,
+        key: &SourceKey,
+        watch: &crate::config::Watch,
+        resolve: &mut impl FnMut(&str, &str) -> Result<Resolution>,
+    ) -> Result<Resolution> {
+        if !self.resolved.contains_key(key) {
+            let outcome = resolve(&watch.repo_id, &watch.revision)
+                .map_err(|error| (error.code, error.message));
+            self.resolved.insert(key.clone(), outcome);
+        }
+        match &self.resolved[key] {
+            Ok(resolved) => Ok(Resolution {
+                schema_version: resolved.schema_version,
+                mode: resolved.mode,
+                transfer_authorized: resolved.transfer_authorized,
+                inventory: resolved.inventory.clone(),
+                evidence: resolved.evidence.clone(),
+                terms_not_captured: resolved.terms_not_captured.clone(),
+            }),
+            Err((code, message)) => Err(Error::new(code, message.clone())),
+        }
+    }
+}
 
 /// Injected clock and transfer client. Production measures the kernel once.
 pub(crate) struct WatchIo<'a> {
@@ -48,6 +88,13 @@ pub struct WatchEntry {
     pub upstream_event: Option<&'static str>,
     /// Local copies of this repository kept protected by that event. Null without one.
     pub protected_copies: Option<u64>,
+    /// The watch's own file profile, when it differs from the vault default or
+    /// names files. Absent for a default watch, so its output is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_profile: Option<String>,
+    /// GGUF paths the watch keeps. Absent when none are named.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub selection: Vec<String>,
 }
 
 pub fn run_watches(config: &Config, stage: &Path) -> Result<WatchReport> {
@@ -92,8 +139,12 @@ pub(crate) fn run_with(
     // Reject a bad stage before any watch contacts the publisher.
     let stage = seal::checked_stage(config, stage)?;
     let mut entries = Vec::with_capacity(config.watches.len());
+    let mut pass = Pass::default();
     for watch in &config.watches {
-        entries.push(one_watch(config, &stage, watch, &mut resolve, io)?);
+        let mut done = one_watch(config, &stage, watch, &mut resolve, &mut pass, io)?;
+        // Two watches of one repository and revision differ only in these.
+        (done.files_profile, done.selection) = watch.file_choice().normalized(config);
+        entries.push(done);
     }
     let charged = period_total(config, &period_start)?;
     Ok(report(period_start, charged, entries))
@@ -104,11 +155,13 @@ fn one_watch(
     stage: &Path,
     watch: &crate::config::Watch,
     resolve: &mut impl FnMut(&str, &str) -> Result<Resolution>,
+    pass: &mut Pass,
     io: &WatchIo<'_>,
 ) -> Result<WatchEntry> {
     let repo_id = watch.repo_id.clone();
     let requested = watch.revision.clone();
-    let resolved = match resolve(&watch.repo_id, &watch.revision) {
+    let key = (canonical(watch)?, watch.revision.clone());
+    let resolved = match pass.resolve(&key, watch, resolve) {
         Ok(resolved) => resolved,
         Err(error) => {
             let action = source_action(&error)?;
@@ -117,12 +170,21 @@ fn one_watch(
                 failed.upstream_event = Some(kind);
                 // Recording is best effort: a busy or unready catalog keeps this entry
                 // and the rest of the pass, and the next pass records it again.
-                match record_event(config, watch, kind, &failed.detail, io.now) {
+                let recorded = match pass.recorded.get(&key) {
+                    Some(recorded) => *recorded,
+                    None => {
+                        let recorded = record_event(config, watch, kind, &failed.detail, io.now)
+                            .map_err(|error| error.code);
+                        pass.recorded.insert(key.clone(), recorded);
+                        recorded
+                    }
+                };
+                match recorded {
                     Ok(copies) => failed.protected_copies = Some(copies),
-                    Err(error) => {
+                    Err(code) => {
                         failed.detail = format!(
-                            "{}; the upstream event was not recorded ({})",
-                            failed.detail, error.code
+                            "{}; the upstream event was not recorded ({code})",
+                            failed.detail
                         );
                     }
                 }
@@ -155,7 +217,9 @@ fn one_watch(
             .iter()
             .find(|volume| volume.label == config.storage.default_volume)
             .ok_or_else(|| Error::new("invalid_config", "default volume not found"))?;
-        upstream::clear(&catalog, &canonical(watch)?, &watch.revision, io.now)?;
+        if pass.cleared.insert(key.clone()) {
+            upstream::clear(&catalog, &key.0, &key.1, io.now)?;
+        }
         let available = volume.available_bytes.ok_or_else(|| {
             Error::new(
                 "volume_unavailable",
@@ -305,6 +369,8 @@ fn entry(
         detail,
         upstream_event: None,
         protected_copies: None,
+        files_profile: None,
+        selection: Vec::new(),
     }
 }
 

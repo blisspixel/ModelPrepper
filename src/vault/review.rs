@@ -268,6 +268,15 @@ pub(crate) fn load(catalog: &Catalog, config: &Config, id: &str) -> Result<Propo
     {
         return Err(invalid());
     }
+    // A stored profile this version does not know is an invalid review, so a
+    // grant check drops its grant instead of failing the whole pass.
+    if review
+        .files_profile
+        .as_deref()
+        .is_some_and(|profile| !crate::config::is_known_profile(profile))
+    {
+        return Err(invalid());
+    }
     let decision = Decision::parse(&decision)?;
     if (decision == Decision::Pending) != decided_at.is_none() {
         return Err(invalid());

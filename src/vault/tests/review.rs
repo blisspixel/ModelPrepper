@@ -1,5 +1,6 @@
 use super::*;
 use crate::{hub::CapturedEvidence, vault::initialize};
+use rusqlite::params;
 use std::fs;
 use tempfile::TempDir;
 
@@ -729,4 +730,62 @@ fn propose_checks_the_file_choice_before_it_opens_the_vault_or_a_socket() {
             "{choice:?}"
         );
     }
+}
+
+#[test]
+fn a_stored_unknown_file_profile_is_an_invalid_review_and_drops_its_grant() {
+    let (_dir, config) = setup();
+    let review = fixture(&config);
+    let catalog = open_catalog(&config, false).unwrap();
+    let document: String = catalog
+        .db
+        .query_row(
+            "SELECT document FROM proposals WHERE id=?1",
+            [&review.plan_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    // A well-formed document, hashed to its own id, naming a profile this
+    // version does not implement.
+    let forged = format!(
+        "{},\"files_profile\":\"whole-repo-v1\"}}",
+        document.strip_suffix('}').unwrap()
+    );
+    let id = digest(forged.as_bytes());
+    catalog
+        .db
+        .execute(
+            "INSERT INTO proposals (id, document, observed_available_bytes, decision, decided_at)
+             VALUES (?1, ?2, '1', 'approved', 1)",
+            params![id, forged],
+        )
+        .unwrap();
+    catalog
+        .db
+        .execute(
+            "INSERT INTO grants (plan_id, document) VALUES (?1, '{}')",
+            [&id],
+        )
+        .unwrap();
+    drop(catalog);
+    assert_eq!(
+        show_proposal(&config, &id).unwrap_err().code,
+        "invalid_proposal"
+    );
+    let dropped = super::super::grant::current_grant_with(
+        &config,
+        &id,
+        crate::transfer::KernelSocketBuffers {
+            receive_bytes: 1,
+            send_bytes: 1,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(dropped.code, "grant_dropped");
+    let grants: i64 = open_catalog(&config, false)
+        .unwrap()
+        .db
+        .query_row("SELECT COUNT(*) FROM grants", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(grants, 0);
 }

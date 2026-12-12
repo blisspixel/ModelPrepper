@@ -814,6 +814,8 @@ fn text_names_each_action_and_points_at_the_next_step() {
                 detail: "sealed inside the current grant".into(),
                 upstream_event: None,
                 protected_copies: None,
+                files_profile: None,
+                selection: Vec::new(),
             },
             WatchEntry {
                 repo_id: "example/other".into(),
@@ -824,6 +826,8 @@ fn text_names_each_action_and_points_at_the_next_step() {
                 detail: "removed".into(),
                 upstream_event: None,
                 protected_copies: None,
+                files_profile: None,
+                selection: Vec::new(),
             },
         ],
         ..empty
@@ -864,6 +868,8 @@ fn text_names_each_action_and_points_at_the_next_step() {
             detail: "removed".into(),
             upstream_event: None,
             protected_copies: None,
+            files_profile: None,
+            selection: Vec::new(),
         }],
     };
     let singular = crate::present::render_watch(&one, false, 80);
@@ -1732,13 +1738,30 @@ fn one_vault_keeps_an_original_and_selected_gguf_copies_under_one_quota() {
     let text = toml::to_string(&config).unwrap();
     assert_eq!(crate::Config::parse(&text).unwrap().watches, config.watches);
     let http = closed();
+    let mut calls = Vec::new();
     let proposed = run_with(
         &config,
         &stage,
-        portfolio_resolve,
+        |repo, revision| {
+            calls.push(repo.to_owned());
+            portfolio_resolve(repo, revision)
+        },
         &io(&http, "http://127.0.0.1:1", NOW, None),
     )
     .unwrap();
+    // Two watches of one repository and revision resolve once per pass.
+    assert_eq!(calls, ["example/model", "example/model-GGUF"]);
+    // Each entry names what its watch keeps; the default watch adds no fields.
+    assert_eq!(proposed.entries[0].files_profile, None);
+    assert!(proposed.entries[0].selection.is_empty());
+    let json = serde_json::to_value(&proposed).unwrap();
+    assert!(json["entries"][0].get("files_profile").is_none());
+    assert!(json["entries"][0].get("selection").is_none());
+    assert_eq!(json["entries"][1]["files_profile"], "selected-gguf-v1");
+    assert_eq!(json["entries"][2]["selection"][0], "model-Q8_0.gguf");
+    let text = crate::present::render_watch(&proposed, false, 120);
+    assert!(text.contains("GGUF model-Q4_K_M.gguf"), "{text}");
+    assert!(text.contains("GGUF model-Q8_0.gguf"), "{text}");
     let plans: Vec<String> = proposed
         .entries
         .iter()
@@ -1962,4 +1985,108 @@ fn a_changed_selection_is_a_new_review_and_unrelated_watches_change_nothing() {
             .unwrap()
             .policy_current
     );
+}
+
+#[test]
+fn an_approved_gguf_watch_keeps_its_plan_when_the_vault_default_changes() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![gguf_watch(&["model-Q8_0.gguf"])];
+    let http = closed();
+    let first = run_with(
+        &config,
+        &stage,
+        portfolio_resolve,
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    let plan = first.entries[0].plan_id.clone().unwrap();
+    grant(&config, &plan);
+
+    // The owner makes selected GGUF the vault default and drops the now
+    // redundant profile line. The same files are the same review and grant.
+    let mut gguf_default = config.clone();
+    gguf_default.files.profile = "selected-gguf-v1".into();
+    gguf_default.watches[0].profile = None;
+    gguf_default.validate().unwrap();
+    assert!(
+        crate::vault::show_proposal(&gguf_default, &plan)
+            .unwrap()
+            .policy_current
+    );
+    super::super::grant::current_grant_with(&gguf_default, &plan, kernel()).unwrap();
+    let server = Server::new(vec![ranged(LICENSE), ranged(Q8)]);
+    let origin = server.origin.clone();
+    let live = crate::http::Http::fixture(&origin);
+    let fetched = run_with(
+        &gguf_default,
+        &stage,
+        portfolio_resolve,
+        &io(&live, &origin, NOW, None),
+    )
+    .unwrap();
+    assert_eq!(server.finish().len(), 2);
+    assert_eq!(
+        fetched.entries[0].action, "fetched",
+        "{:?}",
+        fetched.entries[0]
+    );
+    assert_eq!(fetched.entries[0].plan_id.as_deref(), Some(plan.as_str()));
+    assert_eq!(count(&gguf_default, "SELECT COUNT(*) FROM proposals"), 1);
+}
+
+#[test]
+fn two_watches_of_one_missing_source_record_one_observation_per_pass() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![
+        gguf_watch(&["model-Q4_K_M.gguf"]),
+        gguf_watch(&["model-Q8_0.gguf"]),
+    ];
+    let http = closed();
+    let mut calls = 0;
+    let missing = run_with(
+        &config,
+        &stage,
+        |_, _| {
+            calls += 1;
+            Err(Error::new(
+                "revision_not_found",
+                "publisher removed the commit",
+            ))
+        },
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    for entry in &missing.entries {
+        assert_eq!(entry.action, "source_missing");
+        assert_eq!(entry.upstream_event, Some("revision_missing"));
+        assert_eq!(entry.protected_copies, Some(0));
+    }
+    let events = crate::vault::status(&config).unwrap().upstream;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].observations, 1);
+    assert!(events[0].open);
+
+    // Served again: both watches resolve once and the event closes once.
+    let mut calls = 0;
+    let served = run_with(
+        &config,
+        &stage,
+        |repo, revision| {
+            calls += 1;
+            portfolio_resolve(repo, revision)
+        },
+        &io(&http, "http://127.0.0.1:1", NOW + 60, None),
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert!(
+        served
+            .entries
+            .iter()
+            .all(|entry| entry.action == "proposed")
+    );
+    let events = crate::vault::status(&config).unwrap().upstream;
+    assert_eq!(events[0].observations, 1);
+    assert!(!events[0].open);
 }
