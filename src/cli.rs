@@ -1177,6 +1177,9 @@ fn verify_local(
         crate::verify::verify_selection(&inventory, &path, &admit, &mut |file, done, total| {
             progress.update("verifying", file, done, total);
         })?;
+    if report.ok {
+        crate::verify::require_weight(&inventory, &report)?;
+    }
     show(view, &report, report.ok, |report| {
         crate::present::render_verification(report, view.color, view.columns)
     })

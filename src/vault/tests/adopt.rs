@@ -1132,7 +1132,7 @@ fn adoption_copies_only_the_planned_set_and_excludes_pickle_and_code() {
 /// safetensors profile) is not adopted as a license-only copy.
 #[test]
 fn a_review_without_a_selected_weight_is_not_adopted() {
-    let (_dir, config) = setup();
+    let (dir, config) = setup();
     let mut sample = sample(true);
     fs::remove_file(sample.download.join("model.safetensors")).unwrap();
     sample
@@ -1147,6 +1147,21 @@ fn a_review_without_a_selected_weight_is_not_adopted() {
         HashAlgorithm::Sha256,
     ));
     let plan = stored(&config, &sample);
+    let config_path = dir.path().join("config.toml");
+    fs::write(&config_path, toml::to_string(&config).unwrap()).unwrap();
+    let cli = <crate::cli::Cli as clap::Parser>::parse_from([
+        "modelprepper",
+        "--quiet",
+        "verify-local",
+        "--config",
+        config_path.to_str().unwrap(),
+        "--plan",
+        &plan,
+        "--path",
+        sample.download.to_str().unwrap(),
+    ]);
+    let refusal = crate::cli::execute(cli).unwrap_err();
+    assert_eq!(refusal.code, "no_selected_weights");
     let error = adopt(
         &config,
         &plan,

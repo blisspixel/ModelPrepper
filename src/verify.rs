@@ -21,7 +21,7 @@ pub struct Verification {
     pub files: Vec<VerifiedFile>,
     /// Inventory paths whose bytes matched. This is the only set adoption copies.
     pub selected: Vec<String>,
-    /// Optional inventory paths that were absent. They are not copied or sealed.
+    /// Unselected paths and absent optional files. They are not copied or sealed.
     pub excluded: Vec<String>,
     pub message: String,
 }
@@ -114,6 +114,21 @@ pub fn verify_selection(
         selected,
         excluded,
     })
+}
+
+/// A matching subset is only a model if it includes a weight. Check after
+/// reporting mismatches so a damaged weight still gets a file-level diagnosis.
+pub(crate) fn require_weight(inventory: &Inventory, report: &Verification) -> Result<()> {
+    if inventory.files.iter().any(|file| {
+        file.role == crate::inventory::Role::Weight
+            && report.selected.binary_search(&file.path).is_ok()
+    }) {
+        return Ok(());
+    }
+    Err(Error::new(
+        "no_selected_weights",
+        "No model weights matched this selection. Check the file profile and selected paths.",
+    ))
 }
 
 /// The frozen file set for copy, manifest, retry, and move cleanup.

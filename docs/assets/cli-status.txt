@@ -1,5 +1,5 @@
-ready  vault 1dfd3b70
-  primary  mounted  ext4  30.4 GB (28.3 GiB) free
-  path  /home/prepper/.cache/capture-tmp/modelprepper-demo-dlOWAk/models
+ready  vault 67566492
+  primary  mounted  tmpfs  4.3 GB (4.0 GiB) free
+  path  /var/tmp/modelprepper-demo-hzllx4/models
   preserved  none yet
 next: modelprepper resolve --repo <org/model>

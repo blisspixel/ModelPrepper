@@ -6,7 +6,7 @@
 
 > The knowledge of millions of writers, scientists, and programmers is now compressed into open AI models, and it can be gated, licensed away, or deleted quietly. ModelPrepper is a library for the age of AI: find, verify, and keep the models that carry human knowledge, on disks you own.
 
-ModelPrepper is a native command-line tool that keeps complete, verified copies of open-weight AI models on your own disks, so they stay usable if a publisher disappears, a host changes its terms, or access is restricted. It needs no account, sends no telemetry, and runs without Python, Docker, a GPU, or a server.
+ModelPrepper is a native command-line tool for keeping verified copies of open-weight AI models on your own disks, just in case access changes. You can verify a saved copy and rebuild your catalog offline. To know a model will work when you need it, [test it offline with the runtime you plan to use](docs/validation-drills.md#offline-task-and-restore). ModelPrepper needs no account, sends no telemetry, and runs without Python, Docker, a GPU, or a server.
 
 ## Why
 
@@ -17,11 +17,11 @@ You are responsible for what you download, keep, run, and share, and for the law
 ## What it does
 
 - **Verify and keep.** Pin a model to an exact commit, check its license evidence, approve it, and ModelPrepper downloads it in resumable segments, checks every file against the publisher's hashes, and seals it as an ordinary self-contained folder.
-- **Watch.** Check watched models daily for new commits and record when a publisher removes, hides, or gates one; the copies you have are protected.
+- **Watch.** Check for new commits on demand or set up a schedule. If a repository becomes unavailable, a revision goes missing, or access is restricted, ModelPrepper records the event and shows which copies it protects.
 - **Back up and rebuild.** Keep a verified second copy on another disk, and rebuild the catalog from your disks with the internet unreachable.
 - **Stay in control.** `modelprepper settings` shows the quota, free-space reserve, weekly download cap, downloads folder, and check frequency in plain words, and `settings set quota 400GB` changes one. Nothing downloads without your approval and nothing uploads.
 
-There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
+You can [install the v0.2.0 preview](docs/installation.md#install-a-preview) on Linux, macOS or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
 
 ## Quick start
 
@@ -40,7 +40,9 @@ Look at a public model without downloading its weights:
 
 [Getting started](docs/getting-started.md) walks through every workflow: adopting a folder you already have, replicas, offline rebuild, watches, and the timer. [Installation](docs/installation.md) covers the native installers.
 
-![Current ModelPrepper command help](docs/assets/cli-help.png)
+![Offline status for a new vault with a mounted disk and no models yet](docs/assets/cli-status.png)
+
+[See all commands](docs/assets/cli-help.png)
 
 ## Documentation
 
