@@ -6,7 +6,7 @@ Read [current status](implementation-status.md) before setup. This version initi
 
 Install Rust and let rust-toolchain.toml select the tested toolchain. Run cargo build --locked --release from the project directory.
 
-The binary is target/release/modelprepper on Linux/macOS and target/release/modelprepper.exe on Windows. Invoke it directly or use cargo run --locked --release -- followed by a command. Node is only needed for contributor documentation checks.
+The binary is target/release/modelprepper on Linux/macOS and target/release/modelprepper.exe on Windows. Invoke it directly or use cargo run --locked --release -- followed by a command.
 
 ## Configure and adopt storage
 

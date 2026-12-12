@@ -20,30 +20,28 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.15'
       - run: rustup toolchain install
       - name: Restore Cargo registry archives
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/registry/cache
-          key: registry-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.cargo/config.toml') }}-native-default-debug-test-release
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+          key: registry-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'xtask/Cargo.toml', '.cargo/config.toml') }}-native-default-debug-test-release
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
       - run: cargo build --locked --release
+      - run: cargo build --locked --package xtask
       - name: Exercise the isolated headless torrent handoff
         if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends aria2 bubblewrap jq sqlite3
-          scripts/test-headless-linux.sh target/release/modelprepper "$(command -v aria2c)"
+          scripts/test-headless-linux.sh target/release/modelprepper "$(command -v aria2c)" target/debug/xtask
       - name: Verify system service syntax without installing it
         if: runner.os == 'Linux'
-        run: python3 scripts/check-service-units.py --binary target/release/modelprepper
+        run: cargo xtask check-units --binary target/release/modelprepper
       - name: Check provisioning helper scripts
         if: runner.os == 'Linux'
         run: |
@@ -54,15 +52,15 @@ jobs:
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
           docker build --file deploy/container/Dockerfile --tag modelprepper-ci .
-          python3 scripts/test-container.py --image modelprepper-ci
+          cargo xtask test-container --image modelprepper-ci
       - name: Exercise native installer and packaging offline
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then
-            python scripts/test-installers.py --binary target/release/modelprepper.exe
+            cargo xtask test-installers --binary target/release/modelprepper.exe
           else
             sh -n install.sh
-            python3 scripts/test-installers.py --binary target/release/modelprepper
+            cargo xtask test-installers --binary target/release/modelprepper
           fi
       - run: cargo run --locked --release -- config check --config examples/config.toml
       - run: cargo run --locked --release -- resolve --help
@@ -84,34 +82,41 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - name: Restore Markdown linter
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modelprepper-tools/bin
+          key: tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-rumdl-0.4.2
+      - name: Build pinned Markdown linter on a cache miss
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo install --locked --root "${{ runner.temp }}/modelprepper-tools" rumdl --version 0.4.2
+      - name: Lint Markdown
+        shell: bash
+        run: '"$RUNNER_TEMP/modelprepper-tools/bin/rumdl" check .'
+      - run: cargo xtask check-links
+      - run: cargo xtask check-captures
+      # The optional Omarchy widget is JavaScript by necessity; test it where it lives.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.1'
-          cache: npm
-      - run: npm ci --ignore-scripts
-      - run: npm run check
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: runner.os == 'Linux'
+      - run: node --test tests/omarchy-presence.test.mjs
+      - name: Save Markdown linter from main
+        if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          python-version: '3.15'
-      - name: Lint installer development tools
-        if: runner.os == 'Linux'
-        run: |
-          python -m pip install ruff==0.15.16
-          ruff check scripts/package-native-release.py scripts/test-installers.py tests/fixtures/torrent-webseed.py scripts/check-service-units.py scripts/test-container.py
-          ruff format --check scripts/package-native-release.py scripts/test-installers.py tests/fixtures/torrent-webseed.py scripts/check-service-units.py scripts/test-container.py
+          path: ${{ runner.temp }}/modelprepper-tools/bin
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26.13.1'
       - run: rustup toolchain install
       - run: rustup toolchain install nightly-2026-11-09 --profile minimal --component llvm-tools-preview
       - name: Restore coverage tools
@@ -119,14 +124,18 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/modelprepper-tools/bin
-          key: tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.cargo/config.toml') }}-coverage-nightly-2026-11-09-cargo-llvm-cov-0.9.1-release-default
+          key: tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'xtask/Cargo.toml', '.cargo/config.toml') }}-coverage-nightly-2026-11-09-cargo-llvm-cov-0.9.1-release-default
       - name: Build pinned coverage tools on a cache miss
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           cargo install --locked --root "$RUNNER_TEMP/modelprepper-tools" cargo-llvm-cov --version 0.9.1
       - run: echo "$RUNNER_TEMP/modelprepper-tools/bin" >> "$GITHUB_PATH"
       - run: cargo +nightly-2026-11-09 llvm-cov --locked --branch --json --output-path target/coverage.json --ignore-filename-regex 'tests[\\/]' --fail-under-lines 80
-      - run: node scripts/check-rust-coverage.mjs target/coverage.json
+      - run: cargo xtask check-coverage target/coverage.json
+      - name: Gate the link checker and coverage gate in the repository tooling
+        run: |
+          cargo +nightly-2026-11-09 llvm-cov --locked --branch --json --package xtask --output-path target/xtask-coverage.json
+          cargo xtask check-coverage --file xtask/src/links.rs --file xtask/src/coverage.rs target/xtask-coverage.json
       - name: Save coverage tools from main
         if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -145,7 +154,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/modelprepper-tools/bin
-          key: tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.cargo/config.toml') }}-audit-deny-cargo-audit-0.22.2-cargo-deny-0.19.8-release-default
+          key: tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'xtask/Cargo.toml', '.cargo/config.toml') }}-audit-deny-cargo-audit-0.22.2-cargo-deny-0.19.8-release-default
       - name: Build pinned dependencies tools on a cache miss
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -172,11 +181,9 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          python - <<'PY'
-          import json, os
-          results = json.loads(os.environ['RESULTS'])
-          failed = {name: result['result'] for name, result in results.items() if result['result'] != 'success'}
-          if failed:
-              raise SystemExit(f'Checks did not pass: {failed}')
-          print('All required checks passed.')
-          PY
+          failed=$(jq -c 'with_entries(select(.value.result != "success")) | map_values(.result)' <<<"$RESULTS")
+          if [ "$failed" != "{}" ]; then
+            echo "Checks did not pass: $failed" >&2
+            exit 1
+          fi
+          echo "All required checks passed."

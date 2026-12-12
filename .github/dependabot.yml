@@ -47,23 +47,6 @@ updates:
       cronjob: "24 3 * * *"
       timezone: "America/Los_Angeles"
     open-pull-requests-limit: 10
-  - package-ecosystem: "npm"
-    directory: "/"
-    schedule:
-      interval: "cron"
-      cronjob: "25 3 * * *"
-      timezone: "America/Los_Angeles"
-    open-pull-requests-limit: 10
-    cooldown:
-      default-days: 2
-      semver-major-days: 5
-    groups:
-      npm-minor-and-patch:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
   - package-ecosystem: "docker"
     directory: "/deploy/container"
     schedule:

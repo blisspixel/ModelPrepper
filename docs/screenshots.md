@@ -12,11 +12,10 @@ Captures show the terminal text view: a verdict, the facts, and one next step. `
 ## Regenerate
 
 ```text
-cargo build --locked --release
-python scripts/capture-cli.py
-npm run check:captures
+cargo xtask capture
+cargo xtask check-captures
 ```
 
-The optional renderer uses Pillow and a monospace system font. These are documentation tools, not runtime dependencies. CI validates committed captures without installing Pillow or taking screenshots.
+`cargo xtask capture` builds the release binary and renders the images in Rust with a monospace system font. It is a documentation tool, not a runtime dependency. CI validates committed captures without taking screenshots.
 
 Regenerate after application source, embedded license templates, package/lockfile, or the renderer changes. Freshness checks compare source, raw output, and image hashes. Visual review is still required.

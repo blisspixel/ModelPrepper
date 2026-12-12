@@ -1,3 +1,7 @@
 [target.'cfg(all(target_os = "windows", target_env = "msvc"))']
 # Do not require a separately installed Visual C++ runtime on end-user machines.
 rustflags = ["-C", "target-feature=+crt-static"]
+
+[alias]
+# Repository tooling: `cargo xtask --help` lists the checks.
+xtask = "run --locked --quiet --package xtask --"

@@ -5,6 +5,8 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY .cargo .cargo
 COPY crates crates
 COPY src src
+# Workspace member; only its manifest is read, the release build skips it.
+COPY xtask xtask
 COPY resources resources
 RUN cargo build --locked --release
 

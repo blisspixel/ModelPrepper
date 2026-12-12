@@ -16,7 +16,7 @@ Linux and macOS will use:
 curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh
 ```
 
-These follow the native bootstrap pattern used by [Codex CLI](https://github.com/openai/codex) and [Claude Code](https://code.claude.com/docs/en/setup). ModelPrepper selects a platform binary, resolves a stable release, verifies its archive SHA-256 against `SHA256SUMS` (`scripts/package-native-release.py` also publishes `SHA512SUMS`, and `modelprepper update` verifies both), validates archive contents, checks the executable version, and replaces an installation only after those checks succeed. No Rust, Python, Node, model server, or GPU is needed to install or run it.
+These follow the native bootstrap pattern used by [Codex CLI](https://github.com/openai/codex) and [Claude Code](https://code.claude.com/docs/en/setup). ModelPrepper selects a platform binary, resolves a stable release, verifies its archive SHA-256 against `SHA256SUMS` (`cargo xtask package` also publishes `SHA512SUMS`, and `modelprepper update` verifies both), validates archive contents, checks the executable version, and replaces an installation only after those checks succeed. No Rust, Python, Node, model server, or GPU is needed to install or run it.
 
 The bootstrap and checksums come from project-controlled GitHub hosting. Checksums detect mismatched bytes; they are not an independent signature or protection against compromise of that hosting account. For stricter custody, review and retain the script, pin its commit, and obtain trusted checksums separately. Signed release provenance is a separate release gate.
 
@@ -78,12 +78,12 @@ Replace YOUR_DIGEST with 64 lowercase hexadecimal characters. Offline installati
 
 ## Packaging and verification
 
-scripts/package-native-release.py uses Python's standard library, verifies a native binary's version, creates a zip/tar.gz containing exactly the executable and MIT LICENSE with fixed metadata, and records both SHA256SUMS and SHA512SUMS. Installers retain modelprepper.LICENSE alongside the executable. Existing assets cannot be overwritten. Deterministic packaging does not claim reproducible compiler output.
+`cargo xtask package` verifies a native binary's version, creates a zip/tar.gz containing exactly the executable and MIT LICENSE with fixed metadata, and records both SHA256SUMS and SHA512SUMS. Installers retain modelprepper.LICENSE alongside the executable. Existing assets cannot be overwritten. Deterministic packaging does not claim reproducible compiler output.
 
 ```text
 cargo build --locked --release
-python scripts/package-native-release.py --binary target/release/modelprepper.exe --version v0.1.0 --output-dir target/release-assets
-python scripts/test-installers.py --binary target/release/modelprepper.exe
+cargo xtask package --binary target/release/modelprepper.exe --version v0.1.0 --output-dir target/release-assets
+cargo xtask test-installers --binary target/release/modelprepper.exe
 ```
 
-Use target/release/modelprepper on Linux/macOS. The single CI workflow runs offline installer fixtures after native builds. Python is development-only. Dependency notices, provenance, architecture smoke tests, clean-machine setup, and the other [release gates](release.md) remain required before publishing downloads.
+Use target/release/modelprepper on Linux/macOS. The single CI workflow runs offline installer fixtures after native builds. The packaging and installer tests are repository tooling, not runtime dependencies. Dependency notices, provenance, architecture smoke tests, clean-machine setup, and the other [release gates](release.md) remain required before publishing downloads.

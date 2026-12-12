@@ -12,6 +12,8 @@
 !src/**
 !resources/
 !resources/**
+!xtask/
+!xtask/**
 !deploy/
 !deploy/container/
 !deploy/container/Dockerfile

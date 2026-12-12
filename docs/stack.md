@@ -84,7 +84,7 @@ Inference runtimes are tools for offline readiness drills, not linked requiremen
 
 Rust toolchain, formatting, lint, test, coverage, and documentation tools may be required for contributors and CI. They are not installed beside the shipped binary.
 
-The current documentation uses Node-based lint and link checks. No Node component belongs in the product runtime.
+Documentation lint uses rumdl and the link and capture checks are Rust (`cargo xtask`). No tooling component belongs in the product runtime.
 
 ## Decisions that require evidence
 

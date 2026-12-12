@@ -2,8 +2,8 @@
 # Exercise the headless handoff with a few synthetic bytes. No host vault is used.
 set -euo pipefail
 
-if (( $# < 1 || $# > 2 )); then
-    echo "usage: $0 MODEL_PREPPER_BINARY [ARIA2C_BINARY]" >&2
+if (( $# != 1 && $# != 3 )); then
+    echo "usage: $0 MODEL_PREPPER_BINARY [ARIA2C_BINARY XTASK_BINARY]" >&2
     exit 2
 fi
 binary=$(realpath "$1")
@@ -19,13 +19,15 @@ isolated=(bwrap --unshare-all --die-with-parent --cap-drop ALL --clearenv
     --ro-bind-try /lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp
     --setenv PATH /usr/bin:/bin --setenv HOME /tmp)
 
-if (( $# == 2 )); then
+if (( $# == 3 )); then
     [[ -f "$2" && -x "$2" ]] || { echo "pass the path to an executable aria2c" >&2; exit 2; }
+    [[ -f "$3" && -x "$3" ]] || { echo "pass the built xtask binary (cargo build -p xtask)" >&2; exit 2; }
     client=$(realpath "$2")
-    fixture=$(realpath "$(dirname "$0")/../tests/fixtures/torrent-webseed.py")
-    "${isolated[@]}" --ro-bind "$client" /aria2c --ro-bind "$fixture" /fixture.py \
+    # The web seed fixture is the repository's Rust tooling: `xtask webseed`.
+    seed=$(realpath "$3")
+    "${isolated[@]}" --ro-bind "$client" /aria2c --ro-bind "$seed" /xtask \
         --ro-bind-try /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt \
-        --bind "$scratch/incoming" /incoming /usr/bin/python3 -I /fixture.py
+        --bind "$scratch/incoming" /incoming /xtask webseed
 else
     "${isolated[@]}" --bind "$scratch/incoming" /incoming /bin/sh -eu -c '
         test ! -e /primary
