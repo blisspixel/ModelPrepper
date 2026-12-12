@@ -235,7 +235,7 @@ fn catalog_migration_preserves_ownership_and_bad_reviews_fail_closed() {
 }
 
 #[test]
-fn every_supported_prior_schema_opens_at_8_and_keeps_its_rows() {
+fn every_supported_prior_schema_opens_at_9_and_keeps_its_rows() {
     let (_dir, config) = setup();
     let catalog = open_catalog(&config, false).unwrap();
     let (vault_id, state): (String, String) = catalog
@@ -269,7 +269,7 @@ fn every_supported_prior_schema_opens_at_8_and_keeps_its_rows() {
         assert_eq!(report.vault_id, vault_id);
         assert_eq!(fs::read(&weight).unwrap(), sealed);
         let catalog = open_catalog(&config, false).unwrap();
-        assert_eq!(user_version(&catalog.db), 8);
+        assert_eq!(user_version(&catalog.db), 9);
         assert_eq!(text(&catalog.db, "SELECT id FROM vault"), vault_id);
         assert_eq!(text(&catalog.db, "SELECT id FROM volumes"), volume_id);
         match version {
@@ -311,7 +311,7 @@ fn every_supported_prior_schema_opens_at_8_and_keeps_its_rows() {
         drop(catalog);
     }
 
-    for version in [0u32, 9] {
+    for version in [0u32, 10] {
         write_prior_catalog(
             &config,
             version,
@@ -355,7 +355,7 @@ fn every_supported_prior_schema_opens_at_8_and_keeps_its_rows() {
     crate::vault::status(&config).unwrap();
     assert_eq!(fs::read(&weight).unwrap(), sealed);
     let catalog = open_catalog(&config, false).unwrap();
-    assert_eq!(user_version(&catalog.db), 8);
+    assert_eq!(user_version(&catalog.db), 9);
     assert_eq!(text(&catalog.db, "SELECT name FROM collections"), "kept");
     assert_eq!(
         rows_matching(
@@ -788,4 +788,27 @@ fn a_stored_unknown_file_profile_is_an_invalid_review_and_drops_its_grant() {
         .query_row("SELECT COUNT(*) FROM grants", [], |row| row.get(0))
         .unwrap();
     assert_eq!(grants, 0);
+}
+
+#[test]
+fn schema_eight_upgrade_keeps_existing_charges_without_inventing_reads() {
+    let (_dir, config) = setup();
+    let catalog = open_catalog(&config, false).unwrap();
+    catalog
+        .db
+        .execute_batch(
+            "DROP TABLE payload_reads;
+         INSERT INTO period_charges VALUES ('2026-11-02', hex(zeroblob(32)), 100);
+         PRAGMA user_version=8;",
+        )
+        .unwrap();
+    drop(catalog);
+    let report = crate::vault::status(&config).unwrap();
+    assert_eq!(report.payload_reads.body_bytes, 0);
+    let catalog = open_catalog(&config, false).unwrap();
+    assert_eq!(user_version(&catalog.db), 9);
+    assert_eq!(
+        i64_cell(&catalog.db, "SELECT payload_bytes FROM period_charges"),
+        100
+    );
 }

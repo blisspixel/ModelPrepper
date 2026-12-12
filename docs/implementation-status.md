@@ -2,6 +2,8 @@
 
 This records executable behavior through wave 52 and the December 2026 hardening and operational preparation. It does not mark the preservation roadmap complete.
 
+Opening a catalog upgrades it to schema 9. [Transfer measurements](storage.md#transfer-budget) in `status` include bytes read from failed attempts and flag unfinished attempts. The weekly ceiling still applies to reserved payload.
+
 ## Executable features
 
 | Operation | Current behavior | Remaining boundary |

@@ -991,6 +991,7 @@ fn cross_monday_retry_reserves_only_remaining_uncommitted_payload() {
         .into_bytes()
     };
     partial[3] = truncated_fourth;
+    partial[3].push(all_bodies[3].1[0]);
     partial.truncate(4);
     let server1 = Server::new(partial);
     let origin1 = server1.origin.clone();
@@ -1012,6 +1013,10 @@ fn cross_monday_retry_reserves_only_remaining_uncommitted_payload() {
     let full_payload: u64 = all_bodies.iter().map(|(_, b, _)| b.len() as u64).sum();
     let remaining_expected: u64 = all_bodies[3..].iter().map(|(_, b, _)| b.len() as u64).sum();
     assert_eq!(period_total(&config, "2026-11-02").unwrap(), full_payload);
+
+    let first = crate::vault::status(&config).unwrap().payload_reads;
+    assert_eq!(first.body_bytes, full_payload - remaining_expected + 1);
+    assert_eq!(first.unfinished_attempts, 0);
 
     // Retry Monday 2026-11-09 01:00:00 UTC (week 2026-11-09).
     let monday_morning = sunday_night + 2 * 3_600;
@@ -1037,6 +1042,35 @@ fn cross_monday_retry_reserves_only_remaining_uncommitted_payload() {
         remaining_expected
     );
     assert!(!stage.join(&plan_id).exists());
+    let total = crate::vault::status(&config).unwrap().payload_reads;
+    assert_eq!(total.body_bytes, full_payload + 1);
+    assert_eq!(total.unfinished_attempts, 0);
+    let catalog = open_catalog(&config, false).unwrap();
+    let monday: i64 = catalog
+        .db
+        .query_row(
+            "SELECT body_bytes FROM payload_reads WHERE period_start='2026-11-09' AND plan_id=?1",
+            [&plan_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(monday, remaining_expected as i64);
+}
+
+#[test]
+fn missing_observations_survive_reopen_and_retry_without_inventing_bytes() {
+    use crate::vault::measurement::{begin, finish};
+    let (_dir, config, _) = setup();
+    let plan = "ab".repeat(32);
+    begin(&config, WEEK, &plan).unwrap();
+    // Simulate process loss after the start record, before accounting.
+    begin(&config, WEEK, &plan).unwrap();
+    finish(&config, WEEK, &plan, 32).unwrap();
+    assert!(finish(&config, "2026-11-09", &plan, 32).is_err());
+    let total = crate::vault::status(&config).unwrap().payload_reads;
+    assert_eq!(total.body_bytes, 32);
+    assert_eq!(total.unfinished_attempts, 1);
+    assert_eq!(period_total(&config, WEEK).unwrap(), 0);
 }
 
 #[test]
