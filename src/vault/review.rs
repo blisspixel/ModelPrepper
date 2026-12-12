@@ -1,7 +1,8 @@
 //! Durable source reviews. Only the internal online resolver can create one.
 use super::{Catalog, db, identities, open_catalog, report};
 use crate::{
-    Config, Error, Inventory, Result, build_plan,
+    Config, Error, Inventory, Result, build_plan_selecting,
+    config::FileChoice,
     hub::{CapturedEvidence, Resolution, UncapturedTerms},
     inventory::SourceFile,
     plan::{Blocker, digest},
@@ -53,6 +54,14 @@ pub struct SourceReview {
     pub min_free_bytes: u64,
     pub workspace_bytes: Option<u64>,
     pub blockers: Vec<Blocker>,
+    /// The file profile this review used. Always present when a selection is
+    /// named; otherwise present only when it differs from the vault's `[files]
+    /// profile`. Absent keeps default review documents unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_profile: Option<String>,
+    /// The GGUF paths named for this review, sorted. Absent when none were named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selection: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -119,7 +128,15 @@ fn destination(catalog: &Catalog, config: &Config) -> Result<(String, String, u6
 }
 
 /// Resolves inside the trust boundary; accepts no imported resolution or plan JSON.
-pub fn propose(config: &Config, repo: &str, revision: &str) -> Result<Proposal> {
+/// `choice` applies a file profile and GGUF selection on top of the vault policy;
+/// the default choice keeps the vault's profile. It is checked before any request.
+pub fn propose(
+    config: &Config,
+    repo: &str,
+    revision: &str,
+    choice: &FileChoice,
+) -> Result<Proposal> {
+    config.check_file_choice(choice)?;
     let original = {
         let catalog = open_catalog(config, false)?;
         destination(&catalog, config)?
@@ -133,16 +150,41 @@ pub fn propose(config: &Config, repo: &str, revision: &str) -> Result<Proposal> 
             "vault or destination identity changed during source inspection",
         ));
     }
-    save(&catalog, config, resolved, current)
+    save_choosing(&catalog, config, resolved, current, choice)
 }
 
+/// Save a review under the vault's own file profile.
+#[cfg(test)]
 pub(crate) fn save(
+    catalog: &Catalog,
+    config: &Config,
+    resolved: Resolution,
+    destination: (String, String, u64),
+) -> Result<Proposal> {
+    save_choosing(
+        catalog,
+        config,
+        resolved,
+        destination,
+        &FileChoice::default(),
+    )
+}
+
+pub(crate) fn save_choosing(
     catalog: &Catalog,
     config: &Config,
     mut resolved: Resolution,
     destination: (String, String, u64),
+    choice: &FileChoice,
 ) -> Result<Proposal> {
-    let preview = build_plan(config, &resolved.inventory, destination.2)?;
+    config.check_file_choice(choice)?;
+    let (files_profile, selection) = choice.normalized(config);
+    let preview = build_plan_selecting(
+        &config.with_profile(files_profile.as_deref()),
+        &resolved.inventory,
+        destination.2,
+        &selection,
+    )?;
     let mut blockers = preview.blockers;
     blockers.retain(|b| *b != Blocker::LocalInventoryUntrusted);
     blockers.push(Blocker::TransferBackendUnqualified);
@@ -156,7 +198,8 @@ pub(crate) fn save(
         vault_id: destination.0,
         volume_id: destination.1,
         volume_label: preview.volume_label,
-        policy_digest: preview.policy_digest,
+        // Equal to the preview digest for a default review.
+        policy_digest: config.policy_digest_for(files_profile.as_deref(), &selection)?,
         inventory: resolved.inventory,
         evidence: resolved.evidence,
         terms_not_captured: resolved.terms_not_captured,
@@ -166,6 +209,8 @@ pub(crate) fn save(
         min_free_bytes: preview.min_free_bytes,
         workspace_bytes: None,
         blockers,
+        files_profile,
+        selection,
     };
     let document = serde_json::to_string(&review).map_err(|_| invalid())?;
     if document.len() > MAX_DOCUMENT_BYTES {
@@ -224,6 +269,15 @@ pub(crate) fn load(catalog: &Catalog, config: &Config, id: &str) -> Result<Propo
     {
         return Err(invalid());
     }
+    // A stored profile this version does not know is an invalid review, so a
+    // grant check drops its grant instead of failing the whole pass.
+    if review
+        .files_profile
+        .as_deref()
+        .is_some_and(|profile| !crate::config::is_known_profile(profile))
+    {
+        return Err(invalid());
+    }
     let decision = Decision::parse(&decision)?;
     if (decision == Decision::Pending) != decided_at.is_none() {
         return Err(invalid());
@@ -235,7 +289,10 @@ pub(crate) fn load(catalog: &Catalog, config: &Config, id: &str) -> Result<Propo
         created_at,
         observed_available_bytes: available.parse().map_err(|_| invalid())?,
         decided_at,
-        policy_current: review.policy_digest == digest(&config.canonical_bytes()?),
+        // The same projection the review was saved under: a selected GGUF review
+        // is not stale because the vault default is another profile.
+        policy_current: review.policy_digest
+            == config.policy_digest_for(review.files_profile.as_deref(), &review.selection)?,
         transfer_authorized: decision == Decision::Approved,
         review,
     })

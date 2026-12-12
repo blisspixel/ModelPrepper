@@ -193,6 +193,12 @@ pub enum ReviewCommand {
         /// Branch, tag, or commit to resolve.
         #[arg(long, default_value = "main")]
         revision: String,
+        /// File profile for this review. Defaults to the config's [files] profile.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(["publisher-safetensors-v1", "selected-gguf-v1"]))]
+        profile: Option<String>,
+        /// Relative GGUF path to keep. Repeat for each file. Requires profile selected-gguf-v1.
+        #[arg(long = "select")]
+        select: Vec<String>,
     },
     /// Browse saved source reviews offline.
     Proposals {
@@ -649,8 +655,15 @@ pub(crate) fn execute_with(
             config,
             repo,
             revision,
+            profile,
+            select,
         }) => {
-            let proposal = crate::vault::propose(&located_config(&config)?, &repo, &revision)?;
+            let proposal = crate::vault::propose(
+                &located_config(&config)?,
+                &repo,
+                &revision,
+                &crate::config::FileChoice { profile, select },
+            )?;
             show(&view, &proposal, true, |proposal| {
                 crate::present::render_proposal(proposal, view.color, view.columns)
             })

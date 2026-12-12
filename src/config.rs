@@ -89,7 +89,7 @@ pub struct Volume {
     pub path: PathBuf,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Watch {
     pub source: String,
@@ -97,6 +97,57 @@ pub struct Watch {
     pub repo_id: String,
     pub revision: String,
     pub update_policy: String,
+    /// File profile for this watch. Omitted means the vault's `[files] profile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// GGUF paths this watch keeps under `selected-gguf-v1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub select: Vec<String>,
+}
+
+impl Watch {
+    /// The file profile and selection this watch applies to its reviews.
+    pub fn file_choice(&self) -> FileChoice {
+        FileChoice {
+            profile: self.profile.clone(),
+            select: self.select.clone(),
+        }
+    }
+}
+
+pub const SAFETENSORS_PROFILE: &str = "publisher-safetensors-v1";
+pub const SELECTED_GGUF_PROFILE: &str = "selected-gguf-v1";
+/// Most GGUF paths one watch or review may name.
+pub const MAX_SELECTED_PATHS: usize = 64;
+
+/// True for a file profile this version implements.
+pub fn is_known_profile(profile: &str) -> bool {
+    matches!(profile, SAFETENSORS_PROFILE | SELECTED_GGUF_PROFILE)
+}
+
+/// A file profile and GGUF selection for one review, on top of the vault policy.
+/// An empty choice is the vault default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileChoice {
+    pub profile: Option<String>,
+    pub select: Vec<String>,
+}
+
+impl FileChoice {
+    /// The stored form: the selection sorted without repeats, and the effective
+    /// profile whenever files are named or it differs from the vault default.
+    /// Only the vault default profile with no selection is left out, so a default
+    /// review document is unchanged, and a named selection keeps one stored form
+    /// (and one plan id) when the vault default changes later.
+    pub fn normalized(&self, config: &Config) -> (Option<String>, Vec<String>) {
+        let mut select = self.select.clone();
+        select.sort();
+        select.dedup();
+        let effective = self.profile.as_deref().unwrap_or(&config.files.profile);
+        let profile =
+            (!select.is_empty() || effective != config.files.profile).then(|| effective.to_owned());
+        (profile, select)
+    }
 }
 
 impl Config {
@@ -210,15 +261,7 @@ impl Config {
                 "include_repo_code and include_gguf stay rejected; name GGUF files under selected-gguf-v1",
             ));
         }
-        if !matches!(
-            self.files.profile.as_str(),
-            "publisher-safetensors-v1" | "selected-gguf-v1"
-        ) {
-            return Err(Error::new(
-                "unsupported_policy",
-                "only publisher-safetensors-v1 and selected-gguf-v1 are implemented",
-            ));
-        }
+        check_profile(&self.files.profile)?;
         let mut labels = BTreeSet::new();
         let mut paths = BTreeSet::new();
         for volume in &self.volumes {
@@ -256,7 +299,27 @@ impl Config {
             }
             let id = normalize_repo(&watch.repo_id)?;
             validate_revision(&watch.revision)?;
-            if !watches.insert((id, &watch.revision)) {
+            self.check_file_choice(&watch.file_choice())
+                .map_err(|error| {
+                    Error::new(
+                        if error.code == "unsupported_policy" {
+                            error.code
+                        } else {
+                            "invalid_config"
+                        },
+                        format!("watch {}: {}", watch.repo_id, error.message),
+                    )
+                })?;
+            // One repository can be watched once per file profile and selection,
+            // so an original and a practical GGUF copy can share a commit. Paths
+            // that differ only in ASCII case name the same files on many disks.
+            let (profile, select) = watch.file_choice().normalized(self);
+            let mut select: Vec<String> = select
+                .iter()
+                .map(|path| path.to_ascii_lowercase())
+                .collect();
+            select.sort();
+            if !watches.insert((id, &watch.revision, profile, select)) {
                 return Err(Error::new("invalid_config", "duplicate watch"));
             }
         }
@@ -288,8 +351,78 @@ impl Config {
     /// Deterministic encoding for policy identity (`modelprepper.policy.v2`).
     /// Covers only fields that can change a plan's selection, blockers, or
     /// destination. `watches`, `catalog_path`, non-default `volumes`, and
-    /// reserved `transfer.max_parallel_files` are excluded.
+    /// reserved `transfer.max_parallel_files` are excluded. A review with its own
+    /// file profile or selection uses `policy_digest_for` instead.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>> {
+        self.projection(&self.files, &[])
+    }
+
+    /// Check a file profile and GGUF selection for one watch or review.
+    /// `selected-gguf-v1` named explicitly needs at least one path. A selection
+    /// under the safetensors profile is rejected. Paths are safe relative
+    /// repository paths, each named once.
+    pub fn check_file_choice(&self, choice: &FileChoice) -> Result<()> {
+        if let Some(profile) = &choice.profile {
+            check_profile(profile)?;
+        }
+        let effective = choice.profile.as_deref().unwrap_or(&self.files.profile);
+        if effective == SAFETENSORS_PROFILE && !choice.select.is_empty() {
+            return Err(Error::new(
+                "invalid_usage",
+                "naming files with select requires profile selected-gguf-v1",
+            ));
+        }
+        if choice.profile.as_deref() == Some(SELECTED_GGUF_PROFILE) && choice.select.is_empty() {
+            return Err(Error::new(
+                "invalid_usage",
+                "profile selected-gguf-v1 needs at least one GGUF path to keep in select",
+            ));
+        }
+        if choice.select.len() > MAX_SELECTED_PATHS {
+            return Err(Error::new(
+                "invalid_usage",
+                format!(
+                    "select names at most {MAX_SELECTED_PATHS} GGUF paths; a split set needs only one of its shards"
+                ),
+            ));
+        }
+        for path in &choice.select {
+            crate::validation::validate_file_path(path)
+                .map_err(|error| Error::new("invalid_usage", error.message))?;
+            if !path.to_ascii_lowercase().ends_with(".gguf") {
+                return Err(Error::new(
+                    "invalid_usage",
+                    format!("select names GGUF files only: {path:?}"),
+                ));
+            }
+        }
+        // Each path once, ignoring ASCII case, and no file used as a folder.
+        crate::validation::unique_paths(choice.select.iter().map(String::as_str))
+            .map_err(|error| Error::new("invalid_usage", format!("select: {}", error.message)))
+    }
+
+    /// This config with one review's file profile applied. `None` keeps the vault's.
+    pub fn with_profile(&self, profile: Option<&str>) -> Self {
+        let mut copy = self.clone();
+        if let Some(profile) = profile {
+            copy.files.profile = profile.into();
+        }
+        copy
+    }
+
+    /// Policy digest for one review: the vault policy with that review's file
+    /// profile and selection applied. With neither, this is the vault digest.
+    pub fn policy_digest_for(&self, profile: Option<&str>, select: &[String]) -> Result<String> {
+        let effective = self.with_profile(profile);
+        let mut select = select.to_vec();
+        select.sort();
+        select.dedup();
+        Ok(crate::plan::digest(
+            &effective.projection(&effective.files, &select)?,
+        ))
+    }
+
+    fn projection(&self, files: &FilePolicy, select: &[String]) -> Result<Vec<u8>> {
         self.validate()?;
         #[derive(Serialize)]
         struct PolicyProjection<'a> {
@@ -304,6 +437,9 @@ impl Config {
             transfer_period: &'a str,
             approval_mode: &'a str,
             files: &'a FilePolicy,
+            // Omitted when empty, so a default review keeps the vault digest.
+            #[serde(skip_serializing_if = "<[String]>::is_empty")]
+            select: &'a [String],
         }
         let mut licenses_allow: Vec<&str> =
             self.licenses.allow.iter().map(String::as_str).collect();
@@ -329,10 +465,21 @@ impl Config {
             max_transfer_bytes_per_period: self.transfer.max_transfer_bytes_per_period,
             transfer_period: &self.transfer.period,
             approval_mode: &self.approval.mode,
-            files: &self.files,
+            files,
+            select,
         })
         .map_err(|e| Error::new("invalid_config", e.to_string()))
     }
+}
+
+fn check_profile(profile: &str) -> Result<()> {
+    if !is_known_profile(profile) {
+        return Err(Error::new(
+            "unsupported_policy",
+            "only publisher-safetensors-v1 and selected-gguf-v1 are implemented",
+        ));
+    }
+    Ok(())
 }
 
 /// True when either path is the other path or a path inside it.
@@ -394,6 +541,291 @@ fn prefix_text(prefix: &std::path::PrefixComponent<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EXAMPLE: &str = include_str!("../examples/config.toml");
+
+    fn with_watches(extra: &str) -> Result<Config> {
+        Config::parse(&format!("{EXAMPLE}\n{extra}"))
+    }
+
+    fn gguf_watch(repo: &str, profile: &str, select: &str) -> String {
+        format!(
+            "[[watches]]\nsource = \"huggingface\"\nrepo_type = \"model\"\nrepo_id = \"{repo}\"\n\
+             revision = \"main\"\nupdate_policy = \"propose\"\n{profile}{select}\n"
+        )
+    }
+
+    #[test]
+    fn a_watch_names_its_own_profile_and_gguf_selection() {
+        let config = with_watches(&gguf_watch(
+            "example/model-GGUF",
+            "profile = \"selected-gguf-v1\"\n",
+            "select = [\"q4/model-Q4_K_M.gguf\", \"mmproj-F16.gguf\"]\n",
+        ))
+        .unwrap();
+        let watch = config.watches.last().unwrap();
+        assert_eq!(watch.profile.as_deref(), Some(SELECTED_GGUF_PROFILE));
+        assert_eq!(watch.select.len(), 2);
+        // Watches stay outside the vault digest.
+        assert_eq!(
+            config.canonical_bytes().unwrap(),
+            Config::parse(EXAMPLE).unwrap().canonical_bytes().unwrap()
+        );
+        // The example's own watch of example/model stays, and two more watches of
+        // that repository and revision keep one quant each: an original and two
+        // quants of one commit.
+        with_watches(&format!(
+            "{}{}",
+            gguf_watch(
+                "example/model",
+                "profile = \"selected-gguf-v1\"\n",
+                "select = [\"model-Q4_K_M.gguf\"]\n"
+            ),
+            gguf_watch(
+                "example/model",
+                "profile = \"selected-gguf-v1\"\n",
+                "select = [\"model-Q8_0.gguf\"]\n"
+            ),
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn the_commented_gguf_watch_in_the_example_is_valid() {
+        let (head, tail) = EXAMPLE.split_once("# [[watches]]").unwrap();
+        let uncommented: String = format!("# [[watches]]{tail}")
+            .lines()
+            .map(|line| format!("{}\n", line.strip_prefix("# ").unwrap_or(line)))
+            .collect();
+        let config = Config::parse(&format!("{head}{uncommented}")).unwrap();
+        let watch = config.watches.last().unwrap();
+        assert_eq!(watch.repo_id, "example/model-GGUF");
+        assert_eq!(watch.select, ["model-Q4_K_M.gguf"]);
+    }
+
+    #[test]
+    fn watch_profile_and_selection_errors_are_reported_before_any_request() {
+        let gguf = "profile = \"selected-gguf-v1\"\n";
+        for (profile, select, code, text) in [
+            (
+                "",
+                "select = [\"a.gguf\"]\n",
+                "invalid_config",
+                "requires profile",
+            ),
+            (
+                "profile = \"publisher-safetensors-v1\"\n",
+                "select = [\"a.gguf\"]\n",
+                "invalid_config",
+                "requires profile",
+            ),
+            (gguf, "", "invalid_config", "at least one GGUF path"),
+            (
+                gguf,
+                "select = []\n",
+                "invalid_config",
+                "at least one GGUF path",
+            ),
+            (
+                gguf,
+                "select = [\"../a.gguf\"]\n",
+                "invalid_config",
+                "unsafe",
+            ),
+            (gguf, "select = [\"/a.gguf\"]\n", "invalid_config", "unsafe"),
+            (
+                gguf,
+                "select = [\"dir\\\\a.gguf\"]\n",
+                "invalid_config",
+                "unsafe",
+            ),
+            (gguf, "select = [\"\"]\n", "invalid_config", "1..240"),
+            (
+                gguf,
+                "select = [\"LICENSE\"]\n",
+                "invalid_config",
+                "GGUF files only",
+            ),
+            (
+                gguf,
+                "select = [\"a.gguf\", \"a.gguf\"]\n",
+                "invalid_config",
+                "duplicate or case-colliding",
+            ),
+            (
+                gguf,
+                "select = [\"a.gguf\", \"A.GGUF\"]\n",
+                "invalid_config",
+                "duplicate or case-colliding",
+            ),
+            (
+                gguf,
+                "select = [\"a.gguf\", \"a.gguf/b.gguf\"]\n",
+                "invalid_config",
+                "parent directory",
+            ),
+            (
+                "profile = \"whole-repo-v1\"\n",
+                "select = [\"a.gguf\"]\n",
+                "unsupported_policy",
+                "only publisher-safetensors-v1",
+            ),
+        ] {
+            let error = with_watches(&gguf_watch("example/model-GGUF", profile, select))
+                .expect_err(&format!("{profile}{select}"));
+            assert_eq!(error.code, code, "{profile}{select}: {}", error.message);
+            assert!(
+                error.message.contains(text),
+                "{profile}{select}: {}",
+                error.message
+            );
+            assert!(
+                error.message.contains("example/model-GGUF") || code == "unsupported_policy",
+                "{}",
+                error.message
+            );
+        }
+        // The same watch twice, spelled with and without the default profile, is a duplicate.
+        let base = EXAMPLE.split("[[watches]]").next().unwrap();
+        let twice = Config::parse(&format!(
+            "{base}{}{}",
+            gguf_watch("example/model", "", ""),
+            gguf_watch(
+                "example/model",
+                "profile = \"publisher-safetensors-v1\"\n",
+                ""
+            ),
+        ))
+        .unwrap_err();
+        assert_eq!(twice.message, "duplicate watch");
+        let reordered = Config::parse(&format!(
+            "{base}{}{}",
+            gguf_watch("example/model", gguf, "select = [\"a.gguf\", \"b.gguf\"]\n"),
+            gguf_watch("example/model", gguf, "select = [\"b.gguf\", \"a.gguf\"]\n"),
+        ))
+        .unwrap_err();
+        assert_eq!(reordered.message, "duplicate watch");
+        let recased = Config::parse(&format!(
+            "{base}{}{}",
+            gguf_watch("example/model", gguf, "select = [\"model-Q4_K_M.gguf\"]\n"),
+            gguf_watch("example/model", gguf, "select = [\"MODEL-q4_k_m.gguf\"]\n"),
+        ))
+        .unwrap_err();
+        assert_eq!(recased.message, "duplicate watch");
+        // A selection is bounded.
+        let many = |count: usize| {
+            let paths: Vec<String> = (0..count).map(|i| format!("\"m-{i}.gguf\"")).collect();
+            format!("select = [{}]\n", paths.join(", "))
+        };
+        with_watches(&gguf_watch("example/many", gguf, &many(MAX_SELECTED_PATHS))).unwrap();
+        let over = with_watches(&gguf_watch(
+            "example/many",
+            gguf,
+            &many(MAX_SELECTED_PATHS + 1),
+        ))
+        .unwrap_err();
+        assert_eq!(over.code, "invalid_config");
+        assert!(over.message.contains("at most 64"), "{}", over.message);
+        // Under a selected-gguf-v1 vault default, a watch may omit the profile and
+        // name files, and a watch with neither keeps the older behavior.
+        let gguf_vault = EXAMPLE.replace(
+            "profile = \"publisher-safetensors-v1\"",
+            "profile = \"selected-gguf-v1\"",
+        );
+        let base = gguf_vault.split("[[watches]]").next().unwrap();
+        Config::parse(&format!(
+            "{base}{}{}",
+            gguf_watch("example/model", "", ""),
+            gguf_watch("example/other", "", "select = [\"a.gguf\"]\n"),
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn a_named_selection_keeps_one_stored_form_whatever_the_vault_default() {
+        let safetensors = Config::parse(EXAMPLE).unwrap();
+        let mut gguf = safetensors.clone();
+        gguf.files.profile = SELECTED_GGUF_PROFILE.into();
+        let stored = (
+            Some(SELECTED_GGUF_PROFILE.to_owned()),
+            vec!["a.gguf".to_owned(), "b.gguf".to_owned()],
+        );
+        let explicit = FileChoice {
+            profile: Some(SELECTED_GGUF_PROFILE.into()),
+            select: vec!["b.gguf".into(), "a.gguf".into()],
+        };
+        let implicit = FileChoice {
+            profile: None,
+            ..explicit.clone()
+        };
+        assert_eq!(explicit.normalized(&safetensors), stored);
+        assert_eq!(explicit.normalized(&gguf), stored);
+        assert_eq!(implicit.normalized(&gguf), stored);
+        // Only the vault default profile with no selection is left out.
+        let default = FileChoice::default();
+        assert_eq!(default.normalized(&safetensors), (None, Vec::new()));
+        assert_eq!(default.normalized(&gguf), (None, Vec::new()));
+        let named_default = FileChoice {
+            profile: Some(SAFETENSORS_PROFILE.into()),
+            select: Vec::new(),
+        };
+        assert_eq!(named_default.normalized(&safetensors), (None, Vec::new()));
+        assert_eq!(
+            named_default.normalized(&gguf),
+            (Some(SAFETENSORS_PROFILE.to_owned()), Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_review_digest_applies_its_own_profile_and_selection() {
+        let config = Config::parse(EXAMPLE).unwrap();
+        let vault = crate::plan::digest(&config.canonical_bytes().unwrap());
+        assert_eq!(config.policy_digest_for(None, &[]).unwrap(), vault);
+        assert_eq!(
+            config
+                .policy_digest_for(Some(SAFETENSORS_PROFILE), &[])
+                .unwrap(),
+            vault
+        );
+        let q4 = config
+            .policy_digest_for(
+                Some(SELECTED_GGUF_PROFILE),
+                &["b.gguf".into(), "a.gguf".into()],
+            )
+            .unwrap();
+        assert_ne!(q4, vault);
+        assert_eq!(
+            q4,
+            config
+                .policy_digest_for(
+                    Some(SELECTED_GGUF_PROFILE),
+                    &["a.gguf".into(), "b.gguf".into(), "a.gguf".into()]
+                )
+                .unwrap()
+        );
+        assert_ne!(
+            q4,
+            config
+                .policy_digest_for(Some(SELECTED_GGUF_PROFILE), &["a.gguf".into()])
+                .unwrap()
+        );
+        // Without a selection the GGUF projection is the vault digest of a
+        // selected-gguf-v1 vault, so changing the default keeps it equal.
+        let mut gguf_vault = config.clone();
+        gguf_vault.files.profile = SELECTED_GGUF_PROFILE.into();
+        assert_eq!(
+            config
+                .policy_digest_for(Some(SELECTED_GGUF_PROFILE), &[])
+                .unwrap(),
+            crate::plan::digest(&gguf_vault.canonical_bytes().unwrap())
+        );
+        assert_eq!(
+            gguf_vault
+                .policy_digest_for(None, &["a.gguf".into(), "b.gguf".into()])
+                .unwrap(),
+            q4
+        );
+    }
 
     #[test]
     fn distinct_directory_names_do_not_overlap() {

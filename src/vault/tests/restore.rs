@@ -1868,6 +1868,8 @@ fn an_adoption_recovery_bundle_keeps_terms_and_the_tokenizer_directory() {
             min_free_bytes: 1,
             workspace_bytes: None,
             blockers: Vec::new(),
+            files_profile: None,
+            selection: Vec::new(),
         },
     };
     let row = CustodyRow {

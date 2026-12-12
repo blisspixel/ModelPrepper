@@ -30,7 +30,7 @@ Document stable reason codes and exit semantics in M0. Expected no-work conditio
 
 ## Configuration sketch
 
-Illustrative future configuration. The current validator accepts only the subset in [examples/config.toml](../examples/config.toml). The implemented file profiles are `publisher-safetensors-v1` and `selected-gguf-v1`, and `include_gguf` stays false. The `[discovery]` and `[worries]` sections below are not implemented. `discover` reads a separate constraint file and does not read this config:
+Illustrative future configuration. The current validator accepts only the subset in [examples/config.toml](../examples/config.toml). The implemented file profiles are `publisher-safetensors-v1` and `selected-gguf-v1`, and `include_gguf` stays false. A `[[watches]]` entry may also name its own `profile` and `select` list; see the commented watch in that example. The `[discovery]` and `[worries]` sections below are not implemented. `discover` reads a separate constraint file and does not read this config:
 
 ```toml
 schema_version = 1

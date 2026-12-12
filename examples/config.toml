@@ -35,3 +35,15 @@ repo_type = "model"
 repo_id = "example/model"
 revision = "main"
 update_policy = "propose"
+
+# A practical GGUF copy beside the originals: one quota, one catalog. This watch
+# keeps only the named quant (plus the repository's license and notice files).
+# Uncomment and name the exact file from `resolve`.
+# [[watches]]
+# source = "huggingface"
+# repo_type = "model"
+# repo_id = "example/model-GGUF"
+# revision = "main"
+# update_policy = "propose"
+# profile = "selected-gguf-v1"
+# select = ["model-Q4_K_M.gguf"]

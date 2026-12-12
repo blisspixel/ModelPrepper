@@ -1,5 +1,6 @@
 use super::*;
 use crate::{hub::CapturedEvidence, vault::initialize};
+use rusqlite::params;
 use std::fs;
 use tempfile::TempDir;
 
@@ -138,7 +139,9 @@ fn missing_destination_blocks_proposal_before_network_and_retains_offline_review
     let review = fixture(&config);
     fs::rename(&config.volumes[0].path, dir.path().join("unplugged")).unwrap();
     assert_eq!(
-        propose(&config, "invalid", "main").unwrap_err().code,
+        propose(&config, "invalid", "main", &Default::default())
+            .unwrap_err()
+            .code,
         "volume_unavailable"
     );
     assert_eq!(
@@ -164,7 +167,9 @@ fn missing_destination_blocks_proposal_before_network_and_retains_offline_review
         .unwrap();
     drop(catalog);
     assert_eq!(
-        propose(&config, "invalid", "main").unwrap_err().code,
+        propose(&config, "invalid", "main", &Default::default())
+            .unwrap_err()
+            .code,
         "vault_not_ready"
     );
 }
@@ -544,7 +549,9 @@ fn table_exists(connection: &rusqlite::Connection, name: &str) -> bool {
 fn invalid_source_fails_without_saving_a_review() {
     let (_dir, config) = setup();
     assert_eq!(
-        propose(&config, "bad", "main").unwrap_err().code,
+        propose(&config, "bad", "main", &Default::default())
+            .unwrap_err()
+            .code,
         "invalid_repo"
     );
     assert!(proposals(&config, None, 20).unwrap().proposals.is_empty());
@@ -592,4 +599,193 @@ fn cli_shows_saved_evidence_and_records_only_the_exact_rejection() {
     };
     assert_eq!(rejected["decision"], "rejected");
     assert_eq!(rejected["transfer_authorized"], false);
+}
+
+#[test]
+fn a_default_review_document_keeps_its_older_shape_and_plan_id() {
+    let (_dir, config) = setup();
+    let review = fixture(&config);
+    let document: String = open_catalog(&config, false)
+        .unwrap()
+        .db
+        .query_row(
+            "SELECT document FROM proposals WHERE id=?1",
+            [&review.plan_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(digest(document.as_bytes()), review.plan_id);
+    assert!(document.starts_with(
+        "{\"schema_version\":1,\"domain\":\"modelprepper.source-review.v1\",\"vault_id\":"
+    ));
+    // Blockers are still the last field: no profile or selection key follows.
+    let tail = &document[document.rfind("\"blockers\":").unwrap()..];
+    assert_eq!(tail.matches("\":").count(), 1, "{tail}");
+    assert!(!document.contains("files_profile") && !document.contains("\"selection\""));
+    assert_eq!(
+        review.review.policy_digest,
+        digest(&config.canonical_bytes().unwrap())
+    );
+    // Naming the vault's own profile is the default review, not a new one.
+    let catalog = open_catalog(&config, false).unwrap();
+    let inventory =
+        Inventory::parse(include_str!("../../../tests/fixtures/inventory.json")).unwrap();
+    let explicit = save_choosing(
+        &catalog,
+        &config,
+        Resolution {
+            schema_version: 1,
+            mode: "resolved_inventory",
+            transfer_authorized: false,
+            inventory,
+            evidence: review.review.evidence.clone(),
+            terms_not_captured: Vec::new(),
+        },
+        destination(&catalog, &config).unwrap(),
+        &FileChoice {
+            profile: Some("publisher-safetensors-v1".into()),
+            select: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(explicit.plan_id, review.plan_id);
+}
+
+#[test]
+fn a_selected_gguf_review_records_its_choice_and_renders_it() {
+    let (_dir, config) = setup();
+    let catalog = open_catalog(&config, false).unwrap();
+    let mut inventory =
+        Inventory::parse(include_str!("../../../tests/fixtures/inventory.json")).unwrap();
+    inventory.layout = "gguf-v1".into();
+    let weight = inventory
+        .files
+        .iter_mut()
+        .find(|file| file.role == crate::inventory::Role::Weight)
+        .unwrap();
+    weight.path = "model-Q4_K_M.gguf".into();
+    let choice = FileChoice {
+        profile: Some("selected-gguf-v1".into()),
+        select: vec!["model-Q4_K_M.gguf".into()],
+    };
+    let proposal = save_choosing(
+        &catalog,
+        &config,
+        Resolution {
+            schema_version: 1,
+            mode: "resolved_inventory",
+            transfer_authorized: false,
+            inventory,
+            evidence: Vec::new(),
+            terms_not_captured: Vec::new(),
+        },
+        destination(&catalog, &config).unwrap(),
+        &choice,
+    )
+    .unwrap();
+    assert!(proposal.policy_current);
+    assert_eq!(
+        proposal.review.files_profile.as_deref(),
+        Some("selected-gguf-v1")
+    );
+    assert_eq!(proposal.review.selection, ["model-Q4_K_M.gguf"]);
+    assert_eq!(
+        proposal.review.policy_digest,
+        config
+            .policy_digest_for(Some("selected-gguf-v1"), &choice.select)
+            .unwrap()
+    );
+    assert!(
+        proposal
+            .review
+            .selected_files
+            .iter()
+            .any(|file| file.path == "model-Q4_K_M.gguf")
+    );
+    let card = crate::present::render_proposal(&proposal, false, 100);
+    assert!(card.contains("selected GGUF model-Q4_K_M.gguf"), "{card}");
+    let json = serde_json::to_value(&proposal).unwrap();
+    assert_eq!(json["review"]["files_profile"], "selected-gguf-v1");
+}
+
+#[test]
+fn propose_checks_the_file_choice_before_it_opens_the_vault_or_a_socket() {
+    // No vault exists here, so a check that ran later would fail differently.
+    let dir = TempDir::new().unwrap();
+    let config = Config::default_for(dir.path().join("catalog"), dir.path().join("models"));
+    for (profile, select) in [
+        (Some("selected-gguf-v1"), vec![]),
+        (None, vec!["model-Q4_K_M.gguf".to_owned()]),
+        (Some("selected-gguf-v1"), vec!["../model.gguf".to_owned()]),
+    ] {
+        let choice = FileChoice {
+            profile: profile.map(str::to_owned),
+            select,
+        };
+        assert_eq!(
+            propose(&config, "example/model", "main", &choice)
+                .unwrap_err()
+                .code,
+            "invalid_usage",
+            "{choice:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stored_unknown_file_profile_is_an_invalid_review_and_drops_its_grant() {
+    let (_dir, config) = setup();
+    let review = fixture(&config);
+    let catalog = open_catalog(&config, false).unwrap();
+    let document: String = catalog
+        .db
+        .query_row(
+            "SELECT document FROM proposals WHERE id=?1",
+            [&review.plan_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    // A well-formed document, hashed to its own id, naming a profile this
+    // version does not implement.
+    let forged = format!(
+        "{},\"files_profile\":\"whole-repo-v1\"}}",
+        document.strip_suffix('}').unwrap()
+    );
+    let id = digest(forged.as_bytes());
+    catalog
+        .db
+        .execute(
+            "INSERT INTO proposals (id, document, observed_available_bytes, decision, decided_at)
+             VALUES (?1, ?2, '1', 'approved', 1)",
+            params![id, forged],
+        )
+        .unwrap();
+    catalog
+        .db
+        .execute(
+            "INSERT INTO grants (plan_id, document) VALUES (?1, '{}')",
+            [&id],
+        )
+        .unwrap();
+    drop(catalog);
+    assert_eq!(
+        show_proposal(&config, &id).unwrap_err().code,
+        "invalid_proposal"
+    );
+    let dropped = super::super::grant::current_grant_with(
+        &config,
+        &id,
+        crate::transfer::KernelSocketBuffers {
+            receive_bytes: 1,
+            send_bytes: 1,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(dropped.code, "grant_dropped");
+    let grants: i64 = open_catalog(&config, false)
+        .unwrap()
+        .db
+        .query_row("SELECT COUNT(*) FROM grants", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(grants, 0);
 }

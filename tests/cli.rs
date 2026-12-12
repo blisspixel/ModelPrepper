@@ -757,6 +757,38 @@ fn selecting_files_requires_the_gguf_profile_and_stays_unauthorized() {
         serde_json::from_slice::<serde_json::Value>(&rejected.stderr).unwrap()["error"]["code"],
         "invalid_usage"
     );
+    // propose checks its file choice before it opens a vault or contacts a publisher.
+    for choice in [
+        vec!["--select", "model-Q4_K_M.gguf"],
+        vec!["--profile", "selected-gguf-v1"],
+        vec!["--profile", "selected-gguf-v1", "--select", "../model.gguf"],
+    ] {
+        let mut args = vec![
+            "propose",
+            "--config",
+            "examples/config.toml",
+            "--repo",
+            "example/model",
+        ];
+        args.extend(choice);
+        let refused = binary(&args);
+        assert_eq!(refused.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&refused.stderr).unwrap()["error"]["code"],
+            "invalid_usage",
+            "{args:?}"
+        );
+    }
+    let unknown = binary(&[
+        "propose",
+        "--config",
+        "examples/config.toml",
+        "--repo",
+        "example/model",
+        "--profile",
+        "whole-repo-v1",
+    ]);
+    assert_eq!(unknown.status.code(), Some(2));
     let dir = TempDir::new().unwrap();
     let mut config =
         modelprepper::Config::default_for(dir.path().join("catalog"), dir.path().join("models"));

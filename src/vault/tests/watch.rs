@@ -61,6 +61,8 @@ fn watch(repo: &str) -> crate::config::Watch {
         repo_id: repo.into(),
         revision: "main".into(),
         update_policy: "propose".into(),
+        profile: None,
+        select: Vec::new(),
     }
 }
 
@@ -812,6 +814,8 @@ fn text_names_each_action_and_points_at_the_next_step() {
                 detail: "sealed inside the current grant".into(),
                 upstream_event: None,
                 protected_copies: None,
+                files_profile: None,
+                selection: Vec::new(),
             },
             WatchEntry {
                 repo_id: "example/other".into(),
@@ -822,6 +826,8 @@ fn text_names_each_action_and_points_at_the_next_step() {
                 detail: "removed".into(),
                 upstream_event: None,
                 protected_copies: None,
+                files_profile: None,
+                selection: Vec::new(),
             },
         ],
         ..empty
@@ -862,6 +868,8 @@ fn text_names_each_action_and_points_at_the_next_step() {
             detail: "removed".into(),
             upstream_event: None,
             protected_copies: None,
+            files_profile: None,
+            selection: Vec::new(),
         }],
     };
     let singular = crate::present::render_watch(&one, false, 80);
@@ -1658,4 +1666,427 @@ fn a_rejected_revision_is_reported_and_a_stray_grant_row_without_approval_is_ign
     let shown = crate::vault::show_proposal(&config, &plan).unwrap();
     let card = crate::present::render_proposal(&shown, false, 80);
     assert!(card.contains("transfer not authorized"), "{card}");
+}
+
+const Q4: &[u8] = b"GGUF fixture: a practical Q4_K_M quantization";
+const Q8: &[u8] = b"GGUF fixture: a larger Q8_0 quantization";
+const Q5: &[u8] = b"GGUF fixture: a Q5_K_M quantization";
+
+fn gguf_resolution(revision: &str) -> Resolution {
+    let mut resolved = resolution_for("example/model-GGUF", revision);
+    let hashed = |path: &str, bytes: &[u8], role| SourceFile {
+        path: path.into(),
+        size_bytes: bytes.len() as u64,
+        upstream_hash: Some(UpstreamHash {
+            algorithm: HashAlgorithm::Sha256,
+            value: digest(bytes),
+        }),
+        role,
+        required: false,
+    };
+    resolved.inventory.layout = "gguf-v1".into();
+    resolved.inventory.files = vec![
+        hashed("LICENSE", LICENSE, Role::License),
+        hashed("model-Q4_K_M.gguf", Q4, Role::Weight),
+        hashed("model-Q5_K_M.gguf", Q5, Role::Weight),
+        hashed("model-Q8_0.gguf", Q8, Role::Weight),
+    ];
+    resolved
+}
+
+fn gguf_watch(select: &[&str]) -> crate::config::Watch {
+    crate::config::Watch {
+        profile: Some("selected-gguf-v1".into()),
+        select: select.iter().map(|path| (*path).to_owned()).collect(),
+        ..watch("example/model-GGUF")
+    }
+}
+
+fn portfolio_resolve(repo: &str, _: &str) -> crate::Result<Resolution> {
+    Ok(if repo == "example/model" {
+        resolution(REVISION)
+    } else {
+        gguf_resolution(NEXT)
+    })
+}
+
+fn selection_dir(
+    config: &crate::Config,
+    repo: &str,
+    revision: &str,
+    layout: &str,
+    paths: &[&str],
+) -> PathBuf {
+    let selection = super::super::adoption::selection_id(layout, paths);
+    super::super::adoption::selection_publish_dir(
+        &config.volumes[0].path,
+        repo,
+        revision,
+        &selection,
+    )
+}
+
+#[test]
+fn one_vault_keeps_an_original_and_selected_gguf_copies_under_one_quota() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![
+        watch("example/model"),
+        gguf_watch(&["model-Q4_K_M.gguf"]),
+        gguf_watch(&["model-Q8_0.gguf"]),
+    ];
+    // The whole config, with per-watch profiles, survives a TOML round trip.
+    let text = toml::to_string(&config).unwrap();
+    assert_eq!(crate::Config::parse(&text).unwrap().watches, config.watches);
+    let http = closed();
+    let mut calls = Vec::new();
+    let proposed = run_with(
+        &config,
+        &stage,
+        |repo, revision| {
+            calls.push(repo.to_owned());
+            portfolio_resolve(repo, revision)
+        },
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    // Two watches of one repository and revision resolve once per pass.
+    assert_eq!(calls, ["example/model", "example/model-GGUF"]);
+    // Each entry names what its watch keeps; the default watch adds no fields.
+    assert_eq!(proposed.entries[0].files_profile, None);
+    assert!(proposed.entries[0].selection.is_empty());
+    let json = serde_json::to_value(&proposed).unwrap();
+    assert!(json["entries"][0].get("files_profile").is_none());
+    assert!(json["entries"][0].get("selection").is_none());
+    assert_eq!(json["entries"][1]["files_profile"], "selected-gguf-v1");
+    assert_eq!(json["entries"][2]["selection"][0], "model-Q8_0.gguf");
+    let text = crate::present::render_watch(&proposed, false, 120);
+    assert!(text.contains("GGUF model-Q4_K_M.gguf"), "{text}");
+    assert!(text.contains("GGUF model-Q8_0.gguf"), "{text}");
+    let plans: Vec<String> = proposed
+        .entries
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry.action, "proposed", "{entry:?}");
+            entry.plan_id.clone().unwrap()
+        })
+        .collect();
+    let original = crate::vault::show_proposal(&config, &plans[0]).unwrap();
+    assert_eq!(original.review.files_profile, None);
+    assert!(original.review.selection.is_empty());
+    assert_eq!(
+        original.review.policy_digest,
+        digest(&config.canonical_bytes().unwrap())
+    );
+    let q4 = crate::vault::show_proposal(&config, &plans[1]).unwrap();
+    assert!(
+        q4.policy_current,
+        "a GGUF review is current beside the safetensors default"
+    );
+    assert_eq!(q4.review.files_profile.as_deref(), Some("selected-gguf-v1"));
+    assert_eq!(q4.review.selection, ["model-Q4_K_M.gguf"]);
+    assert_ne!(q4.review.policy_digest, original.review.policy_digest);
+    let selected: Vec<&str> = q4
+        .review
+        .selected_files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(selected, ["LICENSE", "model-Q4_K_M.gguf"]);
+    assert_eq!(
+        q4.review.blockers,
+        [crate::plan::Blocker::TransferBackendUnqualified]
+    );
+    for plan in &plans {
+        grant(&config, plan);
+    }
+
+    // One pass fetches all three inside their grants: the original's five files,
+    // then each quant with the license it carries.
+    let mut bodies: Vec<Vec<u8>> = responses();
+    bodies.extend([ranged(LICENSE), ranged(Q4), ranged(LICENSE), ranged(Q8)]);
+    let server = Server::new(bodies);
+    let origin = server.origin.clone();
+    let live = crate::http::Http::fixture(&origin);
+    let fetched = run_with(
+        &config,
+        &stage,
+        portfolio_resolve,
+        &io(&live, &origin, NOW, None),
+    )
+    .unwrap();
+    let requests = server.finish();
+    assert_eq!(requests.len(), 9);
+    assert!(requests[6].contains("model-Q4_K_M.gguf"));
+    assert!(requests[8].contains("model-Q8_0.gguf"));
+    for entry in &fetched.entries {
+        assert_eq!(entry.action, "fetched", "{entry:?}");
+    }
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 3);
+    // One weekly ledger charges every copy against the same cap.
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM period_charges"), 3);
+    assert!(
+        published(&config, REVISION)
+            .join("modelprepper-bundle.json")
+            .is_file()
+    );
+    // Two quants of the same commit coexist in their own selection folders.
+    let q4_dir = selection_dir(
+        &config,
+        "example/model-GGUF",
+        NEXT,
+        "gguf-v1",
+        &["LICENSE", "model-Q4_K_M.gguf"],
+    );
+    let q8_dir = selection_dir(
+        &config,
+        "example/model-GGUF",
+        NEXT,
+        "gguf-v1",
+        &["LICENSE", "model-Q8_0.gguf"],
+    );
+    assert_ne!(q4_dir, q8_dir);
+    assert_eq!(fs::read(q4_dir.join("model-Q4_K_M.gguf")).unwrap(), Q4);
+    assert_eq!(fs::read(q8_dir.join("model-Q8_0.gguf")).unwrap(), Q8);
+    assert!(!q4_dir.join("model-Q8_0.gguf").exists());
+    for plan in &plans {
+        assert!(crate::vault::verify_sealed(&config, plan).unwrap().matched);
+    }
+
+    let again = run_with(
+        &config,
+        &stage,
+        portfolio_resolve,
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    for (entry, plan) in again.entries.iter().zip(&plans) {
+        assert_eq!(entry.action, "unchanged", "{entry:?}");
+        assert_eq!(entry.plan_id.as_deref(), Some(plan.as_str()));
+    }
+}
+
+#[test]
+fn a_changed_selection_is_a_new_review_and_unrelated_watches_change_nothing() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model"), gguf_watch(&["model-Q8_0.gguf"])];
+    let http = closed();
+    let first = run_with(
+        &config,
+        &stage,
+        portfolio_resolve,
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    let original = first.entries[0].plan_id.clone().unwrap();
+    let q8 = first.entries[1].plan_id.clone().unwrap();
+    grant(&config, &original);
+    grant(&config, &q8);
+
+    // Adding an unrelated watch, original or GGUF, keeps every review and grant current.
+    let mut added = config.clone();
+    added.watches.push(watch("example/other"));
+    added.watches.push(gguf_watch(&["model-Q4_K_M.gguf"]));
+    added.validate().unwrap();
+    for plan in [&original, &q8] {
+        assert!(
+            crate::vault::show_proposal(&added, plan)
+                .unwrap()
+                .policy_current
+        );
+        super::super::grant::current_grant_with(&added, plan, kernel()).unwrap();
+    }
+
+    // Changing the watch's selection gives a new review under a new digest. The
+    // old grant does not authorize the new file set, so nothing is fetched.
+    let mut changed = config.clone();
+    changed.watches[1] = gguf_watch(&["model-Q5_K_M.gguf"]);
+    let next = run_with(
+        &changed,
+        &stage,
+        portfolio_resolve,
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_eq!(next.entries[1].action, "proposed", "{:?}", next.entries[1]);
+    let q5 = next.entries[1].plan_id.clone().unwrap();
+    assert_ne!(q5, q8);
+    let q5_review = crate::vault::show_proposal(&changed, &q5).unwrap();
+    let q8_review = crate::vault::show_proposal(&changed, &q8).unwrap();
+    assert_ne!(
+        q5_review.review.policy_digest,
+        q8_review.review.policy_digest
+    );
+    assert_eq!(
+        q8_review.review.policy_digest,
+        changed
+            .policy_digest_for(Some("selected-gguf-v1"), &["model-Q8_0.gguf".into()])
+            .unwrap()
+    );
+    assert_ne!(
+        q8_review.review.policy_digest,
+        changed
+            .policy_digest_for(Some("selected-gguf-v1"), &["model-Q5_K_M.gguf".into()])
+            .unwrap()
+    );
+    assert_eq!(
+        super::super::grant::current_grant_with(&changed, &q5, kernel())
+            .unwrap_err()
+            .code,
+        "grant_not_recorded"
+    );
+
+    // Switching the watch back to the vault default profile also proposes anew.
+    let mut defaulted = config.clone();
+    defaulted.watches[1] = watch("example/model-GGUF");
+    let plain = run_with(
+        &defaulted,
+        &stage,
+        portfolio_resolve,
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    let plain_plan = plain.entries[1].plan_id.clone().unwrap();
+    assert_ne!(plain_plan, q8);
+    let plain_review = crate::vault::show_proposal(&defaulted, &plain_plan).unwrap();
+    assert_eq!(plain_review.review.files_profile, None);
+    assert!(
+        plain_review
+            .review
+            .blockers
+            .contains(&crate::plan::Blocker::UnsupportedLayout)
+    );
+
+    // A plan-relevant policy edit makes every review stale, GGUF ones included,
+    // and drops their grants.
+    let mut tighter = config.clone();
+    tighter.storage.min_free_bytes += 1;
+    for plan in [&original, &q8] {
+        assert!(
+            !crate::vault::show_proposal(&tighter, plan)
+                .unwrap()
+                .policy_current
+        );
+    }
+    let dropped = super::super::grant::current_grant_with(&tighter, &q8, kernel()).unwrap_err();
+    assert_eq!(dropped.code, "grant_dropped");
+
+    // Making selected GGUF the vault default leaves a review that already named
+    // that profile current, and turns the safetensors review stale.
+    let mut gguf_default = config.clone();
+    gguf_default.files.profile = "selected-gguf-v1".into();
+    gguf_default.watches = vec![gguf_watch(&["model-Q8_0.gguf"])];
+    assert!(
+        !crate::vault::show_proposal(&gguf_default, &original)
+            .unwrap()
+            .policy_current
+    );
+    assert!(
+        crate::vault::show_proposal(&gguf_default, &q8)
+            .unwrap()
+            .policy_current
+    );
+}
+
+#[test]
+fn an_approved_gguf_watch_keeps_its_plan_when_the_vault_default_changes() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![gguf_watch(&["model-Q8_0.gguf"])];
+    let http = closed();
+    let first = run_with(
+        &config,
+        &stage,
+        portfolio_resolve,
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    let plan = first.entries[0].plan_id.clone().unwrap();
+    grant(&config, &plan);
+
+    // The owner makes selected GGUF the vault default and drops the now
+    // redundant profile line. The same files are the same review and grant.
+    let mut gguf_default = config.clone();
+    gguf_default.files.profile = "selected-gguf-v1".into();
+    gguf_default.watches[0].profile = None;
+    gguf_default.validate().unwrap();
+    assert!(
+        crate::vault::show_proposal(&gguf_default, &plan)
+            .unwrap()
+            .policy_current
+    );
+    super::super::grant::current_grant_with(&gguf_default, &plan, kernel()).unwrap();
+    let server = Server::new(vec![ranged(LICENSE), ranged(Q8)]);
+    let origin = server.origin.clone();
+    let live = crate::http::Http::fixture(&origin);
+    let fetched = run_with(
+        &gguf_default,
+        &stage,
+        portfolio_resolve,
+        &io(&live, &origin, NOW, None),
+    )
+    .unwrap();
+    assert_eq!(server.finish().len(), 2);
+    assert_eq!(
+        fetched.entries[0].action, "fetched",
+        "{:?}",
+        fetched.entries[0]
+    );
+    assert_eq!(fetched.entries[0].plan_id.as_deref(), Some(plan.as_str()));
+    assert_eq!(count(&gguf_default, "SELECT COUNT(*) FROM proposals"), 1);
+}
+
+#[test]
+fn two_watches_of_one_missing_source_record_one_observation_per_pass() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![
+        gguf_watch(&["model-Q4_K_M.gguf"]),
+        gguf_watch(&["model-Q8_0.gguf"]),
+    ];
+    let http = closed();
+    let mut calls = 0;
+    let missing = run_with(
+        &config,
+        &stage,
+        |_, _| {
+            calls += 1;
+            Err(Error::new(
+                "revision_not_found",
+                "publisher removed the commit",
+            ))
+        },
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    for entry in &missing.entries {
+        assert_eq!(entry.action, "source_missing");
+        assert_eq!(entry.upstream_event, Some("revision_missing"));
+        assert_eq!(entry.protected_copies, Some(0));
+    }
+    let events = crate::vault::status(&config).unwrap().upstream;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].observations, 1);
+    assert!(events[0].open);
+
+    // Served again: both watches resolve once and the event closes once.
+    let mut calls = 0;
+    let served = run_with(
+        &config,
+        &stage,
+        |repo, revision| {
+            calls += 1;
+            portfolio_resolve(repo, revision)
+        },
+        &io(&http, "http://127.0.0.1:1", NOW + 60, None),
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert!(
+        served
+            .entries
+            .iter()
+            .all(|entry| entry.action == "proposed")
+    );
+    let events = crate::vault::status(&config).unwrap().upstream;
+    assert_eq!(events[0].observations, 1);
+    assert!(!events[0].open);
 }

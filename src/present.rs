@@ -1158,10 +1158,18 @@ pub fn render_watch(report: &crate::vault::WatchReport, color: bool, columns: us
                 .as_deref()
                 .map(short_id)
                 .unwrap_or_else(|| "no plan".into());
+            // Two watches of one repository and revision differ only in what they keep.
+            let kept = if !entry.selection.is_empty() {
+                format!("  GGUF {}", entry.selection.join(", "))
+            } else if let Some(profile) = &entry.files_profile {
+                format!("  {profile}")
+            } else {
+                String::new()
+            };
             lines.push(field(
                 columns,
                 entry.action,
-                &format!("{} @ {}  {plan}", entry.repo_id, short_id(revision)),
+                &format!("{} @ {}  {plan}{kept}", entry.repo_id, short_id(revision)),
             ));
             if !matches!(
                 entry.action,
@@ -1817,6 +1825,13 @@ pub fn render_proposal(proposal: &crate::vault::Proposal, color: bool, columns: 
         true,
         columns,
     ));
+    if !proposal.review.selection.is_empty() {
+        lines.push(field(
+            columns,
+            "kept",
+            &format!("selected GGUF {}", proposal.review.selection.join(", ")),
+        ));
+    }
     if !proposal.policy_current {
         lines.push(field(columns, "policy", "stale (config changed)"));
     }
@@ -2785,6 +2800,8 @@ mod tests {
                             min_free_bytes: 1,
                             workspace_bytes: None,
                             blockers: vec![Blocker::LocalInventoryUntrusted],
+                            files_profile: None,
+                            selection: Vec::new(),
                         },
                     },
                     color,
