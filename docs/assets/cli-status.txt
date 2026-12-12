@@ -1,5 +1,5 @@
-ready  vault 67566492
+ready  vault 3948484e
   primary  mounted  tmpfs  4.3 GB (4.0 GiB) free
-  path  /var/tmp/modelprepper-demo-hzllx4/models
+  path  /var/tmp/modelprepper-demo-vSv84Y/models
   preserved  none yet
 next: modelprepper resolve --repo <org/model>

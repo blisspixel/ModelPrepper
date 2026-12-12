@@ -28,9 +28,13 @@ done
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64) target=x86_64-unknown-linux-gnu ;;
     Linux:aarch64|Linux:arm64) target=aarch64-unknown-linux-gnu ;;
-    Darwin:x86_64) target=x86_64-apple-darwin ;;
+    Darwin:x86_64)
+        # A shell running under Rosetta reports x86_64 on Apple silicon.
+        [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ] ||
+            fail 'macOS requires Apple silicon (M1 or newer). Intel Macs are unsupported.'
+        target=aarch64-apple-darwin ;;
     Darwin:arm64) target=aarch64-apple-darwin ;;
-    *) fail 'supported platforms: Linux x64/ARM64 and macOS Intel/Apple Silicon' ;;
+    *) fail 'supported platforms: Linux x64/ARM64 and macOS on Apple silicon (M1 or newer)' ;;
 esac
 if command -v sha256sum >/dev/null 2>&1; then
     hash_file() { sha256sum "$1" | awk '{print $1}'; }
@@ -82,7 +86,8 @@ if [ -z "$archive" ]; then
     base="https://github.com/blisspixel/ModelPrepper/releases/download/$version"
     fetch "$base/SHA256SUMS" "$work/SHA256SUMS" || fail 'release checksums are unavailable'
     checksum=$(awk -v name="$asset" '$2==name { if(length($1)!=64 || $1 ~ /[^0-9a-f]/) exit 2; count++; hash=$1 } END { if(count!=1) exit 1; print hash }' "$work/SHA256SUMS") || fail 'release checksum entry is missing, invalid, or duplicated'
-    fetch "$base/$asset" "$staged_archive" || fail 'native release archive is unavailable for this platform'
+    fetch "$base/$asset" "$staged_archive" ||
+        fail "Could not download $asset. Check the connection and release version, then retry or install offline with --archive and --sha256."
 else
     [ -f "$archive" ] || fail 'archive does not exist'
     cp -- "$archive" "$staged_archive"

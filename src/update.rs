@@ -86,14 +86,6 @@ impl PlatformTarget {
                 binary_name: "modelprepper",
             })
         }
-        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        {
-            Ok(Self {
-                triple: "x86_64-apple-darwin",
-                archive_ext: "tar.gz",
-                binary_name: "modelprepper",
-            })
-        }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
             Ok(Self {
@@ -106,7 +98,6 @@ impl PlatformTarget {
             all(target_os = "windows", target_arch = "x86_64"),
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "linux", target_arch = "aarch64"),
-            all(target_os = "macos", target_arch = "x86_64"),
             all(target_os = "macos", target_arch = "aarch64"),
         )))]
         {

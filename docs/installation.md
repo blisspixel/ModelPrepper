@@ -44,7 +44,9 @@ The bootstrap and checksums come from project-controlled GitHub hosting. Checksu
 | --- | --- | --- |
 | Windows x64 | %LOCALAPPDATA%\ModelPrepper\bin\modelprepper.exe | x86_64-pc-windows-msvc |
 | Linux x64 / ARM64 | ~/.local/bin/modelprepper | x86_64 / aarch64-unknown-linux-gnu |
-| macOS Intel / Apple Silicon | ~/.local/bin/modelprepper | x86_64 / aarch64-apple-darwin |
+| macOS on Apple silicon (M1 or newer) | ~/.local/bin/modelprepper | aarch64-apple-darwin |
+
+The macOS installer selects the native ARM64 archive even when the terminal runs under Rosetta. The historical v0.2.0 preview also included an Intel Mac archive. Future builds target Apple silicon only.
 
 This table identifies archive formats, not qualified production releases. Linux glibc baseline, supported OS versions, and each architecture need actual release testing. Musl, Windows ARM64, and arbitrary NAS appliances are not implied support. Unsupported architectures fail with an explanation.
 

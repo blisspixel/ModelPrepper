@@ -26,7 +26,7 @@ The prototype locks thirteen cross-platform direct normal dependencies plus two 
 | rustix (Unix) | Filesystem type and read-only mount detection (`statfs` / `mountinfo` helpers). | `fs` feature only. |
 | volume-kind (Windows) | Native Win32 volume filesystem classification and read-only flag detection. | Small workspace crate wrapping `GetVolumeInformationW` / `GetDriveTypeW`. |
 
-Direct package metadata permits MIT or Apache-2.0 for these libraries; rusqlite is MIT. Transitive dependencies also include permissive certificate/data licenses. [deny.toml](../deny.toml) checks dependencies across the five supported native targets. Ring and UUID require different getrandom APIs; this one documented duplicate-version exception avoids patching TLS internals for cosmetic deduplication. cargo-audit checks the full lockfile, including unsupported-target entries.
+Direct package metadata permits MIT or Apache-2.0 for these libraries; rusqlite is MIT. Transitive dependencies also include permissive certificate/data licenses. [deny.toml](../deny.toml) checks dependencies across the four supported native targets. Ring and UUID require different getrandom APIs; this one documented duplicate-version exception avoids patching TLS internals for cosmetic deduplication. cargo-audit checks the full lockfile, including unsupported-target entries.
 
 The Windows release was built and inspected locally after adding HTTP and SQLite. It is approximately 5.6 MB and imports only Windows operating-system DLLs. Neither an external database library nor a separately installed Visual C++ runtime appears in the import table. This is artifact evidence on the current machine, not a substitute for clean-machine qualification.
 
@@ -65,7 +65,7 @@ A bundled library is a build dependency, not a required separate user installati
 Required targets:
 
 - Windows x86-64 MSVC.
-- macOS ARM64 and x86-64.
+- macOS ARM64 on Apple silicon (M1 or newer).
 - Linux x86-64 and ARM64 with a documented libc baseline.
 
 Build and smoke-test actual artifacts. Cross-compilation alone does not prove they run. A musl Linux build is evaluated for appliance compatibility; it is not universally promised.

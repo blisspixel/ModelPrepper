@@ -101,7 +101,7 @@ pub fn native_target() -> Result<String> {
     };
     let suffix = match std::env::consts::OS {
         "windows" if cpu == "x86_64" => "pc-windows-msvc",
-        "macos" => "apple-darwin",
+        "macos" if cpu == "aarch64" => "apple-darwin",
         "linux" => "unknown-linux-gnu",
         _ => return Err("this native platform is not supported".into()),
     };
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn checksum_lines_are_strict() {
         let line = format!(
-            "{}  modelprepper-v1.0.0-x86_64-apple-darwin.tar.gz\n",
+            "{}  modelprepper-v1.0.0-aarch64-apple-darwin.tar.gz\n",
             "a".repeat(64)
         );
         assert_eq!(parse_sums(&line, 64).unwrap().len(), 1);

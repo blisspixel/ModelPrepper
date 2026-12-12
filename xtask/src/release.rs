@@ -11,7 +11,6 @@ pub fn expected_assets(tag: &str) -> BTreeSet<String> {
     [
         "x86_64-unknown-linux-gnu.tar.gz",
         "aarch64-unknown-linux-gnu.tar.gz",
-        "x86_64-apple-darwin.tar.gz",
         "aarch64-apple-darwin.tar.gz",
         "x86_64-pc-windows-msvc.zip",
     ]
@@ -76,7 +75,7 @@ pub fn assemble(tag: &str, input: &Path, output: &Path) -> Result<()> {
     let names512: BTreeSet<_> = sums512.keys().cloned().collect();
     if names256 != expected || names512 != expected {
         return Err(format!(
-            "Expected exactly 5 release archives for {tag}, found {names256:?} / {names512:?}"
+            "Expected exactly 4 release archives for {tag}, found {names256:?} / {names512:?}"
         ));
     }
     for (name, digest) in &sums256 {
@@ -124,14 +123,19 @@ mod tests {
     }
 
     #[test]
-    fn assembles_exactly_the_five_checked_archives() {
+    fn assembles_exactly_the_four_checked_archives() {
         let dir = tempfile::tempdir().unwrap();
         let (input, output) = (dir.path().join("in"), dir.path().join("dist"));
         upload(&input, "v1.2.3");
         assemble("v1.2.3", &input, &output).unwrap();
         let combined = fs::read_to_string(output.join("SHA256SUMS")).unwrap();
-        assert_eq!(combined.lines().count(), 5);
-        assert_eq!(fs::read_dir(&output).unwrap().count(), 7);
+        assert_eq!(combined.lines().count(), 4);
+        for name in ["SHA256SUMS", "SHA512SUMS"] {
+            let manifest = fs::read_to_string(output.join(name)).unwrap();
+            assert!(manifest.contains("aarch64-apple-darwin.tar.gz"));
+            assert!(!manifest.contains("x86_64-apple-darwin"));
+        }
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 6);
     }
 
     #[test]
@@ -152,9 +156,9 @@ mod tests {
 
         let other = dir.path().join("other");
         upload(&other, "v1.2.3");
-        fs::remove_dir_all(other.join("release-assets-4")).unwrap();
+        fs::remove_dir_all(other.join("release-assets-3")).unwrap();
         let error = assemble("v1.2.3", &other, &dir.path().join("c")).unwrap_err();
-        assert!(error.contains("Expected exactly 5"), "{error}");
+        assert!(error.contains("Expected exactly 4"), "{error}");
         assert!(assemble("v1.2", &other, &dir.path().join("d")).is_err());
     }
 }

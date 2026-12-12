@@ -264,7 +264,7 @@ Define exactly which NAS CPU/OS combinations can run released binaries. "Linux" 
 
 ## M7: Version 1 usability and distribution
 
-Package Windows x64, macOS ARM64/x64, and Linux x64/ARM64 binaries. Linux libc baseline and any musl variant are explicit. Platform artifacts are smoke-tested on their architecture before being labeled supported.
+Package Windows x64, macOS on Apple silicon (M1 or newer), and Linux x64/ARM64 binaries. Linux libc baseline and any musl variant are explicit. Platform artifacts are smoke-tested on their architecture before being labeled supported.
 
 Implement schedule preview/install/remove for Task Scheduler, launchd, and systemd timers. Quote paths and preserve the configured identity. Installation is user-requested; scans do not silently install jobs.
 
