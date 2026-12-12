@@ -657,3 +657,55 @@ pub fn main(binary: &Path) -> Result<()> {
         Err(failures.join("\n"))
     }
 }
+
+#[cfg(all(test, unix))]
+#[test]
+fn mac_installer_distinguishes_intel_rosetta_and_download_failure() {
+    // Supply the checksum list locally and simulate a timeout on the archive.
+    let fixture = r#"
+        uname() { case "$1" in -s) echo Darwin ;; -m) echo "$CPU" ;; esac; }
+        sysctl() { [ "$*" = "-n sysctl.proc_translated" ] && echo "$TRANSLATED"; }
+        curl() {
+            while [ "$1" != --output ]; do shift; done
+            case "$3" in
+                */SHA256SUMS) printf '%064d  modelprepper-v1.2.3-aarch64-apple-darwin.tar.gz\n' 0 > "$2" ;;
+                *) echo "requested $3" >&2; return 28 ;;
+            esac
+        }
+        set -- --version v1.2.3 --install-dir "$HOME/bin"
+        . "$0"
+    "#;
+    for (cpu, translated, supported) in [
+        ("x86_64", "0", false),
+        ("x86_64", "", false),
+        ("x86_64", "1", true),
+        ("arm64", "0", true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("bin")).unwrap();
+        let installed = home.path().join("bin/modelprepper");
+        fs::write(&installed, b"previous").unwrap();
+        let result = Command::new("sh")
+            .args(["-c", fixture])
+            .arg(crate::root().join("install.sh"))
+            .env("CPU", cpu)
+            .env("TRANSLATED", translated)
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(!result.status.success());
+        assert_eq!(fs::read(installed).unwrap(), b"previous");
+        if supported {
+            assert!(
+                error
+                    .contains("Could not download modelprepper-v1.2.3-aarch64-apple-darwin.tar.gz"),
+                "{error}"
+            );
+            assert!(error.contains("--archive and --sha256"), "{error}");
+        } else {
+            assert!(error.contains("Intel Macs are unsupported"), "{error}");
+            assert!(!error.contains("requested "), "{error}");
+        }
+    }
+}

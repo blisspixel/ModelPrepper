@@ -107,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-26.04-arm, macos-latest, macos-26-intel, windows-latest]
+        os: [ubuntu-latest, ubuntu-26.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -206,7 +206,6 @@ jobs:
           subject-path: |
             dist/modelprepper-${{ needs.validate.outputs.tag }}-x86_64-unknown-linux-gnu.tar.gz
             dist/modelprepper-${{ needs.validate.outputs.tag }}-aarch64-unknown-linux-gnu.tar.gz
-            dist/modelprepper-${{ needs.validate.outputs.tag }}-x86_64-apple-darwin.tar.gz
             dist/modelprepper-${{ needs.validate.outputs.tag }}-aarch64-apple-darwin.tar.gz
             dist/modelprepper-${{ needs.validate.outputs.tag }}-x86_64-pc-windows-msvc.zip
             dist/SHA256SUMS
@@ -223,7 +222,6 @@ jobs:
             "$RELEASE_TAG"
             "dist/modelprepper-${RELEASE_TAG}-x86_64-unknown-linux-gnu.tar.gz"
             "dist/modelprepper-${RELEASE_TAG}-aarch64-unknown-linux-gnu.tar.gz"
-            "dist/modelprepper-${RELEASE_TAG}-x86_64-apple-darwin.tar.gz"
             "dist/modelprepper-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz"
             "dist/modelprepper-${RELEASE_TAG}-x86_64-pc-windows-msvc.zip"
             "dist/SHA256SUMS"
