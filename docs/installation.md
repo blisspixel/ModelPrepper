@@ -1,6 +1,24 @@
 # Native installation
 
-Installer scripts are implemented for release binaries and have offline fixture tests. Production binaries are not qualified. The default `latest` lookup selects a stable GitHub release and ignores prereleases, so it does not install a preview. Tag `v0.1.0`, when published, is a Windows x64 preview only. Linux and macOS builds still come from source. See [getting started](getting-started.md) to build, and use an explicit version below for a preview archive.
+Installer scripts are implemented for release binaries and have offline fixture tests. Production binaries are not qualified. Current builds are `v0.x` previews, published as GitHub prereleases for Windows, Linux and macOS; see [preview releases](release.md#preview-releases). The default `latest` lookup selects a stable GitHub release and ignores prereleases, so until Version 1 it finds nothing; name a preview version as shown below. Tag `v0.1.0` is a historical Windows x64 preview and is never selected. You can also build from source; see [getting started](getting-started.md).
+
+## Install a preview
+
+Previews are installed by naming the version. Replace `v0.2.0` with the preview you want from the [releases page](https://github.com/blisspixel/ModelPrepper/releases).
+
+Windows PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.2.0
+```
+
+Linux and macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.2.0
+```
+
+The installer verifies the archive against the release `SHA256SUMS` and checks the executable version before installing. Later, `modelprepper update --version <tag>` moves to another preview.
 
 ## One-command release installation
 

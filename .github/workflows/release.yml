@@ -59,7 +59,8 @@ jobs:
             echo "Tag v0.1.0 is the historical Windows preview and must not be replaced." >&2
             exit 1
           fi
-          case "$tag" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          # Pre-release identifiers and every v0.x preview publish as prereleases.
+          case "$tag" in *-*|v0.*) prerelease=true ;; *) prerelease=false ;; esac
           {
             echo "tag=$tag"
             echo "prerelease=$prerelease"
