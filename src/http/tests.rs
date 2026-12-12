@@ -51,6 +51,13 @@ fn bounded_http_follows_only_allowed_redirects_and_preserves_exact_bytes() {
     );
     let requests = server.finish();
     assert!(requests[1].starts_with("GET /pinned "));
+    for request in &requests {
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("user-agent: modelprepper\r\n")
+        );
+    }
     assert!(
         requests[0]
             .to_ascii_lowercase()

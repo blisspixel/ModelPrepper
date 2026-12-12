@@ -162,7 +162,7 @@ pub fn fetch(config: &Config, plan_id: &str, stage: &Path) -> Result<Seal> {
         config,
         plan_id,
         stage,
-        &crate::http::Http::default(),
+        &crate::http::Http::routed(config.proxy())?,
         "https://huggingface.co",
         kernel,
         None,

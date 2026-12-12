@@ -25,6 +25,21 @@ Use a local catalog filesystem and separate storage directories. ext4, APFS, and
 
 Storage/transfer limits are configuration, not preallocated space. Init stays offline even with configured watches. Status reports free bytes for a matching mounted volume. `budget` and `kit` compare pinned sizes and do not reserve space or account for jobs.
 
+## Choose a network route
+
+This option applies to builds after v0.3.0. Use `modelprepper status` to see the route the current process would use. It does not connect to a server. A scheduled job may have different environment variables from your terminal. Put the route in the vault configuration when both should use the same proxy.
+
+For a SOCKS proxy already listening locally on port 9050, add this table at the end of the TOML file.
+
+```toml
+[network]
+proxy = "socks5h://127.0.0.1:9050"
+```
+
+The `h` delegates destination name lookup to the proxy. ModelPrepper neither starts Tor nor confirms what service runs behind the proxy. A proxy can observe destination hosts. Use a proxy you trust and keep credentials out of the file.
+
+With a custom config path, pass it to `resolve`, `verify-local --repo` and `update` too, or set `MODELPREPPER_CONFIG`. Otherwise these commands use the standard config if present. A proxy failure stops the request. If the route is blocked, check the configured URL and [environment variables](contracts.md#network-routing) before retrying. To check files without a request, use `verify-local --config config.local.toml --plan <id> --path <dir>`.
+
 ## See and change settings
 
 ```text

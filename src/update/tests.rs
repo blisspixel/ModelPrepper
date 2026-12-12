@@ -114,6 +114,11 @@ fn already_current_and_check_only_do_not_download_or_mutate() {
     let requests = server.finish();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /repos/blisspixel/ModelPrepper/releases/latest "));
+    assert!(
+        requests[0]
+            .to_ascii_lowercase()
+            .contains("user-agent: modelprepper\r\n")
+    );
     assert_eq!(report.status, "up_to_date");
     assert!(!report.update_available);
     assert!(!report.updated);

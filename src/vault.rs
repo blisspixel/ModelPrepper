@@ -61,6 +61,7 @@ struct Identity {
 
 #[derive(Debug, Serialize)]
 pub struct Status {
+    pub network_route: &'static str,
     pub schema_version: u32,
     pub state: String,
     pub vault_id: String,
@@ -786,6 +787,7 @@ fn report(catalog: &Catalog, config: &Config) -> Result<Status> {
         .map(|(identity, path)| volume_status(identity, path))
         .collect::<Result<_>>()?;
     Ok(Status {
+        network_route: crate::network::label(config.proxy()),
         schema_version: 1,
         state,
         vault_id,

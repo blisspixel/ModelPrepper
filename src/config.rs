@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     pub schema_version: u32,
     pub catalog_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<Network>,
     pub licenses: Licenses,
     pub storage: Storage,
     pub transfer: Transfer,
@@ -22,6 +24,12 @@ pub struct Config {
     /// How often the installed timer checks watches. Not part of the policy.
     #[serde(default)]
     pub schedule: ScheduleSettings,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Network {
+    pub proxy: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -151,10 +159,15 @@ impl FileChoice {
 }
 
 impl Config {
+    pub fn proxy(&self) -> Option<&str> {
+        self.network.as_ref().map(|n| n.proxy.as_str())
+    }
+
     pub fn default_for(catalog: PathBuf, volume: PathBuf) -> Self {
         Self {
             schema_version: 1,
             catalog_path: catalog,
+            network: None,
             licenses: Licenses {
                 allow: vec!["apache-2.0".into(), "mit".into()],
             },
@@ -220,6 +233,9 @@ impl Config {
                 "unsupported_schema",
                 "config schema_version must be 1",
             ));
+        }
+        if let Some(proxy) = self.proxy() {
+            crate::network::route(Some(proxy))?;
         }
         if self.catalog_path.as_os_str().is_empty() {
             return Err(Error::new("invalid_config", "catalog_path cannot be empty"));

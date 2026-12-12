@@ -80,7 +80,20 @@ struct Lfs {
 }
 
 pub fn resolve(repo: &str, revision: &str) -> Result<Resolution> {
-    resolve_with(&Http::default(), "https://huggingface.co", repo, revision)
+    resolve_routed(repo, revision, None)
+}
+
+pub(crate) fn resolve_routed(
+    repo: &str,
+    revision: &str,
+    proxy: Option<&str>,
+) -> Result<Resolution> {
+    resolve_with(
+        &Http::routed(proxy)?,
+        "https://huggingface.co",
+        repo,
+        revision,
+    )
 }
 
 fn endpoint(base: &str, segments: &[&str]) -> Result<Url> {
@@ -133,7 +146,12 @@ fn metadata(http: &Http, base: &str, repo: &str, revision: &str) -> Result<Metad
     Ok(value)
 }
 
-fn resolve_with(http: &Http, base: &str, repo: &str, revision: &str) -> Result<Resolution> {
+pub(crate) fn resolve_with(
+    http: &Http,
+    base: &str,
+    repo: &str,
+    revision: &str,
+) -> Result<Resolution> {
     let repo = normalize_repo(repo)?;
     validate_revision(revision)?;
     let moving = metadata(http, base, &repo, revision)?;

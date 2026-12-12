@@ -1165,3 +1165,54 @@ fn every_command_help_separates_global_options_after_local_options() {
     let kit_json: serde_json::Value = serde_json::from_slice(&kit_out.stdout).unwrap();
     assert_eq!(kit_json["supported"], true);
 }
+
+#[test]
+fn network_route_is_visible_without_disclosing_the_endpoint_or_contacting_it() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    let config = modelprepper::Config::default_for("catalog".into(), "models".into());
+    let original = toml::to_string(&config).unwrap();
+    fs::write(&path, &original).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+            .args(args)
+            .env("MODELPREPPER_CONFIG", &path)
+            .env("HTTPS_PROXY", "http://private:secret@localhost")
+            .output()
+            .unwrap()
+    };
+    let initialized = run(&["init"]);
+    assert!(initialized.status.success(), "{initialized:?}");
+    let report: serde_json::Value = serde_json::from_slice(&initialized.stdout).unwrap();
+    assert_eq!(report["network_route"], "blocked");
+    for args in [
+        &["resolve", "--repo", "example/model"][..],
+        &["verify-local", "--repo", "example/model", "--path", "."],
+        &["update", "--check"],
+    ] {
+        let refused = run(args);
+        assert!(!refused.status.success());
+        let output = format!(
+            "{}{}",
+            String::from_utf8_lossy(&refused.stdout),
+            String::from_utf8_lossy(&refused.stderr)
+        );
+        assert!(output.contains("invalid_proxy"), "{output}");
+        assert!(!output.contains("secret"));
+    }
+    let routed = format!("{original}\n[network]\nproxy = 'socks5h://private.invalid:9050'\n");
+    let parsed = modelprepper::Config::parse(&routed).unwrap();
+    assert_eq!(
+        parsed.canonical_bytes().unwrap(),
+        config.canonical_bytes().unwrap()
+    );
+    fs::write(&path, routed).unwrap();
+    for command in ["status", "settings"] {
+        let output = run(&[command]);
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("socks5h"));
+        assert!(!text.contains("private.invalid"));
+        assert!(!text.contains("secret"));
+    }
+}
