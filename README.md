@@ -19,7 +19,7 @@ You are responsible for what you download, keep, run, and share, and for the law
 - **Verify and keep.** Pin a model to an exact commit, check its license evidence, approve it, and ModelPrepper downloads it in resumable segments, checks every file against the publisher's hashes, and seals it as an ordinary self-contained folder.
 - **Watch.** Check for new commits on demand or set up a schedule. If a repository becomes unavailable, a revision goes missing, or access is restricted, ModelPrepper records the event and shows which copies it protects.
 - **Back up and rebuild.** Keep a verified second copy on another disk, and rebuild the catalog from your disks with the internet unreachable.
-- **Stay in control.** `modelprepper settings` shows the quota, free-space reserve, weekly download cap, downloads folder, and check frequency in plain words, and `settings set quota 400GB` changes one. Nothing downloads without your approval and nothing uploads.
+- **Stay in control.** `modelprepper settings` shows the quota, free-space reserve, weekly download cap, downloads folder, and check frequency in plain words, and `settings set quota 400GB` changes one. Model payload transfers need approval. Source reviews retrieve metadata and supporting evidence. There is no sharing service.
 
 You can [install the v0.5.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
 
@@ -38,11 +38,13 @@ Choose your own storage limit. This example creates an empty vault under your ho
     modelprepper setup --budget 400GB --yes
     modelprepper status
 
-The confirmation creates the vault. Every download still needs separate approval. Inspect a public model without downloading its weights.
+The confirmation creates an empty vault. A model transfer needs separate approval. Inspect a public model without downloading its weights.
 
     modelprepper resolve --repo Qwen/Qwen2.5-0.5B-Instruct --revision main
 
-[Getting started](docs/getting-started.md) walks through every workflow: adopting a folder you already have, replicas, offline rebuild, watches, and the timer. [Installation](docs/installation.md) covers the native installers.
+A verified copy tells you the selected files match. A [readiness check](docs/getting-started.md#check-offline-readiness) inspects a local recipe. Only an offline task run tests a particular model and runtime together. The current recipe checker accepts publisher safetensors text models. A preserved GGUF needs its own separate test.
+
+[Getting started](docs/getting-started.md) covers adopting a folder you already have, replicas, offline rebuild, watches, and the timer. [Installation](docs/installation.md) covers the native installers.
 
 ![Offline status for a new vault with a mounted disk and no models yet](docs/assets/cli-status.png)
 
