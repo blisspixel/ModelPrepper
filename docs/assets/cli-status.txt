@@ -1,6 +1,6 @@
-ready  vault f57eb80c
+ready  vault da92fc3a
   network route  direct
   primary  mounted  tmpfs  4.3 GB (4.0 GiB) free
-  path  /var/tmp/modelprepper-demo-EGP1mP/vault/models
+  path  /var/tmp/modelprepper-demo-dKH7Kl/vault/models
   preserved  none yet
 next: modelprepper resolve --repo <org/model>

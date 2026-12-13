@@ -49,15 +49,34 @@ fn observe(config: &crate::Config, stage: &Path, phase: &str) -> (Usage, Usage) 
 
 #[test]
 fn workspace_lifecycle() {
-    exercise(None);
+    run_layouts(&bodies());
+    // Dense synthetic bytes exercise storage and digests only.
+    use sha2::{Digest, Sha256};
+    let data: Vec<u8> = (0..4097_u32)
+        .flat_map(|n| Sha256::digest(n.to_le_bytes()))
+        .collect();
+    let (first, second) = data.split_at(65537);
+    let mut shards = bodies();
+    shards.retain(|entry| entry.2 != Role::Weight);
+    shards.extend([
+        ("model-00001-of-00002.safetensors", first, Role::Weight),
+        ("model-00002-of-00002.safetensors", second, Role::Weight),
+        ("model.safetensors.index.json", br#"{"weight_map":{"a":"model-00001-of-00002.safetensors","b":"model-00002-of-00002.safetensors"}}"#, Role::Config),
+    ]);
+    shards.sort_by_key(|entry| entry.0);
+    run_layouts(&shards);
+}
+
+fn run_layouts(entries: &[(&str, &[u8], Role)]) {
+    exercise(None, entries);
     // Opt in to a second layout without relying on a particular mount in CI.
     if let Some(parent) = std::env::var_os("MODELPREPPER_TEST_STAGE_PARENT") {
         let temp = tempfile::tempdir_in(parent).unwrap();
-        exercise(Some(&temp.path().canonicalize().unwrap()));
+        exercise(Some(&temp.path().canonicalize().unwrap()), entries);
     }
 }
 
-fn exercise(separate: Option<&Path>) {
+fn exercise(separate: Option<&Path>, entries: &[(&str, &[u8], Role)]) {
     let (_owner, config, default_stage) = setup();
     let stage = separate.map_or(default_stage, |path| path.join("stage"));
     fs::create_dir(&stage).unwrap();
@@ -67,26 +86,48 @@ fn exercise(separate: Option<&Path>) {
         separate.is_none()
     );
     assert!(crate::filesystem::same_filesystem(volume, &config.catalog_path).unwrap());
-    let proposal = granted(&config);
+    let files = files_for(entries);
+    let proposal = grant_inventory(
+        &config,
+        Inventory {
+            files: files.clone(),
+            ..inventory()
+        },
+    );
     let payload = proposal.review.payload_bytes;
     let plan = &proposal.plan_id;
     let sample = |phase| observe(&config, &stage, phase);
     let (empty, baseline) = sample("baseline");
     assert_eq!(empty.logical, 0);
-    let mut session = RevisionStage::create(&stage.join(plan), &source(), &files()).unwrap();
+    let mut session = RevisionStage::create(&stage.join(plan), &source(), &files).unwrap();
     let (created, _) = sample("created");
     assert!(created.logical > 0);
-    for (_, body, _) in bodies() {
-        let server = Server::new(vec![ranged(body)]);
-        session
-            .stage_next_with(
-                &crate::http::Http::fixture(&server.origin),
-                &server.origin,
-                body.len() as u64,
-            )
-            .unwrap();
-        server.finish();
-        sample("checkpoint");
+    let mut committed = 0;
+    for &(path, body, _) in entries {
+        for (index, chunk) in body.chunks(65536).enumerate() {
+            let start = index * 65536;
+            let end = start + chunk.len() - 1;
+            let headers = format!("Content-Range: bytes {start}-{end}/{}\r\n", body.len());
+            let server = Server::new(vec![response(206, &headers, chunk)]);
+            let segment = session
+                .stage_next_with(
+                    &crate::http::Http::fixture(&server.origin),
+                    &server.origin,
+                    chunk.len() as u64,
+                )
+                .unwrap();
+            server.finish();
+            assert_eq!(segment.path, path);
+            committed += chunk.len() as u64;
+            if end + 1 < body.len() {
+                drop(session);
+                session = RevisionStage::open(&stage.join(plan), &source(), &files).unwrap();
+                sample("reopened_mid_shard");
+            } else {
+                sample("checkpoint");
+            }
+            assert_eq!(session.remaining_bytes().unwrap(), payload - committed);
+        }
     }
     assert!(session.is_staged().unwrap());
     let (full, untouched) = sample("staged");
@@ -106,6 +147,19 @@ fn exercise(separate: Option<&Path>) {
         remaining_copy_bytes(&prepared.copy_root, &prepared.selected).unwrap(),
         0
     );
+    if let Some((path, body, _)) = entries
+        .iter()
+        .find(|entry| entry.0.starts_with("model-00002-"))
+    {
+        let destination = crate::verify::local_path(&prepared.copy_root, path);
+        fs::write(&destination, vec![0; body.len()]).unwrap();
+        let needed = remaining_copy_bytes(&prepared.copy_root, &prepared.selected).unwrap();
+        assert_eq!(needed, body.len() as u64);
+        let floor = prepared.min_free_bytes;
+        assert!(reservation_fits(floor + needed - 1, needed, floor).is_err());
+        reservation_fits(floor + needed, needed, floor).unwrap();
+        sample("damaged_copy");
+    }
     assert_eq!(
         publish(Some(SealStop::BeforeCatalog)).unwrap_err().code,
         "seal_interrupted"

@@ -92,8 +92,13 @@ fn bodies() -> Vec<(&'static str, &'static [u8], Role)> {
 }
 
 fn files() -> Vec<SourceFile> {
-    bodies()
-        .into_iter()
+    files_for(&bodies())
+}
+
+fn files_for(entries: &[(&str, &[u8], Role)]) -> Vec<SourceFile> {
+    entries
+        .iter()
+        .copied()
         .map(|(path, bytes, role)| SourceFile {
             path: path.into(),
             size_bytes: bytes.len() as u64,
@@ -125,6 +130,10 @@ fn inventory() -> Inventory {
 }
 
 fn save(config: &crate::Config) -> crate::vault::Proposal {
+    save_inventory(config, inventory())
+}
+
+fn save_inventory(config: &crate::Config, inventory: Inventory) -> crate::vault::Proposal {
     let catalog = super::super::open_catalog(config, false).unwrap();
     let status = super::super::report(&catalog, config).unwrap();
     let volume = status
@@ -141,7 +150,7 @@ fn save(config: &crate::Config) -> crate::vault::Proposal {
             mode: "resolved_inventory",
             transfer_authorized: false,
             terms_not_captured: Vec::new(),
-            inventory: inventory(),
+            inventory,
             evidence: vec![CapturedEvidence {
                 path: "LICENSE".into(),
                 sha256: digest(LICENSE),
@@ -158,7 +167,11 @@ fn save(config: &crate::Config) -> crate::vault::Proposal {
 }
 
 fn granted(config: &crate::Config) -> crate::vault::Proposal {
-    let proposal = save(config);
+    grant_inventory(config, inventory())
+}
+
+fn grant_inventory(config: &crate::Config, inventory: Inventory) -> crate::vault::Proposal {
+    let proposal = save_inventory(config, inventory);
     assert_eq!(
         proposal.review.blockers,
         vec![Blocker::TransferBackendUnqualified]
