@@ -4,19 +4,19 @@ ModelPrepper Desktop opens a native Rust window on Linux, Apple silicon macOS an
 
 ## Download the preview
 
-Choose a desktop archive from [v0.8.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.8.0). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.9.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.9.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.8.0/modelprepper-v0.8.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.8.0/modelprepper-v0.8.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.8.0/modelprepper-v0.8.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.8.0/modelprepper-v0.8.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.9.0/modelprepper-v0.9.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.9.0/modelprepper-v0.9.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.9.0/modelprepper-v0.9.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.9.0/modelprepper-v0.9.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
 These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and build from source if needed. Linux requires a graphical session and OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.8.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.9.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -32,7 +32,7 @@ The desktop config field uses the [CLI defaults](getting-started.md#configure-an
 
 ## First run
 
-1. **New vault** lets you choose an empty folder or use the default in your home directory. Set a storage limit or leave it blank for a suggestion. Change the free-space reserve as needed.
+1. **New vault** lets you choose an empty folder or use the default in your home directory. Set a storage limit or leave it blank for a suggestion. Change the free-space reserve as needed. To keep a second copy, expand **Second disk (optional)** and enter the full path to an existing empty folder on another disk. Registration is available when creating a vault. Confirm that the intended disks are mounted and leave them connected until setup finishes. The preview warns if the folders share a filesystem. Different filesystems can still share one device.
 2. **Preview storage** checks the disk offline. Verify the destination, configuration file, staging location, reserve and limits. **Create empty vault** uses those amounts. If the disk changes, preview again.
 3. **Open existing** opens a local configuration you trust. [Back up an older catalog](installation.md#before-upgrading) first. Opening it can upgrade the schema. If another writer is busy, wait for it to finish and retry.
 4. **Library** refreshes the local catalog and disk status. Choose a recorded copy and **Verify files on this disk** to hash its files. A match checks the recorded identities. An imported baseline provides local consistency only. No verification here runs a model.
@@ -46,11 +46,29 @@ The desktop config field uses the [CLI defaults](getting-started.md#configure-an
 4. **Pause at next checkpoint** waits for a request boundary. Wait for the pause message before disconnecting a disk. Once publication begins it can finish. Pausing one foreground transfer leaves its grant, staged files and budget charge in place. A scheduled job can still use that grant.
 5. To resume, reload the same approved review and select **Download** again with the original staging folder. The app rechecks the grant and uses the saved checkpoints. After publication, verify the recorded copy from **Library**.
 
-Operations run off the drawing thread, one at a time. The app has no background download daemon. Use the [CLI](getting-started.md) with the same configuration for local adoption, replicas, recovery or scheduling.
+Operations run off the drawing thread, one at a time. The app has no background download daemon. Use the [CLI](getting-started.md) with the same configuration for moves, imports without publisher proof, catalog recovery or scheduling.
+
+## Keep files you already have
+
+1. Open a matching **Saved review** and choose **Check a local folder**. Without a review, use **Add model** first. Saving a review contacts Hugging Face. Checking and copying with that review stay offline.
+2. Paste the full path to the existing model folder, outside the catalog and managed volumes. **Check files offline** compares the selected files with the pinned inventory. Check the commit, license and any exclusions. A changed or missing required file blocks copying.
+3. **Copy into vault** rechecks the matched selection. If an optional file appears or disappears, check again. The originals stay in place. No download approval is granted. A local copy verified against the publisher is recorded as `upstream-verified (local source)`.
+
+## Keep a second model copy
+
+1. Open **Library** with the original and backup volumes connected. On the preserved model choose **Check original for a second copy**. The app hashes the original before offering destinations.
+2. Check the commit, verified size and folders. Choose **Copy and verify** on the intended disk. Two folders can be on the same physical device. Use separate media to protect against a disk failure.
+3. Keep both disks connected until the receipt appears. A retry checks staged files again. The app leaves the original in place. **Verify files on this disk** on the backup entry can check the replica even when the original disk is disconnected, provided the catalog is accessible.
+
+If the entire replica folder is missing, choose **Check original to retry a backup** on the original, then **Retry backup** on the recorded destination. Retry refuses to replace damaged files. Keep damaged copies separate and preserve the last working copy.
+
+![Choosing where to keep a second copy in a two-folder Linux test vault](assets/desktop-replica.png)
+
+If an existing vault has only one registered volume, keep an independent backup. Adding a volume to an initialized vault is not supported. Do not edit the volume list or move the identity markers.
 
 ## Back up the catalog
 
-In a build from source after v0.8.0, choose **Library**, then **Back up catalog**. In v0.8.0 use [the CLI backup command](storage.md). A snapshot includes private reviews and transfer grants. Use an encrypted disk you control.
+Choose **Library**, then **Back up catalog**. The [CLI backup command](storage.md) performs the same operation. A snapshot includes private reviews and transfer grants. Use an encrypted disk you control.
 
 1. Enter the full path to a new file in an existing private folder outside the catalog, downloads folder and model volumes. Check the vault ID and destination, then choose **Save catalog backup**.
 2. Keep the SHA-256 checksum separately. The app checks database integrity before saving. It will refuse an existing file or a different vault.

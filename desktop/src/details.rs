@@ -12,7 +12,7 @@ use modelprepper::{
 
 const PAGE_SIZE: usize = 12;
 
-fn pages<T>(ui: &mut Ui, name: &str, items: &[T], mut render: impl FnMut(&mut Ui, &T)) {
+pub(super) fn pages<T>(ui: &mut Ui, name: &str, items: &[T], mut render: impl FnMut(&mut Ui, &T)) {
     if items.is_empty() {
         return;
     }

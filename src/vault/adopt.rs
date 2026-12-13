@@ -57,6 +57,71 @@ pub(crate) fn adopt_stopping(
     progress: &mut dyn FnMut(&str, &str, u64, u64),
     stop_after_files: Option<usize>,
 ) -> Result<Outcome> {
+    adopt_selection(
+        config,
+        plan_id,
+        source,
+        move_source,
+        progress,
+        stop_after_files,
+        None,
+    )
+}
+
+/// Hash a local folder against a saved review without staging files or contacting the publisher.
+pub fn verify_local(config: &Config, plan_id: &str, source: &Path) -> Result<Verification> {
+    let source = checked_source(config, source)?;
+    let proposal = super::show_proposal(config, plan_id)?;
+    let review = &proposal.review;
+    let admit = |file: &SourceFile| {
+        review
+            .selected_files
+            .iter()
+            .any(|selected| selected.path == file.path)
+    };
+    let verified = verify::verify_selection(&review.inventory, &source, &admit, &mut |_, _, _| {})?;
+    if verified.ok {
+        verify::require_weight(&review.inventory, &verified)?;
+    }
+    Ok(verified)
+}
+
+/// Copy only the exact set confirmed after a local check, including on retries.
+pub fn copy_local(
+    config: &Config,
+    plan_id: &str,
+    source: &Path,
+    selected: &[String],
+) -> Result<Outcome> {
+    adopt_selection(
+        config,
+        plan_id,
+        source,
+        false,
+        &mut |_, _, _, _| {},
+        None,
+        Some(selected),
+    )
+}
+
+fn adopt_selection(
+    config: &Config,
+    plan_id: &str,
+    source: &Path,
+    move_source: bool,
+    progress: &mut dyn FnMut(&str, &str, u64, u64),
+    stop_after_files: Option<usize>,
+    expected: Option<&[String]>,
+) -> Result<Outcome> {
+    let require_selection = |verified: &Verification| {
+        if expected.is_some_and(|paths| paths != verified.selected) {
+            return Err(Error::new(
+                "selection_changed",
+                "The matching files changed. Check the source folder again before copying.",
+            ));
+        }
+        Ok(())
+    };
     let catalog = open_catalog(config, false)?;
     let proposal = load(&catalog, config, plan_id)?;
     if proposal.decision == Decision::Rejected {
@@ -135,6 +200,13 @@ pub(crate) fn adopt_stopping(
         {
             return Err(conflict());
         }
+        if expected.is_some() {
+            let current = verify::verify_selection(&inventory, &source, &admit, &mut |_, _, _| {})?;
+            if !current.ok {
+                return Ok(Outcome::Mismatch(current));
+            }
+            require_selection(&current)?;
+        }
         (relative.clone(), None)
     } else {
         for item in &evidence {
@@ -172,6 +244,7 @@ pub(crate) fn adopt_stopping(
         }
         verify::require_weight(&inventory, &verification)
             .inspect_err(|_| rollback(&staging, &journal))?;
+        require_selection(&verification)?;
         (selection_path(&verification), Some(verification))
     };
     let published = volume_path.join(&relative);
@@ -189,6 +262,7 @@ pub(crate) fn adopt_stopping(
             ));
         }
         verify::require_weight(&inventory, &check)?;
+        require_selection(&check)?;
         if let Some(verified) = &fresh
             && (check.files.iter().any(|f| f.status == "extra")
                 || verified.selected != check.selected)
@@ -239,6 +313,11 @@ pub(crate) fn adopt_stopping(
     let verification = fresh.ok_or_else(conflict)?;
     let chosen = verify::selected_sources(&inventory, &verification)?;
     super::seal::check_bundle_paths(chosen.iter().map(|file| file.path.as_str()))?;
+    let size = chosen
+        .iter()
+        .try_fold(0_u64, |total, file| total.checked_add(file.size_bytes))
+        .ok_or_else(|| Error::new("size_overflow", "adoption size exceeds u64 capacity"))?;
+    super::restore::check_volume_budget(&catalog, config, &volume_label, plan_id, size)?;
     let excluded = verification.excluded.clone();
 
     if let Err(error) = {

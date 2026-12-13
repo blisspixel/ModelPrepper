@@ -132,6 +132,7 @@ pub(crate) struct PublishedFile {
 }
 
 struct Prepared {
+    vault_id: String,
     plan_id: String,
     repo: String,
     revision: String,
@@ -238,15 +239,17 @@ fn fetch_in_period_with_progress(
         max_segment_retries,
         retry_backoff,
     } = *io;
-    let prepared = prepare(config, plan_id, kernel)?;
+    let catalog = open_catalog(config, false)?;
+    let prepared = prepare_locked(&catalog, config, plan_id, kernel)?;
     let stage_root = checked_stage(config, stage)?;
     let plan_stage = stage_root.join(plan_id);
-    if let Some(seal) = recover(&prepared, config)? {
+    if let Some(seal) = recover(&prepared, &catalog)? {
         remove_dir_if_present(&plan_stage)?;
         return Ok(seal);
     }
-    check_storage_ceiling(config, &prepared)?;
+    check_storage_ceiling(&catalog, config, &prepared)?;
     check_bundle_paths(prepared.selected.iter().map(|file| file.path.as_str()))?;
+    drop(catalog);
     crate::filesystem::admit(&stage_root, crate::filesystem::Purpose::Staging)?;
     check_path(&plan_stage)?;
     let files = prepared.selected.clone();
@@ -488,10 +491,27 @@ pub(super) fn check_bundle_paths<'a>(mut paths: impl Iterator<Item = &'a str>) -
     Ok(())
 }
 
+#[cfg(test)]
 fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Result<Prepared> {
-    let _grant = grant::current_grant_with(config, plan_id, kernel)?;
-    let catalog = open_catalog(config, false)?;
-    let proposal = review::load(&catalog, config, plan_id)?;
+    prepare_locked(&open_catalog(config, false)?, config, plan_id, kernel)
+}
+
+fn prepare_locked(
+    catalog: &super::Catalog,
+    config: &Config,
+    plan_id: &str,
+    kernel: KernelSocketBuffers,
+) -> Result<Prepared> {
+    grant::current_grant_locked(catalog, config, plan_id, kernel)?;
+    let proposal = review::load(catalog, config, plan_id)?;
+    if let Some(row) = super::restore::load_custody(catalog, plan_id)?
+        && row.provenance != PROVENANCE_RANGED_HTTPS
+    {
+        return Err(Error::new(
+            "already_preserved",
+            "This review already has a local copy. Verify the recorded copy instead.",
+        ));
+    }
     if proposal.decision != review::Decision::Approved {
         return Err(Error::new(
             "proposal_not_approved",
@@ -507,7 +527,7 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
             .map(|file| file.path.as_str())
             .collect();
         if let Some(held) = super::adoption::preserved_as(
-            &catalog,
+            catalog,
             &super::adoption::config_volumes(config),
             &source.repo_id,
             &source.resolved_revision,
@@ -522,7 +542,7 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
             ));
         }
     }
-    let status = report(&catalog, config)?;
+    let status = report(catalog, config)?;
     let volume = status
         .volumes
         .iter()
@@ -560,6 +580,7 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
     check_path(&copy_root)?;
     check_path(&reservation)?;
     Ok(Prepared {
+        vault_id: status.vault_id,
         plan_id: proposal.plan_id,
         repo,
         revision,
@@ -584,7 +605,22 @@ fn prepare(config: &Config, plan_id: &str, kernel: KernelSocketBuffers) -> Resul
     })
 }
 
-fn recover(prepared: &Prepared, config: &Config) -> Result<Option<Seal>> {
+fn check_disk(prepared: &Prepared) -> Result<()> {
+    let marker = super::read_identity(&prepared.volume_path.join(super::MARKER))?;
+    if marker.schema_version != 1
+        || marker.vault_id != prepared.vault_id
+        || marker.volume_id != prepared.volume_id
+        || marker.label != prepared.volume_label
+    {
+        return Err(Error::new(
+            "volume_unavailable",
+            "Reconnect the original destination disk before retrying.",
+        ));
+    }
+    Ok(())
+}
+
+fn recover(prepared: &Prepared, catalog: &super::Catalog) -> Result<Option<Seal>> {
     if directory_exists(&prepared.published)? {
         let bundle_path = prepared.published.join(BUNDLE_NAME);
         if read_bundle(&bundle_path)?.is_none() {
@@ -596,7 +632,7 @@ fn recover(prepared: &Prepared, config: &Config) -> Result<Option<Seal>> {
         let hashes = hash_selected(&prepared.published, &prepared.selected)?;
         bundle_agrees(&bundle_path, prepared, &hashes)?;
         finish_catalog(
-            config,
+            catalog,
             prepared,
             &prepared.published,
             &prepared.relative,
@@ -613,7 +649,7 @@ fn recover(prepared: &Prepared, config: &Config) -> Result<Option<Seal>> {
             bundle_agrees(&legacy_bundle, prepared, &hashes)?;
             let legacy_relative = adoption::relative_dir(&prepared.repo, &prepared.revision);
             finish_catalog(
-                config,
+                catalog,
                 prepared,
                 &prepared.legacy_published,
                 &legacy_relative,
@@ -632,11 +668,12 @@ fn copy_and_publish(
     stage: &RevisionStage,
     stop: Option<SealStop>,
 ) -> Result<Seal> {
-    let prepared = prepare(config, plan_id, kernel)?;
-    if let Some(seal) = recover(&prepared, config)? {
+    let catalog = open_catalog(config, false)?;
+    let prepared = prepare_locked(&catalog, config, plan_id, kernel)?;
+    if let Some(seal) = recover(&prepared, &catalog)? {
         return Ok(seal);
     }
-    check_storage_ceiling(config, &prepared)?;
+    check_storage_ceiling(&catalog, config, &prepared)?;
     check_bundle_paths(prepared.selected.iter().map(|file| file.path.as_str()))?;
     if !stage.is_staged()? {
         return Err(Error::new(
@@ -694,6 +731,7 @@ fn copy_and_publish(
             ),
         ));
     }
+    check_disk(&prepared)?;
     fs::rename(&prepared.copy_root, &prepared.published).map_err(super::io)?;
     if let Some(parent) = prepared.published.parent() {
         adoption::sync_dir(parent)?;
@@ -708,9 +746,9 @@ fn copy_and_publish(
         ));
     }
     // The grant can expire while bytes are in flight. Recheck before the catalog write.
-    grant::current_grant_with(config, plan_id, kernel)?;
+    grant::current_grant_locked(&catalog, config, plan_id, kernel)?;
     finish_catalog(
-        config,
+        &catalog,
         &prepared,
         &prepared.published,
         &prepared.relative,
@@ -720,7 +758,7 @@ fn copy_and_publish(
 }
 
 fn finish_catalog(
-    config: &Config,
+    catalog: &super::Catalog,
     prepared: &Prepared,
     published: &Path,
     relative: &str,
@@ -731,13 +769,13 @@ fn finish_catalog(
     if fresh != hashes {
         return Err(conflict());
     }
-    let catalog = open_catalog(config, false)?;
-    match adoption::recorded_manifest(&catalog, &prepared.plan_id)? {
+    check_disk(prepared)?;
+    match adoption::recorded_manifest(catalog, &prepared.plan_id)? {
         Some(stored) if stored != manifest => return Err(conflict()),
         Some(_) => {}
         None => {
             adoption::record_custody(
-                &catalog,
+                catalog,
                 &adoption::CustodyRecord {
                     plan_id: &prepared.plan_id,
                     repo: &prepared.repo,
@@ -750,7 +788,6 @@ fn finish_catalog(
             )?;
         }
     }
-    drop(catalog);
     remove_file_if_present(&prepared.reservation)?;
     if let Some(parent) = prepared.reservation.parent() {
         adoption::sync_dir(parent)?;
@@ -1245,48 +1282,18 @@ fn remove_dir_if_present(path: &Path) -> Result<()> {
     }
 }
 
-/// Enforce `storage.max_stored_bytes` as a vault total across sealed custody on
-/// the destination volume plus this revision's payload.
-fn check_storage_ceiling(config: &Config, prepared: &Prepared) -> Result<()> {
-    let catalog = open_catalog(config, false)?;
-    let mut stmt = catalog
-        .db
-        .prepare("SELECT plan_id, manifest FROM custody WHERE volume_label = ?1")
-        .map_err(super::db)?;
-    let rows = stmt
-        .query_map([&prepared.volume_label], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(super::db)?;
-    let mut stored = 0u64;
-    for row in rows {
-        let (plan_id, manifest) = row.map_err(super::db)?;
-        if plan_id == prepared.plan_id {
-            continue;
-        }
-        let bytes = crate::collection::measured_total(&manifest).ok_or_else(|| {
-            Error::new(
-                "catalog_failed",
-                "a recorded custody manifest cannot be measured against storage.max_stored_bytes",
-            )
-        })?;
-        stored = stored.checked_add(bytes).ok_or_else(|| {
-            Error::new("size_overflow", "sealed custody total exceeds u64 capacity")
-        })?;
-    }
-    let projected = stored.checked_add(prepared.payload_bytes).ok_or_else(|| {
-        Error::new(
-            "size_overflow",
-            "sealed custody plus revision payload exceeds u64 capacity",
-        )
-    })?;
-    if projected > config.storage.max_stored_bytes {
-        return Err(Error::new(
-            "storage_ceiling_reached",
-            "sealed custody on this volume plus this revision exceeds storage.max_stored_bytes",
-        ));
-    }
-    Ok(())
+fn check_storage_ceiling(
+    catalog: &super::Catalog,
+    config: &Config,
+    prepared: &Prepared,
+) -> Result<()> {
+    super::restore::check_volume_budget(
+        catalog,
+        config,
+        &prepared.volume_label,
+        &prepared.plan_id,
+        prepared.payload_bytes,
+    )
 }
 
 pub(crate) fn checked_stage(config: &Config, stage: &Path) -> Result<PathBuf> {

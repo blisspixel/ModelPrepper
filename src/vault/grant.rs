@@ -160,17 +160,25 @@ pub(crate) fn current_grant_with(
     plan_id: &str,
     kernel: KernelSocketBuffers,
 ) -> Result<Grant> {
-    let catalog = open_catalog(config, false)?;
-    let Some(stored) = read(&catalog, plan_id)? else {
+    current_grant_locked(&open_catalog(config, false)?, config, plan_id, kernel)
+}
+
+pub(super) fn current_grant_locked(
+    catalog: &super::Catalog,
+    config: &crate::Config,
+    plan_id: &str,
+    kernel: KernelSocketBuffers,
+) -> Result<Grant> {
+    let Some(stored) = read(catalog, plan_id)? else {
         return Err(Error::new(
             "grant_not_recorded",
             "no grant is recorded for this review",
         ));
     };
-    let proposal = match review::load(&catalog, config, plan_id) {
+    let proposal = match review::load(catalog, config, plan_id) {
         Ok(proposal) => proposal,
         Err(error) if error.code == "invalid_proposal" || error.code == "proposal_not_found" => {
-            return drop_grant(&catalog, plan_id);
+            return drop_grant(catalog, plan_id);
         }
         Err(error) => return Err(error),
     };
@@ -178,7 +186,7 @@ pub(crate) fn current_grant_with(
         review::Decision::Approved => {}
         review::Decision::Rejected => {
             return drop_grant_with(
-                &catalog,
+                catalog,
                 plan_id,
                 "the grant was dropped because the review was rejected",
             );
@@ -197,19 +205,19 @@ pub(crate) fn current_grant_with(
     }
     if !proposal.policy_current {
         return drop_grant_with(
-            &catalog,
+            catalog,
             plan_id,
             "the grant was dropped because the active policy changed",
         );
     }
     if document(&proposal, kernel)? != stored {
         return drop_grant_with(
-            &catalog,
+            catalog,
             plan_id,
             "the grant was dropped because the plan, measured bounds, or volume no longer match",
         );
     }
-    let recorded_at = recorded_at(&catalog, plan_id)?;
+    let recorded_at = recorded_at(catalog, plan_id)?;
     view(
         &stored,
         recorded_at,

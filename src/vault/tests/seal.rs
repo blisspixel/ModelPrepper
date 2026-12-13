@@ -1250,6 +1250,16 @@ fn killed_fetch_reuses_charge_and_recovers_published_bytes_offline() {
             assert!(Instant::now() < deadline, "worker timeout at {phase}");
             std::thread::sleep(Duration::from_millis(10));
         }
+        // The network phase leaves the catalog available. Final publication
+        // must exclude adoption and other writers until custody is recorded.
+        if phase == "published" {
+            assert_eq!(
+                crate::vault::status(&config).unwrap_err().code,
+                "writer_busy"
+            );
+        } else {
+            crate::vault::status(&config).unwrap();
+        }
         drop(worker);
         let offline = phase == "published";
         assert_eq!(published(&config).join(BUNDLE_NAME).is_file(), offline);

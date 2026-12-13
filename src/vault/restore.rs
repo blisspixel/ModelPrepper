@@ -104,15 +104,91 @@ struct Found {
     files: Vec<ManifestFile>,
 }
 
-/// Copy one sealed revision onto another mounted volume and record it only after the hashes match.
-pub fn replica(config: &Config, plan_id: &str, volume_label: &str) -> Result<Replica> {
-    replica_with(config, plan_id, volume_label, None)
+/// Count each recorded payload on a volume, including replicas. A retry can
+/// replace its own missing payload without charging the same plan twice.
+pub(super) fn volume_usage(
+    catalog: &Catalog,
+    label: &str,
+    exclude_plan: Option<&str>,
+) -> Result<u64> {
+    let mut statement = catalog
+        .db
+        .prepare(
+            "SELECT manifest FROM custody WHERE volume_label=?1 AND (?2 IS NULL OR plan_id<>?2)
+         UNION ALL
+         SELECT manifest FROM replicas WHERE volume_label=?1 AND (?2 IS NULL OR plan_id<>?2)",
+        )
+        .map_err(super::db)?;
+    let rows = statement
+        .query_map(rusqlite::params![label, exclude_plan], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(super::db)?;
+    let mut total = 0u64;
+    for row in rows {
+        let size =
+            crate::collection::measured_total(&row.map_err(super::db)?).ok_or_else(|| {
+                Error::new(
+                    "catalog_failed",
+                    "a recorded copy cannot be measured against the storage limit",
+                )
+            })?;
+        total = total.checked_add(size).ok_or_else(|| {
+            Error::new("size_overflow", "stored payload total exceeds u64 capacity")
+        })?;
+    }
+    Ok(total)
 }
 
-pub(crate) fn replica_with(
+pub(super) fn check_volume_budget(
+    catalog: &Catalog,
+    config: &Config,
+    label: &str,
+    plan_id: &str,
+    size: u64,
+) -> Result<()> {
+    let projected = volume_usage(catalog, label, Some(plan_id))?
+        .checked_add(size)
+        .ok_or_else(|| Error::new("size_overflow", "projected payload exceeds u64 capacity"))?;
+    if projected > config.storage.max_stored_bytes {
+        return Err(Error::new(
+            "storage_ceiling_reached",
+            "recorded copies on this volume plus this payload exceed storage.max_stored_bytes",
+        ));
+    }
+    Ok(())
+}
+
+/// Identities shown when choosing a replica destination. Labels alone can be
+/// reused after switching vaults or rebuilding a catalog.
+#[derive(Clone, Copy, Debug)]
+pub struct ReplicaExpectation<'a> {
+    pub vault_id: &'a str,
+    pub source_volume_id: &'a str,
+    pub destination_volume_id: &'a str,
+}
+
+/// Copy one sealed revision onto another mounted volume and record it only after the hashes match.
+pub fn replica(config: &Config, plan_id: &str, volume_label: &str) -> Result<Replica> {
+    replica_with(config, plan_id, volume_label, None, None)
+}
+
+/// Check the operator's confirmed vault and disks under the same writer lock
+/// as the copy. A different source or destination requires a fresh confirmation.
+pub fn replica_for(
     config: &Config,
     plan_id: &str,
     volume_label: &str,
+    expected: ReplicaExpectation<'_>,
+) -> Result<Replica> {
+    replica_with(config, plan_id, volume_label, Some(expected), None)
+}
+
+fn replica_with(
+    config: &Config,
+    plan_id: &str,
+    volume_label: &str,
+    expected: Option<ReplicaExpectation<'_>>,
     stop: Option<ReplicaStop>,
 ) -> Result<Replica> {
     let catalog = open_catalog(config, false)?;
@@ -131,6 +207,22 @@ pub(crate) fn replica_with(
     let current = report(&catalog, config)?;
     let source_volume = mounted(&current, &row.volume_label)?;
     let destination = mounted(&current, volume_label)?;
+    if let Some(expected) = expected
+        && (expected.vault_id != current.vault_id
+            || expected.source_volume_id != source_volume.volume_id
+            || expected.destination_volume_id != destination.volume_id)
+    {
+        return Err(Error::new(
+            "replica_changed",
+            "The vault or disks changed. Reopen the library and confirm the copy again.",
+        ));
+    }
+    let disks = CopyDisks {
+        vault_id: &current.vault_id,
+        source: Some(source_volume),
+        destination,
+    };
+    disks.check()?;
     let source_root = fs::canonicalize(&source_volume.path).map_err(super::io)?;
     let dest_root = fs::canonicalize(&destination.path).map_err(super::io)?;
     check_path(&source_root)?;
@@ -183,7 +275,7 @@ pub(crate) fn replica_with(
     let staging = dest_root.join(".modelprepper-adopt").join(&row.plan_id);
     check_path(&published)?;
     check_path(&staging)?;
-    destination.require_identity(&current.vault_id)?;
+    disks.check()?;
     if directory_exists(&published)? {
         let existing_bytes = seal::read_capped(&published.join(BUNDLE_NAME), seal::BUNDLE_CAP)?;
         let existing_copy = seal::parse_published_bundle(&existing_bytes)?;
@@ -196,7 +288,7 @@ pub(crate) fn replica_with(
             &existing_copy.files
         };
         sweep_published(&published, sweep_files)?;
-        destination.require_identity(&current.vault_id)?;
+        disks.check()?;
         record_replica(&catalog, &row, volume_label)?;
         return Ok(replica_view(
             &row,
@@ -206,24 +298,23 @@ pub(crate) fn replica_with(
             size,
         ));
     }
+    check_volume_budget(&catalog, config, volume_label, plan_id, size)?;
     seal::check_bundle_paths(files.iter().map(|file| file.path.as_str()))?;
     stage_payload_files(
         &source,
         &staging,
         &files,
-        destination,
-        &current.vault_id,
+        &bundle_bytes,
+        &disks,
         config.storage.min_free_bytes,
     )?;
-    seal::write_staged_manifest(&staging.join(BUNDLE_NAME), &bundle_bytes)?;
-    adoption::sync_dir(&staging)?;
     if stop == Some(ReplicaStop::BeforeRename) {
         return Err(Error::new(
             "replica_interrupted",
             "stopped before the replica was published",
         ));
     }
-    destination.require_identity(&current.vault_id)?;
+    disks.check()?;
     if let Some(parent) = published.parent() {
         fs::create_dir_all(parent).map_err(super::io)?;
         adoption::sync_dir(parent)?;
@@ -239,7 +330,7 @@ pub(crate) fn replica_with(
             "stopped before the replica was recorded",
         ));
     }
-    destination.require_identity(&current.vault_id)?;
+    disks.check()?;
     record_replica(&catalog, &row, volume_label)?;
     Ok(replica_view(
         &row,
@@ -581,16 +672,21 @@ pub fn import_baseline(
             consistent_with,
         ));
     }
+    check_volume_budget(&catalog, config, volume_label, &plan_id, size)?;
     seal::check_bundle_paths(files.iter().map(|file| file.path.as_str()))?;
+    let bundle = baseline_bundle(&plan_id, &repo, revision, &files, &sha512s)?;
     stage_payload_files(
         &source,
         &staging,
         &files,
-        volume,
-        &current.vault_id,
+        &bundle,
+        &CopyDisks {
+            vault_id: &current.vault_id,
+            source: None,
+            destination: volume,
+        },
         config.storage.min_free_bytes,
     )?;
-    write_baseline_bundle(&staging, &plan_id, &repo, revision, &files, &sha512s)?;
     volume.require_identity(&current.vault_id)?;
     if let Some(parent) = published.parent() {
         fs::create_dir_all(parent).map_err(super::io)?;
@@ -1291,17 +1387,49 @@ fn hash_file_digests(
     Ok(())
 }
 
+struct CopyDisks<'a> {
+    vault_id: &'a str,
+    source: Option<&'a super::VolumeStatus>,
+    destination: &'a super::VolumeStatus,
+}
+
+impl CopyDisks<'_> {
+    fn check(&self) -> Result<()> {
+        if let Some(source) = self.source {
+            source.require_identity(self.vault_id)?;
+        }
+        self.destination.require_identity(self.vault_id)?;
+        if self.destination.read_only {
+            return Err(Error::new(
+                "filesystem_read_only",
+                "the destination volume is mounted read-only",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn copy_space(available: u64, pending: u64, manifest: u64, reserve: u64) -> Result<()> {
+    let after_manifest = available.checked_sub(manifest).ok_or_else(|| {
+        Error::new(
+            "insufficient_space",
+            "the destination cannot fit the bundle manifest",
+        )
+    })?;
+    seal::reservation_fits(after_manifest, pending, reserve)
+}
+
 // Work only inside this plan's unpublished staging tree. Reclaim incomplete
 // payloads and legacy scratch files before measuring the remaining capacity.
 fn stage_payload_files(
     source: &Path,
     staging: &Path,
     files: &[ManifestFile],
-    volume: &super::VolumeStatus,
-    vault_id: &str,
+    bundle: &[u8],
+    disks: &CopyDisks<'_>,
     min_free_bytes: u64,
 ) -> Result<()> {
-    volume.require_identity(vault_id)?;
+    disks.check()?;
     let mut pending: BTreeMap<_, _> = files
         .iter()
         .map(|file| (file.path.as_str(), file))
@@ -1318,8 +1446,16 @@ fn stage_payload_files(
                     Err(error) => return Err(error),
                 }
             }
-            volume.require_identity(vault_id)?;
+            disks.check()?;
             fs::remove_file(crate::verify::local_path(staging, &name)).map_err(super::io)?;
+        }
+        // collect_files excludes this file. It will be regenerated, so free
+        // its old allocation before reserving the new manifest on retry.
+        disks.check()?;
+        match fs::remove_file(staging.join(BUNDLE_NAME)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(super::io(error)),
         }
     }
     let needed = pending
@@ -1332,12 +1468,9 @@ fn stage_payload_files(
             )
         })?;
     let admit = |bytes| {
-        volume.require_identity(vault_id)?;
-        seal::reservation_fits(
-            fs4::available_space(&volume.path).map_err(super::io)?,
-            bytes,
-            min_free_bytes,
-        )
+        disks.check()?;
+        let available = fs4::available_space(&disks.destination.path).map_err(super::io)?;
+        copy_space(available, bytes, bundle.len() as u64, min_free_bytes)
     };
     admit(needed)?;
     if let Some(parent) = staging.parent() {
@@ -1348,7 +1481,15 @@ fn stage_payload_files(
         admit(file.size_bytes)?;
         copy_hashed(source, staging, file)?;
     }
-    volume.require_identity(vault_id)
+    admit(0)?;
+    seal::write_staged_manifest(&staging.join(BUNDLE_NAME), bundle)?;
+    adoption::sync_dir(staging)?;
+    disks.check()?;
+    seal::reservation_fits(
+        fs4::available_space(&disks.destination.path).map_err(super::io)?,
+        0,
+        min_free_bytes,
+    )
 }
 
 fn copy_hashed(from_root: &Path, to_root: &Path, file: &ManifestFile) -> Result<()> {
@@ -1409,14 +1550,13 @@ fn copy_hashed(from_root: &Path, to_root: &Path, file: &ManifestFile) -> Result<
     hash_file(to_root, file)
 }
 
-fn write_baseline_bundle(
-    directory: &Path,
+fn baseline_bundle(
     plan_id: &str,
     repo: &str,
     revision: &str,
     files: &[ManifestFile],
     sha512s: &BTreeMap<String, String>,
-) -> Result<()> {
+) -> Result<Vec<u8>> {
     let bundle_files: Vec<serde_json::Value> = files
         .iter()
         .map(|file| {
@@ -1453,9 +1593,7 @@ fn write_baseline_bundle(
     let mut bytes = serde_json::to_vec_pretty(&document)
         .map_err(|error| Error::new("output_failed", error.to_string()))?;
     bytes.push(b'\n');
-    let path = directory.join(BUNDLE_NAME);
-    seal::write_staged_manifest(&path, &bytes)?;
-    adoption::sync_dir(directory)
+    Ok(bytes)
 }
 
 fn baseline_id(repo: &str, revision: &str, files: &[ManifestFile]) -> Result<String> {

@@ -32,20 +32,21 @@ mod review;
 mod seal;
 mod setup;
 pub(crate) use seal::checked_stage;
-pub use setup::{Setup, setup};
+pub use setup::{Setup, setup, setup_with_backup};
 mod collection;
 mod upstream;
 mod watch;
 pub use crate::filesystem::FilesystemRole;
-pub use adoption::{Adoption, Outcome, PROVENANCE_LOCAL_UPSTREAM, adopt};
+pub use crate::verify::{Verification, VerifiedFile};
+pub use adoption::{Adoption, Outcome, PROVENANCE_LOCAL_UPSTREAM, adopt, copy_local, verify_local};
 pub(crate) use collection::{
     custody_matches, list_collections, read_collection, remove_collection, write_collection,
 };
 pub use grant::{Grant, current_grant, record_grant};
 pub use restore::{
     BaselineImport, PROVENANCE_LOCAL_BASELINE, PROVENANCE_UNRECORDED, Rebuild, Replica,
-    ReplicaStop, SealedVerification, import_baseline, rebuild, replica, verify_sealed,
-    verify_sealed_on_volume,
+    ReplicaExpectation, ReplicaStop, SealedVerification, import_baseline, rebuild, replica,
+    replica_for, verify_sealed, verify_sealed_on_volume,
 };
 pub use review::{
     AddPreview, Decision, Proposal, ProposalPage, decide, preview_add, proposals, propose,
@@ -772,28 +773,13 @@ pub fn initialize(config: &Config) -> Result<Status> {
     report(&catalog, config)
 }
 
-/// Bytes that sealed copies on the default volume occupy, as `storage.max_stored_bytes`
-/// counts them.
+/// Recorded custody and replica payload on the default volume.
 pub fn stored_bytes(config: &Config) -> Result<u64> {
-    let catalog = open_catalog(config, false)?;
-    let mut statement = catalog
-        .db
-        .prepare("SELECT manifest FROM custody WHERE volume_label = ?1")
-        .map_err(db)?;
-    let rows = statement
-        .query_map([&config.storage.default_volume], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(db)?;
-    let mut total = 0u64;
-    for row in rows {
-        let bytes = crate::collection::measured_total(&row.map_err(db)?)
-            .ok_or_else(|| Error::new("catalog_failed", "a custody manifest cannot be measured"))?;
-        total = total
-            .checked_add(bytes)
-            .ok_or_else(|| Error::new("size_overflow", "sealed custody total exceeds u64"))?;
-    }
-    Ok(total)
+    restore::volume_usage(
+        &open_catalog(config, false)?,
+        &config.storage.default_volume,
+        None,
+    )
 }
 
 pub fn status(config: &Config) -> Result<Status> {

@@ -64,6 +64,10 @@ impl Desktop {
                     ui,
                     "Use sizes like 400GB or 1.5TB. You can review the limit before creating the vault.",
                 );
+                ui.collapsing("Second disk (optional)", |ui| {
+                    input(ui,"Backup folder",&mut f.backup_root,"Full path to an existing empty folder");
+                    note(ui,"Choose a folder on a separate disk outside the vault. Two folders on one disk can fail together. You can copy individual models after setup.");
+                });
                 ui.collapsing("Configuration file", |ui| {
                     input(
                         ui,
@@ -76,6 +80,7 @@ impl Desktop {
                 if action(ui, "Preview storage") {
                     *submit = Some(Job::PreviewSetup {
                         root: f.root.clone(),
+                        backup_root: f.backup_root.clone(),
                         budget: f.budget.clone(),
                         reserve: f.reserve.clone(),
                     });
@@ -186,6 +191,9 @@ pub(super) fn library(
                         row(ui, "Origin", &copy.provenance);
                         row(ui, "Revision", &copy.resolved_revision);
                         row(ui, "Plan", &copy.plan_id);
+                        if kind == "Preserved" {
+                            replica::offer(ui, status, copy, submit);
+                        }
                         if action(ui, "Verify files on this disk") {
                             *submit = Some(Job::Verify {
                                 plan: copy.plan_id.clone(),
