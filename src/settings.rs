@@ -594,7 +594,20 @@ pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
     let after = Config::parse(&updated)?;
     if key.kind == Kind::Folder {
         let located = crate::vault::locate(&after, config_path)?;
-        let stage = resolved(&located.stage_dir());
+        let requested = located.stage_dir();
+        // Do not persist a file or redirected directory which staging cannot own.
+        // A not-yet-mounted data disk can still be configured while offline.
+        match std::fs::symlink_metadata(&requested) {
+            Ok(meta) if meta.is_dir() && !crate::vault::is_link_or_reparse(&meta) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(Error::new(
+                    "unsafe_staging_path",
+                    "choose a real downloads directory or a new folder on the models disk",
+                ));
+            }
+        }
+        let stage = resolved(&requested);
         if crate::config::paths_overlap(&stage, &resolved(&located.catalog_path))
             || located
                 .volumes
@@ -848,6 +861,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(crlf, "[storage]\r\nmin_free_bytes = 2\r\n");
+    }
+
+    #[test]
+    fn invalid_download_destinations_leave_configuration_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let path = base.join("config.toml");
+        let original = include_str!("../examples/config.toml");
+        std::fs::write(&path, original).unwrap();
+        let reject = |folder: &Path| {
+            let error = set(&path, "downloads-folder", folder.to_str().unwrap()).unwrap_err();
+            assert_eq!(error.code, "unsafe_staging_path");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        };
+        reject(&path);
+        let downloads = base.join("downloads");
+        std::fs::create_dir(&downloads).unwrap();
+        #[cfg(unix)]
+        {
+            let link = base.join("redirect");
+            std::os::unix::fs::symlink(&downloads, &link).unwrap();
+            reject(&link);
+            std::fs::remove_dir(&downloads).unwrap();
+            reject(&link);
+            std::fs::create_dir(&downloads).unwrap();
+        }
+        set(&path, "downloads-folder", downloads.to_str().unwrap()).unwrap();
     }
 
     #[test]
