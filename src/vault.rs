@@ -53,7 +53,7 @@ pub use review::{
 };
 #[cfg(test)]
 pub(crate) use review::{ProposalSummary, SourceReview};
-pub use seal::{PROVENANCE_RANGED_HTTPS, Seal, SealStop, fetch, seal_staged};
+pub use seal::{PROVENANCE_RANGED_HTTPS, Seal, SealStop, fetch, fetch_with_progress, seal_staged};
 pub use upstream::UpstreamEvent;
 pub use watch::{WatchEntry, WatchReport, run_watches};
 

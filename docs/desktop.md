@@ -4,19 +4,19 @@ ModelPrepper Desktop opens a native Rust window on Linux, Apple silicon macOS an
 
 ## Download the preview
 
-Choose a desktop archive from [v0.7.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.7.0). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.8.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.8.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.7.0/modelprepper-v0.7.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.7.0/modelprepper-v0.7.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.7.0/modelprepper-v0.7.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.7.0/modelprepper-v0.7.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.8.0/modelprepper-v0.8.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.8.0/modelprepper-v0.8.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.8.0/modelprepper-v0.8.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.8.0/modelprepper-v0.8.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
 These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and build from source if needed. Linux requires a graphical session and OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.7.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.8.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -38,7 +38,15 @@ The desktop config field uses the [CLI defaults](getting-started.md#configure-an
 4. **Library** refreshes the local catalog and disk status. Choose a recorded copy and **Verify files on this disk** to hash its files. A match checks the recorded identities. An imported baseline provides local consistency only. No verification here runs a model.
 5. **Add model** accepts a public Hugging Face model page or repository name, version and optional GGUF path. **Preview offline** shows where the files would go. Only **Contact Hugging Face and save review** requests metadata and evidence. Inspect the pinned result in **Saved reviews**.
 
-Opening a catalog or rechecking files can take time. Operations run off the drawing thread, one at a time. Keep the window open while it is busy. For transfer approval, fetching, local adoption, replica creation, recovery or scheduling, use the [CLI](getting-started.md) with the same configuration. A saved approval is historical and grants can expire.
+## Keep the reviewed files
+
+1. In **Saved reviews**, inspect the commit, license evidence, selected and excluded files, disk, limits and network route. Reopen the review if the configuration changes. A blocked review explains what needs attention.
+2. **Approve** opens a confirmation. Approval gives the desktop, CLI and any matching watch permission to transfer this exact selection under the vault limits. It creates no schedule. **Reject** is final for this plan. It removes permission for future transfers and leaves preserved copies in place.
+3. **Download** opens a separate confirmation. Keep the app open. The transfer checks the grant again before proceeding. If connection limits changed, inspect the review before refreshing approval.
+4. **Pause at next checkpoint** waits for a request boundary. Wait for the pause message before disconnecting a disk. Once publication begins it can finish. Pausing one foreground transfer leaves its grant, staged files and budget charge in place. A scheduled job can still use that grant.
+5. To resume, reload the same approved review and select **Download** again with the original staging folder. The app rechecks the grant and uses the saved checkpoints. After publication, verify the recorded copy from **Library**.
+
+Operations run off the drawing thread, one at a time. The app has no background download daemon. Use the [CLI](getting-started.md) with the same configuration for local adoption, replicas, recovery or scheduling.
 
 ## Validation
 

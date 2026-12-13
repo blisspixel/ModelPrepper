@@ -21,19 +21,23 @@ You are responsible for what you download, keep, run, and share, and for the law
 - **Back up and rebuild.** Keep a verified second copy on another disk, and rebuild the catalog from your disks with the internet unreachable.
 - **Stay in control.** `modelprepper settings` shows the quota, free-space reserve, weekly download cap, downloads folder, and check frequency in plain words, and `settings set quota 400GB` changes one. Model payload transfers need approval. Source reviews retrieve metadata and supporting evidence. There is no sharing service.
 
-You can [install the v0.7.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
+You can [install the v0.8.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
 
 ## Desktop preview
 
-[Download the native desktop preview](docs/desktop.md#download-the-preview) for Linux, Apple silicon Macs or Windows. Set up a vault, preview a model offline, save a publisher review and verify local copies. The desktop packages have no publisher signature. Use the CLI with the same vault for approvals, transfers, backups and scheduling.
+[Download the native desktop preview](docs/desktop.md#download-the-preview) for Linux, Apple silicon Macs or Windows. Set up a vault, preview a model offline and inspect the publisher review. Approve the exact selection, then download, pause or resume it. The desktop packages have no publisher signature. Use the CLI with the same vault for backups and scheduling.
 
 ![Native ModelPrepper desktop window showing storage setup on Linux](docs/assets/desktop-setup.png)
+
+Verify a copy to find damaged files. This example uses five tiny test files. Replacing one with different bytes of the same length produces a mismatch.
+
+![Desktop verification identifies the changed weight file in an offline test vault](docs/assets/desktop-verify.png)
 
 ## Quick start
 
 You can [choose a network route](docs/getting-started.md#choose-a-network-route) before contacting a publisher. [Privacy on disk](docs/storage.md#privacy-on-disk) explains what the vault records locally.
 
-**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.7.0 use catalog schema 9. Opening an earlier catalog upgrades it. Keep the backup if you need to return to an older version.
+**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.8.0 use catalog schema 9. Opening an earlier catalog upgrades it. Keep the backup if you need to return to an older version.
 
 For a new vault, install the preview and run `modelprepper setup`. On first launch in an interactive terminal, `modelprepper` alone also opens the preview. You can see where files would go and how much space is free before anything is written. To use a different disk, include `--root` with an empty folder on that disk.
 

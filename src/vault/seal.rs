@@ -157,18 +157,49 @@ struct Prepared {
 
 /// Fetch one granted revision and seal it. The payload socket stays closed until the grant checks.
 pub fn fetch(config: &Config, plan_id: &str, stage: &Path) -> Result<Seal> {
-    let kernel = measure_kernel_socket_buffers()?;
-    fetch_with(
-        config,
-        plan_id,
-        stage,
-        &crate::http::Http::routed(config.proxy())?,
-        "https://huggingface.co",
-        kernel,
-        None,
-    )
+    fetch_with_progress(config, plan_id, stage, |_, _| true)
 }
 
+/// Fetch with a checkpoint before each request (including retries) and before sealing.
+/// The callback receives committed payload bytes and total selected payload bytes.
+/// Returning false yields `transfer_paused` and retains staging and budget charges.
+/// A pause cannot interrupt an in-flight request or publication. Recovery of an
+/// already published seal has neither step and can succeed without a callback.
+pub fn fetch_with_progress(
+    config: &Config,
+    plan_id: &str,
+    stage: &Path,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> Result<Seal> {
+    let kernel = measure_kernel_socket_buffers()?;
+    let http = crate::http::Http::routed(config.proxy())?;
+    let io = fetch_io(&http, "https://huggingface.co", kernel, None)?;
+    fetch_in_period_with_progress(config, plan_id, stage, &io, progress)
+}
+
+fn fetch_io<'a>(
+    http: &'a crate::http::Http,
+    base: &'a str,
+    kernel: KernelSocketBuffers,
+    stop: Option<SealStop>,
+) -> Result<watch::WatchIo<'a>> {
+    Ok(watch::WatchIo {
+        now: watch::unix_now()?,
+        http,
+        base,
+        kernel,
+        stop,
+        segment_bytes: FETCH_SEGMENT_BYTES,
+        max_segment_retries: DEFAULT_SEGMENT_RETRIES,
+        retry_backoff: if cfg!(test) {
+            Duration::ZERO
+        } else {
+            DEFAULT_RETRY_BACKOFF
+        },
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn fetch_with(
     config: &Config,
     plan_id: &str,
@@ -178,25 +209,7 @@ pub(crate) fn fetch_with(
     kernel: KernelSocketBuffers,
     stop: Option<SealStop>,
 ) -> Result<Seal> {
-    fetch_in_period(
-        config,
-        plan_id,
-        stage,
-        &watch::WatchIo {
-            now: watch::unix_now()?,
-            http,
-            base,
-            kernel,
-            stop,
-            segment_bytes: FETCH_SEGMENT_BYTES,
-            max_segment_retries: DEFAULT_SEGMENT_RETRIES,
-            retry_backoff: if cfg!(test) {
-                Duration::ZERO
-            } else {
-                DEFAULT_RETRY_BACKOFF
-            },
-        },
-    )
+    fetch_in_period(config, plan_id, stage, &fetch_io(http, base, kernel, stop)?)
 }
 
 pub(super) fn fetch_in_period(
@@ -204,6 +217,16 @@ pub(super) fn fetch_in_period(
     plan_id: &str,
     stage: &Path,
     io: &watch::WatchIo<'_>,
+) -> Result<Seal> {
+    fetch_in_period_with_progress(config, plan_id, stage, io, |_, _| true)
+}
+
+fn fetch_in_period_with_progress(
+    config: &Config,
+    plan_id: &str,
+    stage: &Path,
+    io: &watch::WatchIo<'_>,
+    mut progress: impl FnMut(u64, u64) -> bool,
 ) -> Result<Seal> {
     let watch::WatchIo {
         now,
@@ -305,12 +328,28 @@ pub(super) fn fetch_in_period(
         .max(1);
     let mut steps = 0usize;
     let mut consecutive_retries = 0usize;
-    while !session.is_staged()? {
-        if steps >= cap {
+    loop {
+        let remaining = session.remaining_bytes()?;
+        if remaining > 0 && steps >= cap {
             return Err(Error::new(
                 "transfer_interrupted",
                 "the staged revision did not finish within its request bound",
             ));
+        }
+        let committed = prepared
+            .payload_bytes
+            .checked_sub(remaining)
+            .ok_or_else(|| {
+                Error::new("invalid_proposal", "staging exceeds the reviewed payload")
+            })?;
+        if !progress(committed, prepared.payload_bytes) {
+            return Err(Error::new(
+                "transfer_paused",
+                "Transfer paused. Resume this plan with the same downloads folder to reuse staged bytes.",
+            ));
+        }
+        if remaining == 0 {
+            break;
         }
         steps += 1;
         super::measurement::begin(config, &period, plan_id)?;
@@ -320,12 +359,7 @@ pub(super) fn fetch_in_period(
         let result = session.stage_next_with(&attempt, base, allowance);
         super::measurement::finish(config, &period, plan_id, attempt.payload_read())?;
         match result {
-            Ok(segment) => {
-                consecutive_retries = 0;
-                if segment.staged {
-                    break;
-                }
-            }
+            Ok(_) => consecutive_retries = 0,
             Err(error)
                 if is_retryable_segment_error(&error)
                     && consecutive_retries < max_segment_retries
