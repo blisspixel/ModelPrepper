@@ -403,7 +403,7 @@ impl Desktop {
                 Proceed::Create | Proceed::Review => {
                     if let Page::Report(report) = std::mem::take(&mut self.page) {
                         match *report {
-                            Report::Setup(plan) => submit = Some(Job::Create(plan)),
+                            Report::Setup(plan) => submit = Some(Job::Create(Box::new(plan))),
                             Report::Preview(intent) => {
                                 self.page = Page::Add;
                                 submit = Some(Job::Review(intent));

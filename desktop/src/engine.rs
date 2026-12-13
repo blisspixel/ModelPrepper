@@ -25,7 +25,7 @@ pub enum Job {
         budget: String,
         reserve: String,
     },
-    Create(vault::Setup),
+    Create(Box<vault::Setup>),
     Open,
     Backup {
         vault_id: String,
@@ -865,7 +865,7 @@ mod tests {
             fs::rename(root.join("detached"), &backup).unwrap();
         }
         assert!(fs::read_dir(&backup).unwrap().next().is_none());
-        run(&path, Job::Create(plan)).unwrap();
+        run(&path, Job::Create(Box::new(plan))).unwrap();
         let Report::Library(library) = run(&path, Job::Open).unwrap() else {
             panic!()
         };
@@ -898,7 +898,7 @@ mod tests {
     fn snapshot_checks_the_displayed_vault_and_never_overwrites() {
         let dir = tempfile::tempdir().unwrap();
         let (path, plan) = setup(dir.path());
-        let Report::Setup(created) = run(&path, Job::Create(plan)).unwrap() else {
+        let Report::Setup(created) = run(&path, Job::Create(Box::new(plan))).unwrap() else {
             panic!()
         };
         let id = created.vault_id.unwrap();
@@ -937,7 +937,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, plan) = setup(dir.path());
         let budget = plan.budget_bytes;
-        let Report::Setup(created) = run(&path, Job::Create(plan)).unwrap() else {
+        let Report::Setup(created) = run(&path, Job::Create(Box::new(plan))).unwrap() else {
             panic!()
         };
         assert!(!created.transfer_authorized);
@@ -976,7 +976,7 @@ mod tests {
         let (path, plan) = setup(dir.path());
         let other = path.with_file_name("other.toml");
         let root = plan.models.parent().unwrap().to_owned();
-        assert!(run(&other, Job::Create(plan)).is_err());
+        assert!(run(&other, Job::Create(Box::new(plan))).is_err());
         assert!(!root.exists() && !path.exists() && !other.exists());
     }
 
@@ -984,7 +984,7 @@ mod tests {
     fn review_rechecks_the_proxy_endpoint_and_quota_before_contact() {
         let dir = tempfile::tempdir().unwrap();
         let (path, plan) = setup(dir.path());
-        run(&path, Job::Create(plan)).unwrap();
+        run(&path, Job::Create(Box::new(plan))).unwrap();
         let original = fs::read_to_string(&path).unwrap();
         let routed = format!("{original}\n[network]\nproxy = 'socks5h://127.0.0.1:1'\n");
         fs::write(&path, &routed).unwrap();
