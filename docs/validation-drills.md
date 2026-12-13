@@ -20,6 +20,30 @@ reports available space for the caller. Repeat with stage and destination on
 the same volume and on separate volumes. The observed snapshot leaves
 `workspace_bytes` unknown.
 
+### Repeat the Linux staging and publication drill
+
+```sh
+cargo test --locked --lib workspace_lifecycle -- --nocapture
+MODELPREPPER_TEST_STAGE_PARENT=/dev/shm cargo test --locked --lib workspace_lifecycle -- --nocapture
+```
+
+The first run uses the same filesystem. The second also creates a temporary staging directory on another filesystem. Substitute a writable directory on a distinct mount if the normal temporary folder is already on that device. The test checks the devices and refuses a mislabeled split run. It uses a five-file fixture on loopback. No publisher, installed timer or live vault is involved.
+
+Each sample counts logical length and allocated blocks of regular files under staging, destination and catalog separately. The destination includes the volume marker. The test reads caller-visible free space once per filesystem. These are snapshots at boundaries. Filesystem metadata, transient writes between samples, sparse or compressed payloads, competing writers and power loss require separate qualification.
+
+The local btrfs run and a repeat with a tmpfs stage and btrfs destination produced the following observations for a 1,093-byte payload. Each pair is logical bytes / allocated bytes. The catalog measured 139,264 / 139,264 throughout. The fixture stages directly, then retries publication across two interruption boundaries. It does not exercise network reservation writes in the normal fetch loop.
+
+| Sample | Stage | Destination |
+| --- | --- | --- |
+| Baseline | 0 / 0 | 139 / 4,096 |
+| Stage created | 42,147 / 45,056 | 139 / 4,096 |
+| All five checkpoints | 43,240 / 65,536 | 139 / 4,096 |
+| Before rename and after rename | 43,240 / 65,536 | 4,334 / 32,768 |
+| Catalog committed | 43,240 / 65,536 | 4,067 / 28,672 |
+| Recovery finished | 0 / 0 | 4,067 / 28,672 |
+
+The shared filesystem reported the same caller-visible free space before and after rename. The separate tmpfs stage returned to its initial free space after cleanup. Do not infer file allocation from changes in free space. The release gate for a conservative workspace bound remains open.
+
 ## Abrupt transfer termination
 
 Recorded October 1, 2026. These observations supplement automated coverage. They do not qualify production downloads, every filesystem, or hardware power-loss recovery.

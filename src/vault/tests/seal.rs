@@ -1115,3 +1115,7 @@ fn killed_fetch_reuses_charge_and_recovers_published_bytes_offline() {
         assert_eq!(billed as u64, payload);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[path = "workspace.rs"]
+mod workspace;
