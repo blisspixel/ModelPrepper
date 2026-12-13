@@ -23,6 +23,12 @@ You are responsible for what you download, keep, run, and share, and for the law
 
 You can [install the v0.6.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
 
+## Desktop preview
+
+[Build the native Rust app](docs/desktop.md) for Linux, Apple silicon Macs or Windows. Set up a vault, preview a model offline, save a publisher review and verify local copies. The v0.6.0 downloads are command-line only.
+
+![Native ModelPrepper desktop window showing storage setup on Linux](docs/assets/desktop-setup.png)
+
 ## Quick start
 
 You can [choose a network route](docs/getting-started.md#choose-a-network-route) before contacting a publisher. [Privacy on disk](docs/storage.md#privacy-on-disk) explains what the vault records locally.

@@ -1,0 +1,399 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod details;
+mod pages;
+use pages::library;
+mod engine;
+mod style;
+
+use eframe::egui::{self, *};
+use engine::{Job, Report};
+use modelprepper::vault;
+use std::{sync::mpsc, time::Duration};
+use style::*;
+
+fn main() -> eframe::Result {
+    let smoke = std::env::args_os().any(|s| s == "--smoke-test");
+    eframe::run_native(
+        "ModelPrepper",
+        eframe::NativeOptions {
+            viewport: ViewportBuilder::default()
+                .with_inner_size([960., 780.])
+                .with_min_inner_size([360., 360.]),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            install(&cc.egui_ctx);
+            Ok(Box::new(Desktop::new(smoke)))
+        }),
+    )
+}
+
+type ResultMessage = Result<Report, String>;
+
+struct Pending {
+    receive: mpsc::Receiver<ResultMessage>,
+    label: &'static str,
+}
+
+#[derive(Default)]
+struct Forms {
+    config: String,
+    root: String,
+    budget: String,
+    reserve: String,
+    source: String,
+    revision: String,
+    select: String,
+}
+
+#[derive(Default)]
+enum Page {
+    #[default]
+    Start,
+    Add,
+    Report(Box<Report>),
+}
+
+#[derive(Default)]
+struct Desktop {
+    forms: Forms,
+    opening: bool,
+    in_vault: bool,
+    page: Page,
+    pending: Option<Pending>,
+    error: Option<String>,
+    scroll_id: u64,
+    smoke: bool,
+}
+
+impl Desktop {
+    fn new(smoke: bool) -> Self {
+        Self {
+            forms: Forms {
+                config: modelprepper::settings::default_config_path()
+                    .to_str()
+                    .unwrap_or_default()
+                    .into(),
+                reserve: "20GB".into(),
+                revision: "main".into(),
+                ..Default::default()
+            },
+            smoke,
+            ..Default::default()
+        }
+    }
+    fn navigate(&mut self, page: Page) {
+        self.page = page;
+        self.scroll_id += 1;
+        self.error = None;
+    }
+    fn submit(&mut self, ctx: &Context, job: Job) {
+        if self.pending.is_some() {
+            return;
+        }
+        let label = match &job {
+            Job::Create(_) => "Creating the vault",
+            Job::Verify { .. } => "Hashing files on disk. Large models can take a while.",
+            Job::Review(_) => "Requesting evidence from Hugging Face",
+            _ => "Reading local storage",
+        };
+        let path = std::path::PathBuf::from(&self.forms.config);
+        if !path.is_absolute() {
+            self.error = Some("Enter the full path to a configuration file.".into());
+            return;
+        }
+        let (send, receive) = mpsc::sync_channel(1);
+        let wake = ctx.clone();
+        match std::thread::Builder::new()
+            .name("vault".into())
+            .spawn(move || {
+                let _ = send.send(engine::run(&path, job));
+                wake.request_repaint();
+            }) {
+            Ok(_) => {
+                self.error = None;
+                self.pending = Some(Pending { receive, label });
+            }
+            Err(err) => self.error = Some(err.to_string()),
+        }
+    }
+
+    fn poll(&mut self, ctx: &Context) {
+        let Some(pending) = &self.pending else { return };
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+        let outcome = match pending.receive.try_recv() {
+            Ok(value) => value,
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(150));
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("The operation stopped. Check the vault before retrying.".into())
+            }
+        };
+        self.pending = None;
+        match outcome {
+            Ok(report) => {
+                if matches!(report, Report::Library(_)) {
+                    self.in_vault = true;
+                }
+                self.navigate(Page::Report(Box::new(report)));
+            }
+            Err(error) => {
+                self.error = Some(error);
+                self.scroll_id += 1;
+            }
+        }
+    }
+
+    fn draw(&mut self, ui: &mut Ui) {
+        self.poll(ui.ctx());
+        let busy = self.pending.is_some();
+        let mut submit = None;
+        CentralPanel::default()
+            .frame(Frame::new().fill(PAPER))
+            .show(ui, |ui| {
+                Frame::new()
+                    .fill(INK)
+                    .inner_margin(Margin::symmetric(20, 12))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            brand(ui);
+                            if ui.available_width() > 140. {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new("Desktop preview").color(Color32::LIGHT_GRAY),
+                                    );
+                                });
+                            }
+                        });
+                    });
+                ScrollArea::vertical()
+                    .id_salt(self.scroll_id)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let side = ((ui.available_width() - 780.) / 2.).max(
+                            if ui.available_width() > 480. {
+                                24.
+                            } else {
+                                10.
+                            },
+                        );
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(side.min(120.) as i8, 12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if let Some(pending) = &self.pending {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spinner();
+                                        ui.label(pending.label);
+                                    });
+                                    note(ui, "Keep this window open until the operation finishes.");
+                                }
+                                if let Some(error) = &self.error {
+                                    warning(ui, error);
+                                    if matches!(self.page, Page::Report(_)) {
+                                        note(
+                                            ui,
+                                            "The previous result below has not been refreshed.",
+                                        );
+                                    }
+                                }
+                                ui.add_enabled_ui(!busy, |ui| {
+                                    submit = self.content(ui);
+                                });
+                                ui.add_space(20.);
+                            });
+                    });
+            });
+        if let Some(job) = submit {
+            self.submit(ui.ctx(), job);
+        }
+    }
+    fn content(&mut self, ui: &mut Ui) -> Option<Job> {
+        let mut submit = None;
+        if self.in_vault {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Library").clicked() {
+                    submit = Some(Job::Open);
+                }
+                if ui.button("Add model").clicked() {
+                    self.navigate(Page::Add);
+                }
+                if ui.button("Saved reviews").clicked() {
+                    submit = Some(Job::List(None));
+                }
+                if ui.button("Switch vault").clicked() {
+                    self.in_vault = false;
+                    self.opening = true;
+                    self.forms.source.clear();
+                    self.forms.select.clear();
+                    self.forms.revision = "main".into();
+                    self.navigate(Page::Start);
+                }
+            });
+            ui.add_space(5.);
+        }
+        let mut go = None;
+        match &self.page {
+            Page::Start => self.start(ui, &mut submit),
+            Page::Add => self.add(ui, &mut submit),
+            Page::Report(report) => report_page(ui, report, &mut submit, &mut go),
+        }
+        if let Some(next) = go {
+            match next {
+                Proceed::Add => self.navigate(Page::Add),
+                Proceed::Edit => self.navigate(Page::Start),
+                Proceed::Create | Proceed::Review => {
+                    if let Page::Report(report) = std::mem::take(&mut self.page) {
+                        match *report {
+                            Report::Setup(plan) => submit = Some(Job::Create(plan)),
+                            Report::Preview(intent) => {
+                                self.page = Page::Add;
+                                submit = Some(Job::Review(intent));
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
+        }
+
+        submit
+    }
+}
+
+fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut Option<Proceed>) {
+    match report {
+        Report::Setup(plan) => {
+            if plan.vault_id.is_some() {
+                title(ui, "Vault created");
+                note(ui, "No downloads or scheduled checks were started.");
+                if action(ui, "Open library") {
+                    *submit = Some(Job::Open);
+                }
+            } else {
+                title(ui, "Check your storage plan");
+                note(ui, "Preview only. No files have been written.");
+            }
+            card(ui, |ui| {
+                row(ui, "Models", &plan.models.display().to_string());
+                row(ui, "Downloads", &plan.staging.display().to_string());
+                row(ui, "Catalog", &plan.catalog.display().to_string());
+                row(ui, "Configuration", &plan.config.display().to_string());
+                ui.separator();
+                row(ui, "Free on disk", &bytes(plan.available_bytes));
+                row(ui, "Keep free", &bytes(plan.reserve_bytes));
+                row(ui, "Storage limit", &bytes(plan.budget_bytes));
+                row(ui, "Weekly limit", &bytes(plan.weekly_limit_bytes));
+                row(ui, "Network route", plan.network_route);
+            });
+            if plan.vault_id.is_none() {
+                note(
+                    ui,
+                    "The limit covers preserved files. Downloads need additional temporary space.",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if action(ui, "Create empty vault") {
+                        *go = Some(Proceed::Create);
+                    }
+                    if ui.button("Edit settings").clicked() {
+                        *go = Some(Proceed::Edit);
+                    }
+                });
+            }
+        }
+        Report::Library(status) => library(ui, status, submit, go),
+        Report::Preview(intent) => {
+            title(ui, "Check your request");
+            note(
+                ui,
+                "Offline preview. Availability, file sizes and license are still unknown.",
+            );
+            card(ui, |ui| {
+                row(ui, "Hugging Face", &intent.repo_id);
+                row(ui, "Requested version", &intent.requested_revision);
+                row(ui, "File profile", &intent.profile);
+                for path in &intent.select {
+                    row(ui, "Requested file", path);
+                }
+                row(ui, "Network route", intent.network_route);
+                row(ui, "Destination", &intent.destination.display().to_string());
+                row(ui, "Downloads", &intent.staging.display().to_string());
+                row(ui, "Free on disk", &bytes(intent.available_bytes));
+                row(ui, "Keep free", &bytes(intent.reserve_bytes));
+                row(ui, "Storage limit", &bytes(intent.storage_limit_bytes));
+            });
+            if intent.network_route == "blocked" {
+                warning(
+                    ui,
+                    "Check your proxy settings before contacting the publisher.",
+                );
+            } else {
+                note(
+                    ui,
+                    "A review contacts Hugging Face for metadata and terms and saves the result here. It never approves a transfer or downloads weights.",
+                );
+                if action(ui, "Contact Hugging Face and save review") {
+                    *go = Some(Proceed::Review);
+                }
+            }
+            if ui.button("Edit request").clicked() {
+                *go = Some(Proceed::Add);
+            }
+        }
+        Report::List(page) => {
+            title(ui, "Saved reviews");
+            note(
+                ui,
+                "Recorded decisions can outlast transfer permissions. Open a review to inspect its exact files.",
+            );
+            if page.proposals.is_empty() {
+                note(ui, "No saved reviews here yet. Start with Add model.");
+            }
+            for item in &page.proposals {
+                ui.push_id(&item.plan_id, |ui| {
+                    card(ui, |ui| {
+                        ui.strong(&item.repo_id);
+                        row(ui, "Revision", &item.resolved_revision);
+                        row(ui, "Selected files", &bytes(item.payload_bytes));
+                        row(ui, "Decision", &format!("{:?}", item.decision));
+                        if ui.button("Inspect review").clicked() {
+                            *submit = Some(Job::Show(item.plan_id.clone()));
+                        }
+                    })
+                });
+            }
+            if let Some(next) = &page.next_after
+                && ui.button("Next reviews").clicked()
+            {
+                *submit = Some(Job::List(Some(next.clone())));
+            }
+        }
+        Report::Review(p) => details::review(ui, p),
+        Report::Verified(v) => details::verified(ui, v),
+    }
+}
+
+enum Proceed {
+    Create,
+    Edit,
+    Review,
+    Add,
+}
+
+impl eframe::App for Desktop {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+        if self.smoke {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

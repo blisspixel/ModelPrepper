@@ -1,0 +1,62 @@
+# The nested desktop workspace links the CLI library and the native graphics stack.
+# Its lock and additional permissions are checked separately from ../deny.toml.
+[advisories]
+unmaintained = "workspace"
+
+[licenses]
+confidence-threshold = 0.9
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "CDLA-Permissive-2.0"]
+exceptions = [
+  { name = "clipboard-win", allow = ["BSL-1.0"] },
+  { name = "error-code", allow = ["BSL-1.0"] },
+  { name = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+  { name = "foldhash", allow = ["Zlib"] },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# These exact duplicate checks track transitive API splits, with no Cargo pins.
+# Review by 2027-03-12 under #177 and remove each as upstream users converge.
+skip = [
+  # winit uses core-graphics 0.23, which still needs bitflags 1.
+  { name = "bitflags", version = "=1.3.2" },
+  # winit and AccessKit use earlier Apple bindings than eframe and arboard.
+  { name = "block2", version = "=0.5.1" },
+  { name = "objc2", version = "=0.5.3" },
+  { name = "objc2-app-kit", version = "=0.2.2" },
+  { name = "objc2-foundation", version = "=0.2.2" },
+  # winit and smithay-clipboard require different Wayland toolkit versions.
+  { name = "smithay-client-toolkit", version = "=0.19.2" },
+  { name = "calloop", version = "=0.13.0" },
+  { name = "calloop-wayland-source", version = "=0.3.0" },
+  { name = "rustix", version = "=0.38.44" },
+  { name = "linux-raw-sys", version = "=0.4.15" },
+  { name = "thiserror", version = "=1.0.69" },
+  { name = "thiserror-impl", version = "=1.0.69" },
+  # thiserror-impl 1, enumflags2_derive and zbus-lockstep-macros use syn 2.
+  { name = "syn", version = "=2.0.119" },
+  # wl-clipboard-rs uses petgraph with an older hashbrown than AccessKit.
+  { name = "hashbrown", version = "=0.15.5" },
+  { name = "foldhash", version = "=0.1.5" },
+  # png and flate2 depend on different miniz_oxide releases.
+  { name = "miniz_oxide", version = "=0.8.9" },
+  # winit and glutin use 0.52, rustix 0.38 uses 0.59.
+  { name = "windows-sys", version = "=0.52.0" },
+  { name = "windows-sys", version = "=0.59.0" },
+  # Shared with the CLI under #148, expires 2027-03-12.
+  { name = "windows-sys", version = "=0.61.2" },
+  { name = "windows-link", version = "=0.2.1" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[graph]
+targets = [
+    { triple = "x86_64-pc-windows-msvc" },
+    { triple = "x86_64-unknown-linux-gnu" },
+    { triple = "aarch64-unknown-linux-gnu" },
+    { triple = "aarch64-apple-darwin" },
+]

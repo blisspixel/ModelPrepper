@@ -1,0 +1,197 @@
+use super::*;
+
+impl Desktop {
+    pub(super) fn start(&mut self, ui: &mut Ui, submit: &mut Option<Job>) {
+        banner(ui);
+        ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(!self.opening, "New vault").clicked() {
+                self.opening = false;
+                self.error = None;
+            }
+            if ui.selectable_label(self.opening, "Open existing").clicked() {
+                self.opening = true;
+                self.error = None;
+            }
+        });
+        let f = &mut self.forms;
+        card(ui, |ui| {
+            if self.opening {
+                ui.heading("Open a local vault");
+                input(
+                    ui,
+                    "Configuration file",
+                    &mut f.config,
+                    "Full path to config.toml",
+                );
+                warning(
+                    ui,
+                    "Opening an older catalog can upgrade it to schema 9. Back it up with your previous version first.",
+                );
+                note(
+                    ui,
+                    "Open only configurations you trust. Opening reads the catalog and checks which disks are connected.",
+                );
+                if action(ui, "Open library") {
+                    *submit = Some(Job::Open);
+                }
+            } else {
+                ui.heading("Choose your storage");
+                input(
+                    ui,
+                    "Vault folder",
+                    &mut f.root,
+                    "Default: ModelPrepper in your home folder",
+                );
+                note(
+                    ui,
+                    "Use a new or empty folder. Leave it blank to use the default.",
+                );
+                if ui.available_width() > 520. {
+                    ui.columns(2, |cols| {
+                        input(
+                            &mut cols[0],
+                            "Storage limit",
+                            &mut f.budget,
+                            "Suggest a limit",
+                        );
+                        input(&mut cols[1], "Space to keep free", &mut f.reserve, "20GB");
+                    });
+                } else {
+                    input(ui, "Storage limit", &mut f.budget, "Suggest a limit");
+                    input(ui, "Space to keep free", &mut f.reserve, "20GB");
+                }
+                note(
+                    ui,
+                    "Use sizes like 400GB or 1.5TB. You can review the limit before creating the vault.",
+                );
+                ui.collapsing("Configuration file", |ui| {
+                    input(
+                        ui,
+                        "Save outside the vault",
+                        &mut f.config,
+                        "Full path to config.toml",
+                    );
+                });
+                ui.add_space(4.);
+                if action(ui, "Preview storage") {
+                    *submit = Some(Job::PreviewSetup {
+                        root: f.root.clone(),
+                        budget: f.budget.clone(),
+                        reserve: f.reserve.clone(),
+                    });
+                }
+            }
+        });
+    }
+
+    pub(super) fn add(&mut self, ui: &mut Ui, submit: &mut Option<Job>) {
+        title(ui, "Add a model");
+        note(
+            ui,
+            "Preview the destination offline. You decide when to contact the publisher.",
+        );
+        let f = &mut self.forms;
+        card(ui, |ui| {
+            input(
+                ui,
+                "Hugging Face model name or link",
+                &mut f.source,
+                "owner/model or https://huggingface.co/owner/model",
+            );
+            input(ui, "Branch, tag or commit", &mut f.revision, "main");
+            input(
+                ui,
+                "GGUF file (optional)",
+                &mut f.select,
+                "Relative path, such as folder/model.gguf",
+            );
+            note(
+                ui,
+                "Leave the filename blank to use the vault's file profile.",
+            );
+            if action(ui, "Preview offline") {
+                *submit = Some(Job::Preview {
+                    source: f.source.trim().into(),
+                    revision: f.revision.trim().into(),
+                    select: f.select.trim().into(),
+                });
+            }
+        });
+    }
+}
+
+pub(super) fn library(
+    ui: &mut Ui,
+    status: &vault::Status,
+    submit: &mut Option<Job>,
+    go: &mut Option<Proceed>,
+) {
+    title(ui, "Your library");
+    note(ui, "Local snapshot. Choose Library to refresh disk status.");
+    card(ui, |ui| {
+        row(ui, "Vault", &status.vault_id);
+        row(ui, "Network route", status.network_route);
+        for volume in &status.volumes {
+            ui.separator();
+            ui.strong(&volume.label);
+            row(ui, "Location", &volume.path.display().to_string());
+            row(ui, "Disk status", volume.state);
+            if volume.read_only {
+                warning(ui, "This disk is read-only.");
+            }
+            if let Some(free) = volume.available_bytes {
+                row(ui, "Free on disk", &bytes(free));
+            }
+        }
+    });
+    for event in status.upstream.iter().filter(|e| e.open) {
+        warning(
+            ui,
+            &format!(
+                "{}   {}   Last checked {}",
+                event.repo_id,
+                event.kind.replace('_', " "),
+                event.last_seen
+            ),
+        );
+    }
+    if status.preserved.is_empty() && status.replicas.is_empty() {
+        card(ui, |ui| {
+            ui.heading("No models saved yet");
+            note(
+                ui,
+                "Start with a model name or a link. Your first preview stays on this computer.",
+            );
+            if action(ui, "Preview a model") {
+                *go = Some(Proceed::Add);
+            }
+        });
+    } else {
+        note(
+            ui,
+            "Catalog records only. Verify a copy to check the files on its disk.",
+        );
+        for (kind, copies) in [
+            ("Preserved", &status.preserved),
+            ("Backup", &status.replicas),
+        ] {
+            for copy in copies {
+                ui.push_id((kind, &copy.plan_id, &copy.volume_label), |ui| {
+                    card(ui, |ui| {
+                        ui.heading(&copy.repo_id);
+                        row(ui, kind, &copy.volume_label);
+                        row(ui, "Origin", &copy.provenance);
+                        row(ui, "Revision", &copy.resolved_revision);
+                        row(ui, "Plan", &copy.plan_id);
+                        if action(ui, "Verify files on this disk") {
+                            *submit = Some(Job::Verify {
+                                plan: copy.plan_id.clone(),
+                                volume: copy.volume_label.clone(),
+                            });
+                        }
+                    })
+                });
+            }
+        }
+    }
+}
