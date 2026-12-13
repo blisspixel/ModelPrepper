@@ -628,7 +628,7 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
     } else if unreplicated {
         "modelprepper replica --config <file> --plan <id> --volume <label>"
     } else if status.preserved.is_empty() {
-        "modelprepper resolve --repo <org/model>"
+        "modelprepper add <org/model>"
     } else {
         "modelprepper local list --config <file>"
     };
@@ -1898,6 +1898,51 @@ pub fn render_collection_export(
         columns,
         "this list is not resolved or downloaded",
     ));
+    lines.join("\n")
+}
+
+pub fn render_add(plan: &crate::vault::AddPreview, color: bool, columns: usize) -> String {
+    let mut lines = vec![
+        verdict(
+            color,
+            columns,
+            YELLOW,
+            "preview",
+            "  offline, source unchecked",
+        ),
+        field(columns, "Hugging Face", &plan.repo_id),
+        field(columns, "requested ref", &plan.requested_revision),
+        field(columns, "file profile", &plan.profile),
+    ];
+    for path in &plan.select {
+        lines.push(field(columns, "requested file", path));
+    }
+    lines.extend([
+        field(columns, "network route", plan.network_route),
+        field(columns, "models", &display_path(&plan.destination)),
+        field(columns, "downloads", &display_path(&plan.staging)),
+        field(columns, "disk free", &human_pair(plan.available_bytes)),
+        field(columns, "keep free", &human_pair(plan.reserve_bytes)),
+        field(
+            columns,
+            "storage limit",
+            &human_pair(plan.storage_limit_bytes),
+        ),
+        field(columns, "payload size", "unknown until review"),
+    ]);
+    lines.extend(wrap_words(
+        "No publisher contact. No transfer approved.",
+        columns,
+    ));
+    if plan.network_route == "blocked" {
+        lines.push(next_line(color, columns, "Check proxy settings."));
+    } else {
+        lines.extend(wrap_words(
+            "Review contacts Hugging Face for metadata and terms.",
+            columns,
+        ));
+        lines.push(next_line(color, columns, "Repeat with --review"));
+    }
     lines.join("\n")
 }
 

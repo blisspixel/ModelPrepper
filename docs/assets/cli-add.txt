@@ -1,0 +1,14 @@
+preview  offline, source unchecked
+  Hugging Face  Qwen/Qwen2.5-0.5B-Instruct
+  requested ref  main
+  file profile  publisher-safetensors-v1
+  network route  direct
+  models  /var/tmp/modelprepper-demo-U9TpqW/vault/models
+  downloads  /var/tmp/modelprepper-demo-U9TpqW/vault/modelprepper-stage
+  disk free  4.3 GB (4.0 GiB)
+  keep free  1.0 GB (953.7 MiB)
+  storage limit  1.0 GB (953.7 MiB)
+  payload size  unknown until review
+No publisher contact. No transfer approved.
+Review contacts Hugging Face for metadata and terms.
+next: Repeat with --review

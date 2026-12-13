@@ -57,8 +57,8 @@ First run:
   modelprepper setup
   modelprepper setup --budget 400GB --yes
   modelprepper status
-  modelprepper resolve --repo <org/model>
-  modelprepper propose --repo <org/model> --revision <sha>";
+  modelprepper add <org/model>
+  modelprepper add <org/model> --review";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -194,6 +194,23 @@ pub enum SetupCommand {
 #[derive(Debug, Subcommand)]
 #[command(term_width = 80)]
 pub enum ReviewCommand {
+    /// Preview a model offline. Use --review to save a publisher review.
+    Add {
+        /// Hugging Face owner/model or official model page URL.
+        source: String,
+        /// Existing vault configuration file.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Branch, tag, or commit to inspect.
+        #[arg(long, default_value = "main")]
+        revision: String,
+        /// Choose the GGUF profile by naming a relative GGUF path. Repeat as needed.
+        #[arg(long = "select")]
+        select: Vec<String>,
+        /// Contact Hugging Face for metadata and terms. Never approve or fetch weights.
+        #[arg(long)]
+        review: bool,
+    },
     /// Resolve a public model to a pinned commit and inspect its license evidence.
     Resolve {
         /// Read network routing from this vault configuration.
@@ -695,6 +712,31 @@ pub(crate) fn execute_with(
     let quiet = cli.quiet;
     let _notices = crate::network::Notices::begin(view.stderr_terminal && !view.json && !quiet);
     match cli.command {
+        Command::Review(ReviewCommand::Add {
+            source,
+            config,
+            revision,
+            select,
+            review,
+        }) => {
+            let config = located_config(&config)?;
+            let choice = crate::config::FileChoice {
+                profile: (!select.is_empty())
+                    .then(|| crate::config::SELECTED_GGUF_PROFILE.to_owned()),
+                select,
+            };
+            if review {
+                let proposal = crate::vault::propose(&config, &source, &revision, &choice)?;
+                show(&view, &proposal, true, |proposal| {
+                    crate::present::render_proposal(proposal, view.color, view.columns)
+                })
+            } else {
+                let preview = crate::vault::preview_add(&config, &source, &revision, &choice)?;
+                show(&view, &preview, true, |preview| {
+                    crate::present::render_add(preview, view.color, view.columns)
+                })
+            }
+        }
         Command::Review(ReviewCommand::Propose {
             config,
             repo,

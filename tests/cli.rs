@@ -1187,7 +1187,31 @@ fn network_route_is_visible_without_disclosing_the_endpoint_or_contacting_it() {
     assert!(initialized.status.success(), "{initialized:?}");
     let report: serde_json::Value = serde_json::from_slice(&initialized.stdout).unwrap();
     assert_eq!(report["network_route"], "blocked");
+    let preview = run(&[
+        "add",
+        "https://huggingface.co/example/model/",
+        "--revision",
+        "branch/test",
+        "--select",
+        "folder/small.gguf",
+    ]);
+    assert!(preview.status.success(), "{preview:?}");
+    let plan: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(plan["status"], "add_preview");
+    assert_eq!(plan["network_route"], "blocked");
+    assert_eq!(plan["repo_id"], "example/model");
+    assert_eq!(plan["requested_revision"], "branch/test");
+    assert_eq!(plan["profile"], "selected-gguf-v1");
+    assert_eq!(plan["select"], serde_json::json!(["folder/small.gguf"]));
+    assert_eq!(plan["destination"], report["volumes"][0]["path"]);
+    assert_eq!(plan["network_contact"], false);
+    assert_eq!(plan["transfer_authorized"], false);
+    for key in ["workspace_bytes", "payload_bytes"] {
+        assert_eq!(plan.get(key), Some(&serde_json::Value::Null));
+    }
+    assert!(!plan.to_string().contains("secret"));
     for args in [
+        &["add", "example/model", "--review"][..],
         &["resolve", "--repo", "example/model"][..],
         &["verify-local", "--repo", "example/model", "--path", "."],
         &["update", "--check"],
@@ -1217,6 +1241,62 @@ fn network_route_is_visible_without_disclosing_the_endpoint_or_contacting_it() {
         assert!(!text.contains("private.invalid"));
         assert!(!text.contains("secret"));
     }
+}
+
+#[test]
+fn add_validates_the_request_offline_and_leaves_reviews_empty() {
+    let dir = TempDir::new().unwrap();
+    let config = dir.path().canonicalize().unwrap().join("config.toml");
+    let path = config.to_str().unwrap();
+    let vault = modelprepper::Config::default_for("catalog".into(), "models".into());
+    fs::write(
+        &config,
+        format!(
+            "{}\n[network]\nproxy = 'socks5h://private.invalid:9050'\n",
+            toml::to_string(&vault).unwrap()
+        ),
+    )
+    .unwrap();
+    assert!(binary(&["init", "--config", path]).status.success());
+    let list = || binary(&["proposals", "--config", path, "list"]);
+    let before = list();
+    assert!(before.status.success());
+    for (args, reason) in [
+        (&["https://example.org/org/model"][..], "invalid_repo"),
+        (&["org/model", "--revision", "../bad"], "invalid_revision"),
+        (&["org/model", "--select", "notes.txt"], "invalid_usage"),
+    ] {
+        let result = binary(&[&["add", "--config", path][..], args].concat());
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(reason),
+            "{result:?}"
+        );
+    }
+    let cli = Cli::try_parse_from(["modelprepper", "add", "org/model", "--config", path]).unwrap();
+    let view = View {
+        text: true,
+        columns: 40,
+        ..View::piped()
+    };
+    let CommandOutput::Text { body, ok } = execute_in(cli, view).unwrap() else {
+        panic!()
+    };
+    assert!(ok);
+    assert!(
+        body.lines().all(|line| line.chars().count() <= 40),
+        "{body}"
+    );
+    for word in [
+        "org/model",
+        "socks5h",
+        "publisher-safetensors-v1",
+        "--review",
+    ] {
+        assert!(body.contains(word), "{body}");
+    }
+    assert!(!body.contains("private.invalid"));
+    assert_eq!(list().stdout, before.stdout);
 }
 
 #[test]

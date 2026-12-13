@@ -47,7 +47,10 @@ pub use restore::{
     ReplicaStop, SealedVerification, import_baseline, rebuild, replica, verify_sealed,
     verify_sealed_on_volume,
 };
-pub use review::{Decision, Proposal, ProposalPage, decide, proposals, propose, show_proposal};
+pub use review::{
+    AddPreview, Decision, Proposal, ProposalPage, decide, preview_add, proposals, propose,
+    show_proposal,
+};
 #[cfg(test)]
 pub(crate) use review::{ProposalSummary, SourceReview};
 pub use seal::{PROVENANCE_RANGED_HTTPS, Seal, SealStop, fetch, seal_staged};

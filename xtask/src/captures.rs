@@ -13,7 +13,7 @@ use crate::{Result, io};
 
 /// This file is part of the digest: changing the renderer marks captures stale.
 const RENDERER: &str = "xtask/src/captures.rs";
-const NAMES: [&str; 3] = ["cli-help", "cli-setup", "cli-status"];
+const NAMES: [&str; 4] = ["cli-help", "cli-setup", "cli-status", "cli-add"];
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -189,6 +189,12 @@ pub fn capture(root: &Path) -> Result<()> {
         vec!["--help"],
         setup,
         vec!["status", "--config", "config.toml"],
+        vec![
+            "add",
+            "Qwen/Qwen2.5-0.5B-Instruct",
+            "--config",
+            "config.toml",
+        ],
     ]) {
         if *name == "cli-status" {
             execute(&binary, &create, demo)?;
@@ -222,7 +228,7 @@ pub fn capture(root: &Path) -> Result<()> {
     let mut json = serde_json::to_string_pretty(&manifest).expect("serializable");
     json.push('\n');
     fs::write(folder.join("captures.json"), json).map_err(io("captures.json"))?;
-    println!("Captured current native CLI help, setup and offline status.");
+    println!("Captured current native CLI help, setup, status and offline model preview.");
     Ok(())
 }
 
