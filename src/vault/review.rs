@@ -127,6 +127,64 @@ fn destination(catalog: &Catalog, config: &Config) -> Result<(String, String, u6
     Ok((status.vault_id, volume.volume_id.clone(), available))
 }
 
+/// Offline intent only. Neither the requested revision nor selected paths are verified.
+#[derive(Serialize)]
+pub struct AddPreview {
+    pub schema_version: u32,
+    pub status: &'static str,
+    pub repo_id: String,
+    pub requested_revision: String,
+    pub profile: String,
+    pub select: Vec<String>,
+    pub network_route: &'static str,
+    pub destination: std::path::PathBuf,
+    pub staging: std::path::PathBuf,
+    pub available_bytes: u64,
+    pub reserve_bytes: u64,
+    pub storage_limit_bytes: u64,
+    pub payload_bytes: Option<u64>,
+    pub workspace_bytes: Option<u64>,
+    pub network_contact: bool,
+    pub transfer_authorized: bool,
+}
+
+pub fn preview_add(
+    config: &Config,
+    repo: &str,
+    revision: &str,
+    choice: &FileChoice,
+) -> Result<AddPreview> {
+    let repo_id = crate::validation::normalize_repo(repo)?;
+    crate::validation::validate_revision(revision)?;
+    config.check_file_choice(choice)?;
+    let catalog = open_catalog(config, false)?;
+    let (_, _, available_bytes) = destination(&catalog, config)?;
+    let volume = config
+        .volumes
+        .iter()
+        .find(|v| v.label == config.storage.default_volume)
+        .expect("validated destination");
+    let (profile, select) = choice.normalized(config);
+    Ok(AddPreview {
+        schema_version: 1,
+        status: "add_preview",
+        repo_id,
+        requested_revision: revision.into(),
+        profile: profile.unwrap_or_else(|| config.files.profile.clone()),
+        select,
+        network_route: crate::network::label(config.proxy()),
+        destination: volume.path.clone(),
+        staging: config.stage_dir(),
+        available_bytes,
+        reserve_bytes: config.storage.min_free_bytes,
+        storage_limit_bytes: config.storage.max_stored_bytes,
+        payload_bytes: None,
+        workspace_bytes: None,
+        network_contact: false,
+        transfer_authorized: false,
+    })
+}
+
 /// Resolves inside the trust boundary; accepts no imported resolution or plan JSON.
 /// `choice` applies a file profile and GGUF selection on top of the vault policy;
 /// the default choice keeps the vault's profile. It is checked before any request.

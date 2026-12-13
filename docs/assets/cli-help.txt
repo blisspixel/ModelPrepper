@@ -12,6 +12,8 @@ Setup:
   status          Inspect catalog, preserved copies, and disk identities offline
   settings        See every setting, or change one: settings set quota 400GB
   update          Check GitHub Releases or install a verified native update
+  add             Preview a model offline. Use --review to save a publisher
+                  review
 
 Review a source:
   resolve         Resolve a public model to a pinned commit and inspect its
@@ -74,5 +76,5 @@ First run:
   modelprepper setup
   modelprepper setup --budget 400GB --yes
   modelprepper status
-  modelprepper resolve --repo <org/model>
-  modelprepper propose --repo <org/model> --revision <sha>
+  modelprepper add <org/model>
+  modelprepper add <org/model> --review

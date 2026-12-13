@@ -16,6 +16,12 @@ Every command that takes `--config` defaults to `MODELPREPPER_CONFIG`, else `%AP
 
 Offline previews record catalog and volume paths as provided. Vault commands resolve relative paths against the canonical configuration file's directory. Overlap is compared after that resolution. ASCII case and a Windows verbatim prefix do not make one directory into two, including when a configured path does not exist yet. Init creates bundled SQLite and volume identities; status measures free space only for a matching mounted volume. Neither command mounts disks.
 
+## Model intake
+
+`add <source>` requires an initialized vault. It accepts the same repository IDs and official model page URLs as `resolve`. The schema 1 `add_preview` response reports the requested revision (default `main`), effective file profile, requested paths, configured route type, destination, downloads folder, destination free bytes, reserve and storage ceiling. It leaves `payload_bytes` and `workspace_bytes` null and both `network_contact` and `transfer_authorized` false. No source review is saved. The preview checks the mounted destination. It cannot establish publisher availability, license terms, staging capacity or runtime fit.
+
+`add --review` runs `propose` and returns its normal proposal. Both modes default to the configured file profile. Supplying `--select` requests `selected-gguf-v1`. Each invocation reads the current configuration independently. Only the saved review binds a commit and destination. Existing decisions remain in effect.
+
 ## Network routing
 
 When stderr is a terminal and neither `--quiet` nor `--json` is set, the CLI announces each destination hostname and route once per command. The notice follows URL validation and precedes the request, including the first request to a new redirect host. No path, query, credential or proxy address appears in this notice. It does not change stdout or the JSON error stream.

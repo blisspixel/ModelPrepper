@@ -2,6 +2,17 @@
 
 Source reviews connect public inspection to the local catalog. Approving one records its grant; downloads happen only through `fetch` or `watch` inside that grant.
 
+## Preview a model offline
+
+After setup, paste a model page URL or use `owner/model`. Keep any custom `--config` on both commands. The first command shows the requested source and destination offline. The second contacts Hugging Face to save a pinned review. Neither approves a transfer.
+
+```text
+modelprepper add https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct
+modelprepper add Qwen/Qwen2.5-0.5B-Instruct --review
+```
+
+Use `--revision` for a branch, tag or commit. For a GGUF, use the repository page and name the file separately with `--select folder/model.gguf`. Repeat `--select` for additional files. Keep the same options when adding `--review`. A branch may move before review. Inspect the pinned result before deciding. A blocked route needs corrected proxy settings.
+
 ## Workflow
 
 Initialize the vault first, then inspect and save a public source:
