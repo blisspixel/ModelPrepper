@@ -644,6 +644,22 @@ fn copy_and_publish(
         fs::create_dir_all(parent).map_err(super::io)?;
         adoption::sync_dir(parent)?;
     }
+    // Rename publishes the whole directory, including leftovers from earlier attempts.
+    let mut expected: Vec<_> = prepared
+        .selected
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    expected.sort_unstable();
+    if super::restore::collect_files(&prepared.copy_root)? != expected {
+        return Err(Error::new(
+            "unexpected_staging_file",
+            format!(
+                "staged files differ from the approved selection. Inspect .modelprepper-adopt/{} on the destination volume and move unexpected files aside before retrying",
+                prepared.plan_id
+            ),
+        ));
+    }
     fs::rename(&prepared.copy_root, &prepared.published).map_err(super::io)?;
     if let Some(parent) = prepared.published.parent() {
         adoption::sync_dir(parent)?;

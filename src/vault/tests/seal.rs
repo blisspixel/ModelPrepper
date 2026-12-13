@@ -573,6 +573,43 @@ fn a_changed_policy_drops_the_grant_before_custody() {
 }
 
 #[test]
+fn seal_retry_refuses_unselected_files_without_removing_them() {
+    let (_dir, config, stage) = setup();
+    let proposal = granted(&config);
+    fs::create_dir_all(&stage).unwrap();
+    let plan = &proposal.plan_id;
+    let session = stage_all(&stage.join(plan), &files());
+    let publish = |stop| seal_staged_with(&config, plan, &session, kernel(), stop);
+    assert_eq!(
+        publish(Some(SealStop::BeforeRename)).unwrap_err().code,
+        "seal_interrupted"
+    );
+    let prepared = prepare(&config, plan, kernel()).unwrap();
+    for name in ["model.safetensors.partial", "notes/extra.txt"] {
+        let extra = prepared.copy_root.join(name);
+        fs::create_dir_all(extra.parent().unwrap()).unwrap();
+        fs::write(&extra, b"unexpected").unwrap();
+        assert_eq!(publish(None).unwrap_err().code, "unexpected_staging_file");
+        assert_eq!(fs::read(&extra).unwrap(), b"unexpected");
+        assert!(!prepared.published.exists());
+        assert!(prepared.reservation.is_file());
+        assert_eq!(custody_count(&config), 0);
+        fs::remove_file(extra).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        let link = prepared.copy_root.join("linked");
+        std::os::unix::fs::symlink(&stage, &link).unwrap();
+        assert_eq!(publish(None).unwrap_err().code, "unsafe_path");
+        assert!(!prepared.published.exists());
+        assert_eq!(custody_count(&config), 0);
+        fs::remove_file(link).unwrap();
+    }
+    publish(None).unwrap();
+    assert_eq!(custody_count(&config), 1);
+}
+
+#[test]
 fn interrupted_rename_and_catalog_retries_leave_one_custody_row() {
     let (_dir, config, stage) = setup();
     let proposal = granted(&config);
