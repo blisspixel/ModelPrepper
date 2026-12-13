@@ -27,6 +27,8 @@ pub enum Job {
     },
     Create(Box<vault::Setup>),
     Open,
+    PreviewRecovery,
+    Recover(Box<vault::RecoveryPreview>),
     Backup {
         vault_id: String,
         output: PathBuf,
@@ -52,6 +54,8 @@ pub enum Job {
 
 pub enum Report {
     Setup(vault::Setup),
+    Recovery(Box<vault::RecoveryPreview>),
+    Rebuilt(Box<vault::Rebuild>),
     Library(vault::Status),
     Backup(vault::CatalogBackup),
     Preview(Box<Intent>),
@@ -539,6 +543,12 @@ fn execute(
             }
             vault::backup_catalog_for(&load()?.0, &output, Some(&vault_id)).map(Report::Backup)
         }
+        Job::PreviewRecovery => vault::preview_recovery(&load()?.0)
+            .map(Box::new)
+            .map(Report::Recovery),
+        Job::Recover(preview) => vault::recover_missing(&load()?.0, &preview)
+            .map(Box::new)
+            .map(Report::Rebuilt),
         Job::Open => vault::status(&load()?.0).map(Report::Library),
         Job::Preview {
             source,

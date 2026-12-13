@@ -154,6 +154,7 @@ pub(crate) fn custody_matches(
         .db
         .prepare("SELECT COUNT(*) FROM replicas WHERE plan_id = ?1")
         .map_err(db)?;
+    let gaps = super::upstream::gaps(&catalog.db)?;
     let mut entries = Vec::with_capacity(stored.entries.len());
     for entry in &stored.entries {
         let rows = statement
@@ -223,6 +224,7 @@ pub(crate) fn custody_matches(
                 custody_rows,
                 dependents,
                 super::upstream::state(&catalog.db, &entry.repo_id)?,
+                gaps.binary_search(&entry.repo_id).is_ok(),
             ),
             revision_shape: revision_shape(&entry.revision),
             measured_bytes,

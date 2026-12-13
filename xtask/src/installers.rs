@@ -315,6 +315,16 @@ fn installed_cli_recovers_from_the_backup_volume_alone(case: &Case) -> Result<()
     );
     ensure!(rebuilt["approvals_transferred"] == false, "{rebuilt}");
     let status = case.cli(&["status", "--config", recovery])?;
+    let missing_history = serde_json::json!(["local/fixture"]);
+    ensure!(
+        rebuilt["unknown_upstream_history"] == missing_history,
+        "{rebuilt}"
+    );
+    ensure!(
+        status["unknown_upstream_history"] == missing_history,
+        "{status}"
+    );
+    ensure!(status["upstream"] == serde_json::json!([]), "{status}");
     let recovered = &status["preserved"][0];
     ensure!(recovered["plan_id"] == plan.as_str(), "{status}");
     ensure!(recovered["provenance"] == "local-baseline", "{status}");

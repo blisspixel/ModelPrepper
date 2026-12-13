@@ -139,6 +139,50 @@ pub(super) fn events(catalog: &Catalog) -> Result<Vec<UpstreamEvent>> {
     Ok(events)
 }
 
+/// A bundle proves file identity, never a complete history of publisher access.
+/// Store this optional recovery annotation in the custody transaction. A later
+/// watch adds dated observations but cannot fill in the past.
+pub(super) fn mark_gap(db_handle: &Connection, repo_id: &str) -> Result<()> {
+    db_handle
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS recovery_history_gaps (
+                repo_id TEXT PRIMARY KEY CHECK(length(repo_id)>0)
+            ) STRICT;",
+        )
+        .map_err(db)?;
+    db_handle
+        .execute(
+            "INSERT INTO recovery_history_gaps(repo_id) VALUES (?1) ON CONFLICT DO NOTHING",
+            [repo_id],
+        )
+        .map_err(db)?;
+    Ok(())
+}
+
+/// Older catalogs and vaults without a bundle reconstruction have no annotations.
+/// An empty list makes no assertion about access before this catalog existed.
+pub(super) fn gaps(db_handle: &Connection) -> Result<Vec<String>> {
+    let annotated: bool = db_handle
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+            WHERE type='table' AND name='recovery_history_gaps')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if !annotated {
+        return Ok(Vec::new());
+    }
+    let mut query = db_handle
+        .prepare("SELECT repo_id FROM recovery_history_gaps ORDER BY repo_id")
+        .map_err(db)?;
+    query
+        .query_map([], |r| r.get(0))
+        .map_err(db)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db)
+}
+
 /// Whether any record exists for a repository, and whether one is still open.
 pub(super) fn state(db_handle: &Connection, repo_id: &str) -> Result<Option<bool>> {
     let (records, open): (i64, i64) = db_handle

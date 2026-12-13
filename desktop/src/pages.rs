@@ -34,6 +34,12 @@ impl Desktop {
                 if action(ui, "Open library") {
                     *submit = Some(Job::Open);
                 }
+                ui.collapsing("Missing catalog?", |ui| {
+                    note(ui,"If you have a private catalog snapshot, restore it first to keep reviews and history. Otherwise inspect the disks listed in this configuration.");
+                    if ui.button("Preview recovery").clicked() {
+                        *submit = Some(Job::PreviewRecovery);
+                    }
+                });
             } else {
                 ui.heading("Choose your storage");
                 input(
@@ -151,6 +157,14 @@ pub(super) fn library(
     });
     if ui.button("Back up catalog").clicked() {
         *go = Some(Proceed::Backup(status.vault_id.clone()));
+    }
+    for repo in &status.unknown_upstream_history {
+        warning(
+            ui,
+            &format!(
+                "{repo}   Publisher history is incomplete after recovery. Keep these copies. Verify files separately."
+            ),
+        );
     }
     for event in status.upstream.iter().filter(|e| e.open) {
         warning(

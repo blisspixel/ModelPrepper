@@ -4,6 +4,7 @@ mod details;
 mod engine;
 mod local;
 mod pages;
+mod recovery;
 mod replica;
 mod style;
 mod transfer;
@@ -128,6 +129,9 @@ impl Desktop {
             Job::CheckLocal(..) => "Checking the folder against the saved review",
             Job::CopyLocal(_) => "Rechecking and copying matching files into the vault",
             Job::Backup { .. } => "Saving and checking the catalog backup",
+            Job::Recover(_) => {
+                "Rebuilding catalog records and checking file hashes. Keep every disk connected."
+            }
             Job::Create(_) => "Creating the vault",
             Job::Verify { .. } => "Hashing files on disk. Large models can take a while.",
             Job::Review(_) => "Requesting evidence from Hugging Face",
@@ -400,9 +404,13 @@ impl Desktop {
                 Proceed::Backup(id) => self.navigate(Page::Backup(id)),
                 Proceed::Add => self.navigate(Page::Add),
                 Proceed::Edit => self.navigate(Page::Start),
-                Proceed::Create | Proceed::Review => {
+                Proceed::Create | Proceed::Review | Proceed::Recover => {
                     if let Page::Report(report) = std::mem::take(&mut self.page) {
                         match *report {
+                            Report::Recovery(preview) => {
+                                self.navigate(Page::Start);
+                                submit = Some(Job::Recover(preview));
+                            }
                             Report::Setup(plan) => submit = Some(Job::Create(Box::new(plan))),
                             Report::Preview(intent) => {
                                 self.page = Page::Add;
@@ -472,6 +480,8 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
                 });
             }
         }
+        Report::Recovery(preview) => recovery::confirm(ui, preview, go),
+        Report::Rebuilt(report) => recovery::result(ui, report, submit, go),
         Report::Backup(receipt) => {
             title(ui, "Catalog backup saved");
             note(
@@ -611,6 +621,7 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
 }
 
 enum Proceed {
+    Recover,
     Local,
     CheckLocal,
     ReturnLocal,
