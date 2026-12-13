@@ -209,6 +209,31 @@ fn field(columns: usize, label: &str, value: &str) -> String {
     )
 }
 
+pub fn setup_error_text(error: &Error, color: bool, columns: usize) -> String {
+    let advice = match error.code {
+        "insufficient_space" => {
+            "Check free space. Change --budget, --reserve or --root and preview again."
+        }
+        "invalid_size" | "budget_required" => {
+            "Preview with modelprepper setup --budget 10GB. Choose your own limit."
+        }
+        "overlapping_vault_paths" => "Choose a --config file outside the --root folder.",
+        "config_exists" => {
+            "Use modelprepper status for an existing vault or choose a new --config."
+        }
+        "invalid_setup_root" | "missing_parent" | "directory_not_empty" => {
+            "Choose a new --root under an existing folder on the mounted disk."
+        }
+        _ => return error_text(error, color, columns),
+    };
+    let mut lines = wrap_words(
+        &format!("error: {}", sanitize_terminal(&friendly(error))),
+        columns,
+    );
+    lines.extend(wrap_words(&format!("next: {advice}"), columns));
+    lines.join("\n")
+}
+
 pub fn error_text(error: &Error, color: bool, columns: usize) -> String {
     let safe = sanitize_terminal(&friendly(error));
     let headline = clip(&format!("error: {safe}"), columns);
@@ -368,7 +393,7 @@ fn next_for(error: &Error) -> String {
         }
         "grant_blocked" => "modelprepper proposals show --config <file> --plan <id>".into(),
         "config_not_found" => {
-            "modelprepper config init --catalog <dir> --volume <dir>".into()
+            "modelprepper setup or config init".into()
         }
         "unknown_setting" | "invalid_size" => "modelprepper settings".into(),
         "already_preserved" => "modelprepper status --config <file>".into(),
@@ -672,28 +697,33 @@ pub fn render_setup(plan: &crate::vault::Setup, color: bool, columns: usize) -> 
             &human_pair(plan.weekly_limit_bytes),
         ),
         field(columns, "network route", plan.network_route),
-        "  Downloads need extra temporary space and separate approval.".into(),
-        "  No models downloaded. No scheduled checks enabled.".into(),
-        "  Check licenses and local rules before downloading or sharing.".into(),
     ];
-    lines.push(if created {
-        next_line(
-            color,
-            columns,
-            "modelprepper status (use the same --config if specified)",
-        )
+    let width = columns.saturating_sub(2);
+    for note in [
+        "Downloads need extra temporary space and separate approval.",
+        "No models downloaded. No scheduled checks enabled.",
+        "Check licenses and local rules before downloading or sharing.",
+    ] {
+        lines.extend(
+            wrap_words(note, width)
+                .into_iter()
+                .map(|s| format!("  {s}")),
+        );
+    }
+    if created {
+        lines.push(next_line(color, columns, "modelprepper status"));
+        lines.extend(wrap_words("Keep the same --config if specified.", columns));
     } else {
-        next_line(
+        let amount = crate::settings::exact_size(plan.budget_bytes)
+            .map(|s| s.replace(' ', ""))
+            .unwrap_or_else(|| plan.budget_bytes.to_string());
+        lines.extend(wrap_words("Run modelprepper setup again. Keep any --root, --config and --reserve options. Add these flags.",columns));
+        lines.push(next_line(
             color,
             columns,
-            &format!(
-                "repeat setup with --budget {} --yes to create the vault",
-                crate::settings::exact_size(plan.budget_bytes)
-                    .map(|s| s.replace(' ', ""))
-                    .unwrap_or_else(|| plan.budget_bytes.to_string())
-            ),
-        )
-    });
+            &format!("--budget {amount} --yes"),
+        ));
+    }
     lines.join("\n")
 }
 

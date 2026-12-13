@@ -2,6 +2,7 @@ use crate::{Config, Error, Inventory, Result};
 
 pub use crate::present::{
     clap_text as clap_error_text, columns as terminal_columns, error_text as app_error_text,
+    setup_error_text,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
@@ -1366,7 +1367,7 @@ pub fn read_text(path: &Path) -> Result<String> {
             Error::new(
                 "config_not_found",
                 format!(
-                    "no configuration yet at {}; create one with modelprepper config init, or pass --config",
+                    "no configuration yet at {}. Preview with modelprepper setup, use config init for separate disks, or pass --config",
                     path.display()
                 ),
             )

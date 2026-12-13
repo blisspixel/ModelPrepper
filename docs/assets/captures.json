@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-13T03:06:09+00:00",
+  "captured_at": "2026-12-13T03:40:00+00:00",
   "platform": "Linux",
-  "version": "modelprepper 0.5.0",
-  "source_digest": "d29618d85e537de91fc5d78e879ef9e2650de7acaf91d49ea363b98ceb15148c",
+  "version": "modelprepper 0.5.1",
+  "source_digest": "ac84ed1c30fd4cf1e545a9b57dbc7cfdf943f4aa058ab24362f98cf9956ea59e",
   "captures": [
     {
       "command": "modelprepper --help",
@@ -16,15 +16,15 @@
       "command": "modelprepper setup --root vault --config config.toml --reserve 1GB --budget 1GB",
       "output": "cli-setup.txt",
       "image": "cli-setup.png",
-      "output_sha256": "c97b990efda1639c6c72124fddcf83fbbb83c2c7503dffbf8fa917a243af2143",
-      "image_sha256": "e8ae71e01ad3d10eec92c4e3daf1ed50364cc51ad01d881abf09e2d64ed11416"
+      "output_sha256": "9fe930c5cb3f1cba782f8b2b6bed20a3f5e8222ffff2a79bd239cb3b1afbc683",
+      "image_sha256": "9313003100a9cd0e5f0f662422f9de4d7e93f456ca2a7a676e5068dcf736f11a"
     },
     {
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "69c08629b4d7f4745e463e7504c76506bf3d41b6e5a2de1eff6289db76b235b6",
-      "image_sha256": "0f45fd5b3203597e075df22b3e48381dadc911784315d8703bb645be09c979be"
+      "output_sha256": "cc75c16bab8630c610fa49aec97ad8e395ba7384665f50d8725960ea3d3c7141",
+      "image_sha256": "7820f0f3615337c1f90f8b680fd6c56d18629131a0f95b37bbc0e579dda3e66d"
     }
   ]
 }

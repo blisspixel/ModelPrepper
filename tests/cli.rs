@@ -1313,6 +1313,7 @@ fn setup_refuses_conflicts_and_uses_the_selected_folder() {
     };
     for (root, output) in [
         ("existing", "test.toml"),
+        ("existing/mine", "test.toml"),
         ("missing/sub", "test.toml"),
         ("new", "new/private.toml"),
         ("../escape", "test.toml"),
@@ -1352,4 +1353,48 @@ fn setup_never_follows_redirected_roots_or_config_parents() {
         assert_eq!(error.code, "unsafe_vault_path");
     }
     assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+}
+
+#[test]
+fn setup_in_a_small_terminal_keeps_the_budget_and_next_step_intact() {
+    let temp = TempDir::new().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+        .current_dir(temp.path())
+        .env("MODELPREPPER_TEXT", "1")
+        .env("COLUMNS", "40")
+        .args([
+            "setup",
+            "--root",
+            "test",
+            "--config",
+            "new.toml",
+            "--reserve",
+            "1MB",
+            "--budget",
+            "1048577",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    for phrase in ["--root", "--config", "--reserve", "--budget 1048577 --yes"] {
+        assert!(text.contains(phrase), "{text}");
+    }
+    assert!(text.lines().all(|l| l.chars().count() <= 40), "{text}");
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    let hint = modelprepper::cli::setup_error_text(
+        &modelprepper::Error::new("insufficient_space", "low space"),
+        false,
+        40,
+    );
+    assert!(
+        hint.contains("--reserve") && !hint.contains("status"),
+        "{hint}"
+    );
+    let piped = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+        .env("MODELPREPPER_CONFIG", temp.path().join("absent.toml"))
+        .output()
+        .unwrap();
+    assert!(!piped.status.success());
+    assert!(!String::from_utf8_lossy(&piped.stdout).contains("setup_preview"));
 }
