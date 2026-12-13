@@ -1,23 +1,39 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod details;
-mod pages;
-use pages::library;
 mod engine;
+mod pages;
 mod style;
 
 use eframe::egui::{self, *};
 use engine::{Job, Report};
 use modelprepper::vault;
+use pages::library;
 use std::{sync::mpsc, time::Duration};
 use style::*;
 
 fn main() -> eframe::Result {
-    let smoke = std::env::args_os().any(|s| s == "--smoke-test");
+    // Packaging checks run without a display. GUI-subsystem builds on Windows
+    // may not have a console, so the version check also works by exit status.
+    let mut args = std::env::args_os().skip(1);
+    let arg = args.next();
+    let version = env!("CARGO_PKG_VERSION");
+    if arg.as_deref() == Some("--version".as_ref()) {
+        println!("modelprepper-desktop {version}");
+        return Ok(());
+    }
+    if arg.as_deref() == Some("--check-version".as_ref()) {
+        if args.next().as_deref() != Some(version.as_ref()) || args.next().is_some() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    let smoke = arg.as_deref() == Some("--smoke-test".as_ref());
     eframe::run_native(
         "ModelPrepper",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
+                .with_icon(window_icon())
                 .with_inner_size([960., 780.])
                 .with_min_inner_size([360., 360.]),
             ..Default::default()

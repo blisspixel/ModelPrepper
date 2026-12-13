@@ -14,8 +14,13 @@ pub fn expected_assets(tag: &str) -> BTreeSet<String> {
         "aarch64-apple-darwin.tar.gz",
         "x86_64-pc-windows-msvc.zip",
     ]
-    .iter()
-    .map(|suffix| format!("modelprepper-{tag}-{suffix}"))
+    .into_iter()
+    .flat_map(|suffix| {
+        [
+            format!("modelprepper-{tag}-{suffix}"),
+            format!("modelprepper-{tag}-desktop-{suffix}"),
+        ]
+    })
     .collect()
 }
 
@@ -75,7 +80,8 @@ pub fn assemble(tag: &str, input: &Path, output: &Path) -> Result<()> {
     let names512: BTreeSet<_> = sums512.keys().cloned().collect();
     if names256 != expected || names512 != expected {
         return Err(format!(
-            "Expected exactly 4 release archives for {tag}, found {names256:?} / {names512:?}"
+            "Expected exactly {} release archives for {tag}, found {names256:?} / {names512:?}",
+            expected.len()
         ));
     }
     for (name, digest) in &sums256 {
@@ -123,19 +129,41 @@ mod tests {
     }
 
     #[test]
-    fn assembles_exactly_the_four_checked_archives() {
+    fn assembles_exactly_eight_checked_cli_and_desktop_archives() {
         let dir = tempfile::tempdir().unwrap();
         let (input, output) = (dir.path().join("in"), dir.path().join("dist"));
         upload(&input, "v1.2.3");
         assemble("v1.2.3", &input, &output).unwrap();
-        let combined = fs::read_to_string(output.join("SHA256SUMS")).unwrap();
-        assert_eq!(combined.lines().count(), 4);
-        for name in ["SHA256SUMS", "SHA512SUMS"] {
+        let expected = BTreeSet::from([
+            "modelprepper-v1.2.3-aarch64-apple-darwin.tar.gz",
+            "modelprepper-v1.2.3-aarch64-unknown-linux-gnu.tar.gz",
+            "modelprepper-v1.2.3-x86_64-pc-windows-msvc.zip",
+            "modelprepper-v1.2.3-x86_64-unknown-linux-gnu.tar.gz",
+            "modelprepper-v1.2.3-desktop-aarch64-apple-darwin.tar.gz",
+            "modelprepper-v1.2.3-desktop-aarch64-unknown-linux-gnu.tar.gz",
+            "modelprepper-v1.2.3-desktop-x86_64-pc-windows-msvc.zip",
+            "modelprepper-v1.2.3-desktop-x86_64-unknown-linux-gnu.tar.gz",
+        ]);
+        for (name, width) in [("SHA256SUMS", 64), ("SHA512SUMS", 128)] {
             let manifest = fs::read_to_string(output.join(name)).unwrap();
-            assert!(manifest.contains("aarch64-apple-darwin.tar.gz"));
-            assert!(!manifest.contains("x86_64-apple-darwin"));
+            let hashes = parse_sums(&manifest, width).unwrap();
+            assert_eq!(
+                hashes.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+                expected
+            );
+            for (asset, digest) in hashes {
+                let bytes = fs::read(output.join(asset)).unwrap();
+                assert_eq!(
+                    digest,
+                    if width == 64 {
+                        sha256(&bytes)
+                    } else {
+                        sha512(&bytes)
+                    }
+                );
+            }
         }
-        assert_eq!(fs::read_dir(&output).unwrap().count(), 6);
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 10);
     }
 
     #[test]
@@ -158,7 +186,27 @@ mod tests {
         upload(&other, "v1.2.3");
         fs::remove_dir_all(other.join("release-assets-3")).unwrap();
         let error = assemble("v1.2.3", &other, &dir.path().join("c")).unwrap_err();
-        assert!(error.contains("Expected exactly 4"), "{error}");
+        assert!(error.contains("Expected exactly 8"), "{error}");
         assert!(assemble("v1.2", &other, &dir.path().join("d")).is_err());
+    }
+
+    #[test]
+    fn refuses_a_desktop_archive_with_an_incorrect_sha512() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        upload(&input, "v1.2.3");
+        let name = "modelprepper-v1.2.3-desktop-aarch64-apple-darwin.tar.gz";
+        let folder = fs::read_dir(&input)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|dir| dir.join(name).is_file())
+            .unwrap();
+        let hashes = BTreeMap::from([(name.to_owned(), sha512(b"wrong"))]);
+        fs::write(folder.join("SHA512SUMS"), render_sums(&hashes)).unwrap();
+        let error = assemble("v1.2.3", &input, &dir.path().join("dist")).unwrap_err();
+        assert!(
+            error.contains("SHA-512 mismatch") && error.contains(name),
+            "{error}"
+        );
     }
 }

@@ -24,6 +24,8 @@ Do not tag a stable release while core approvals, accounting, transfer publicati
 
 At the end of each wave of work, once `main` passes CI, the maintainer publishes a `v0.x` preview: native archives for all four targets with combined `SHA256SUMS` and `SHA512SUMS` and build provenance attestations, from the release workflow. Every `v0.x` tag is published as a GitHub prerelease and is never marked latest, so the default installer and `modelprepper update` lookups do not select it. Install a preview by naming its version; see [installation](installation.md#install-a-preview).
 
+Starting with v0.7.0 the workflow packages the CLI and desktop separately on each target. Keep the CLI installer layout unchanged. The desktop archive has `-desktop-` between the version and platform. Both checksum lists cover all eight archives. Verify provenance for each archive and both lists. Publishing requires a tag matching both binary versions. The desktop archive includes the project license and platform dependency notices.
+
 A preview is not a qualified release. It has passed CI on all four targets, not the Version 1 gates below: clean-machine setup, the planning drill, an offline drill, and a recovery drill on each OS. Version 1 needs the owner's approval.
 
 ## December 2026 qualification status

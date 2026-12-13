@@ -28,6 +28,33 @@ pub fn install(ctx: &Context) {
     });
 }
 
+/// Use the same two drawers as the header for the native window icon.
+pub fn window_icon() -> IconData {
+    let mut rgba = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64_i32 {
+        for x in 0..64_i32 {
+            let dy = (y - 21).abs().min((y - 43).abs());
+            let pixel = if (x - 45).pow(2) + dy.pow(2) <= 9 {
+                if y < 32 { INK } else { AMBER }
+            } else if (16..=32).contains(&x) && dy <= 1 {
+                INK
+            } else if (9..=54).contains(&x) && dy <= 8 {
+                MINT
+            } else if (x - x.clamp(12, 51)).pow(2) + (y - y.clamp(12, 51)).pow(2) > 144 {
+                Color32::TRANSPARENT
+            } else {
+                INK
+            };
+            rgba.extend(pixel.to_array());
+        }
+    }
+    IconData {
+        width: 64,
+        height: 64,
+        rgba,
+    }
+}
+
 pub fn bytes(n: u64) -> String {
     if n < 1000 {
         return format!("{n} bytes");

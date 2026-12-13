@@ -7,8 +7,10 @@ mod archive;
 mod captures;
 mod container;
 mod coverage;
+mod desktop;
 mod installers;
 mod links;
+mod notices;
 mod package;
 mod release;
 mod run;
@@ -76,6 +78,15 @@ enum Command {
         #[arg(long)]
         output_dir: PathBuf,
     },
+    /// Package the native desktop app and its license notices separately from the CLI.
+    PackageDesktop {
+        #[arg(long)]
+        binary: PathBuf,
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
     /// Check every platform's uploaded assets and write combined checksum files.
     AssembleRelease {
         #[arg(long)]
@@ -103,6 +114,12 @@ fn main() -> ExitCode {
             version,
             output_dir,
         } => package::package(&binary, &version, &output_dir)
+            .map(|(archive, digest)| println!("{digest}  {}", file_name(&archive))),
+        Command::PackageDesktop {
+            binary,
+            version,
+            output_dir,
+        } => desktop::package(&binary, &version, &output_dir)
             .map(|(archive, digest)| println!("{digest}  {}", file_name(&archive))),
         Command::AssembleRelease { tag, input, output } => release::assemble(&tag, &input, &output),
         Command::Webseed => webseed::main(),
