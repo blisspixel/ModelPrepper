@@ -1550,7 +1550,8 @@ fn mounted<'a>(current: &'a super::Status, label: &str) -> Result<&'a super::Vol
     Ok(volume)
 }
 
-fn collect_files(root: &Path) -> Result<Vec<String>> {
+/// Sorted regular payload paths, excluding the root bundle manifest.
+pub(super) fn collect_files(root: &Path) -> Result<Vec<String>> {
     let mut files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -1564,7 +1565,7 @@ fn collect_files(root: &Path) -> Result<Vec<String>> {
             if linked(&meta) {
                 return Err(Error::new(
                     "unsafe_path",
-                    "a symlink is not a local baseline",
+                    "payload trees cannot contain links or reparse points",
                 ));
             }
             if meta.is_dir() {
@@ -1574,16 +1575,16 @@ fn collect_files(root: &Path) -> Result<Vec<String>> {
             if !meta.is_file() {
                 return Err(Error::new(
                     "unsafe_path",
-                    "a local baseline contains a non-regular file",
+                    "payload tree contains a non-regular file",
                 ));
             }
             let relative = path
                 .strip_prefix(root)
-                .map_err(|_| Error::new("unsafe_path", "baseline path escaped its source"))?;
+                .map_err(|_| Error::new("unsafe_path", "payload path escaped its root"))?;
             let mut parts = Vec::new();
             for component in relative.components() {
                 let Some(text) = component.as_os_str().to_str() else {
-                    return Err(Error::new("unsafe_path", "baseline paths must be UTF-8"));
+                    return Err(Error::new("unsafe_path", "payload paths must be UTF-8"));
                 };
                 parts.push(text);
             }
