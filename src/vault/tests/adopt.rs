@@ -1231,6 +1231,21 @@ fn two_local_quants_retry_and_rebuild_independently() {
         .unwrap() else {
             panic!("selected quant did not match")
         };
+        let mut custody = crate::vault::verify_sealed(&config, &plans[i]).unwrap();
+        assert!(custody.matched);
+        let bytes = custody.verified_payload_bytes.unwrap();
+        custody.compare_storage(bytes);
+        assert_eq!(custody.storage_fit, "fits");
+        assert_eq!(custody.memory_fit, "unknown");
+        assert_eq!(custody.offline_task, "untested");
+        assert_eq!(custody.readiness_profile, "unsupported_gguf");
+        let text = crate::present::render_sealed(&custody, false, 80);
+        for expected in ["fits against", "unsupported (GGUF)", "untested", name] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(!text.contains("task_passed"));
+        custody.compare_storage(bytes - 1);
+        assert_eq!(custody.storage_fit, "too_large");
         let id = super::selection_id("gguf-v1", &["LICENSE", name]);
         assert_eq!(
             copy.path,

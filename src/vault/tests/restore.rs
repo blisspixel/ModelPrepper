@@ -1247,7 +1247,10 @@ fn one_sealed_plan_is_hashed_and_custody_is_not_rewritten() {
     assert_eq!(report.files[0].status, "match");
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), before);
     fs::write(directory.join("weights.bin"), b"changed weights").unwrap();
-    let changed = verify_sealed(&config, &plan).unwrap();
+    let mut changed = verify_sealed(&config, &plan).unwrap();
+    changed.compare_storage(u64::MAX);
+    assert_eq!(changed.storage_fit, "unknown");
+    assert!(changed.verified_payload_bytes.is_none());
     assert!(!changed.matched);
     assert_eq!(changed.files[0].status, "mismatch");
     fs::remove_file(directory.join("weights.bin")).unwrap();

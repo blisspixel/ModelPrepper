@@ -746,6 +746,13 @@ fn insert_replica(
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct SealedVerification {
+    pub provenance: String,
+    pub verified_payload_bytes: Option<u64>,
+    pub target_free_bytes: Option<u64>,
+    pub storage_fit: &'static str,
+    pub memory_fit: &'static str,
+    pub readiness_profile: &'static str,
+    pub offline_task: &'static str,
     pub schema_version: u32,
     pub action: &'static str,
     pub plan_id: String,
@@ -766,8 +773,21 @@ pub struct SealedVerification {
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct SealedFile {
+    pub size_bytes: u64,
     pub path: String,
     pub status: &'static str,
+}
+
+impl SealedVerification {
+    /// Compare only freshly verified payload with a caller-supplied allowance.
+    pub fn compare_storage(&mut self, free: u64) {
+        self.target_free_bytes = Some(free);
+        self.storage_fit = match self.verified_payload_bytes {
+            None => "unknown",
+            Some(bytes) if bytes <= free => "fits",
+            Some(_) => "too_large",
+        };
+    }
 }
 
 /// Hash one sealed plan with the existing file hash. Other plans are not read.
@@ -881,6 +901,7 @@ pub fn verify_sealed_on_volume(
             matched = false;
         }
         checked.push(SealedFile {
+            size_bytes: file.size_bytes,
             path: file.path.clone(),
             status,
         });
@@ -917,7 +938,26 @@ fn sealed_report(
     matched: bool,
     files: Vec<SealedFile>,
 ) -> SealedVerification {
+    let verified_payload_bytes = if matched {
+        files
+            .iter()
+            .try_fold(0_u64, |sum, file| sum.checked_add(file.size_bytes))
+    } else {
+        None
+    };
+    let gguf = files.iter().any(|f| crate::readiness::is_gguf(&f.path));
     SealedVerification {
+        provenance: row.provenance.clone(),
+        verified_payload_bytes,
+        target_free_bytes: None,
+        storage_fit: "unknown",
+        memory_fit: "unknown",
+        readiness_profile: if gguf {
+            "unsupported_gguf"
+        } else {
+            "not_checked"
+        },
+        offline_task: "untested",
         schema_version: 1,
         action,
         volume_label: volume.label.clone(),
