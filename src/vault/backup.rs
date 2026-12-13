@@ -23,8 +23,23 @@ pub struct CatalogBackup {
 /// Copy committed SQLite pages, including WAL state, under the normal catalog lock.
 /// A catalog snapshot includes historical grants and private reviews.
 pub fn backup_catalog(config: &Config, output: &Path) -> Result<CatalogBackup> {
+    backup_catalog_for(config, output, None)
+}
+
+/// Bind a desktop request to the library the user saw, under the writer lock.
+pub fn backup_catalog_for(
+    config: &Config,
+    output: &Path,
+    expected_vault: Option<&str>,
+) -> Result<CatalogBackup> {
     let catalog = open_catalog(config, false)?;
     let ownership = identities(&catalog, config)?;
+    if expected_vault.is_some_and(|id| id != ownership.vault_id) {
+        return Err(Error::new(
+            "vault_changed",
+            "The vault changed. Reopen the library before backing up.",
+        ));
+    }
     if ownership.state != "ready" {
         return Err(Error::new(
             "vault_not_ready",
@@ -52,6 +67,7 @@ pub fn backup_catalog(config: &Config, output: &Path) -> Result<CatalogBackup> {
     let directory = directory.canonicalize().map_err(io)?;
     let output = directory.join(leaf);
     if paths_overlap(&output, &config.catalog_path)
+        || paths_overlap(&output, &config.stage_dir())
         || config
             .volumes
             .iter()
@@ -59,7 +75,7 @@ pub fn backup_catalog(config: &Config, output: &Path) -> Result<CatalogBackup> {
     {
         return Err(Error::new(
             "overlapping_vault_paths",
-            "place the snapshot outside the catalog and all managed volume trees",
+            "place the snapshot outside the catalog, downloads folder and all managed volume trees",
         ));
     }
     require_unused(&output)?;

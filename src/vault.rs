@@ -21,7 +21,7 @@ const PENDING: &str = ".modelprepper-volume.pending";
 mod adoption;
 mod backup;
 mod measurement;
-pub use backup::{CatalogBackup, backup_catalog};
+pub use backup::{CatalogBackup, backup_catalog, backup_catalog_for};
 pub use measurement::PayloadReads;
 mod grant;
 #[cfg(all(test, unix))]

@@ -63,7 +63,9 @@ fn snapshots_refuse_owned_paths_existing_outputs_sidecars_and_a_busy_writer() {
         "writer_busy"
     );
     drop(lock);
-    for managed in [&config.catalog_path, &config.volumes[0].path] {
+    let stage = config.stage_dir();
+    fs::create_dir_all(&stage).unwrap();
+    for managed in [&config.catalog_path, &config.volumes[0].path, &stage] {
         assert_eq!(
             backup_catalog(&config, &managed.join("copy.db"))
                 .unwrap_err()

@@ -25,6 +25,10 @@ pub enum Job {
     },
     Create(vault::Setup),
     Open,
+    Backup {
+        vault_id: String,
+        output: PathBuf,
+    },
     Preview {
         source: String,
         revision: String,
@@ -43,6 +47,7 @@ pub enum Job {
 pub enum Report {
     Setup(vault::Setup),
     Library(vault::Status),
+    Backup(vault::CatalogBackup),
     Preview(Box<Intent>),
     Review(Box<Reviewed>),
     Sealed(vault::Seal),
@@ -375,6 +380,15 @@ fn execute(
         )
         .map(Report::Setup),
         Job::Create(plan) => create(path, &plan).map(Report::Setup),
+        Job::Backup { vault_id, output } => {
+            if !output.is_absolute() || output.file_name().is_none() {
+                return Err(Error::new(
+                    "invalid_output",
+                    "Enter the full path to a new backup file.",
+                ));
+            }
+            vault::backup_catalog_for(&load()?.0, &output, Some(&vault_id)).map(Report::Backup)
+        }
         Job::Open => vault::status(&load()?.0).map(Report::Library),
         Job::Preview {
             source,
@@ -585,6 +599,44 @@ mod tests {
         assert!(!intent.network_contact && !intent.transfer_authorized);
         assert!(intent.payload_bytes.is_none() && intent.workspace_bytes.is_none());
         intent
+    }
+
+    #[test]
+    fn snapshot_checks_the_displayed_vault_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, plan) = setup(dir.path());
+        let Report::Setup(created) = run(&path, Job::Create(plan)).unwrap() else {
+            panic!()
+        };
+        let id = created.vault_id.unwrap();
+        let output = path.with_file_name("private snapshot.sqlite3");
+        let save = |vault_id: &str, dest: &Path| {
+            run(
+                &path,
+                Job::Backup {
+                    vault_id: vault_id.into(),
+                    output: dest.into(),
+                },
+            )
+        };
+        assert!(save(&id, Path::new("relative.db")).is_err());
+        assert!(
+            save("different", &output)
+                .err()
+                .unwrap()
+                .contains("vault_changed")
+        );
+        assert!(!output.exists());
+        let Report::Backup(receipt) = save(&id, &output).unwrap() else {
+            panic!()
+        };
+        assert_eq!(receipt.vault_id, id);
+        assert_eq!(receipt.sha256.len(), 64);
+        let original = std::fs::read(&output).unwrap();
+        assert_eq!(receipt.size_bytes, original.len() as u64);
+        assert!(original.starts_with(b"SQLite format 3"));
+        assert!(save(&id, &output).is_err());
+        assert_eq!(std::fs::read(output).unwrap(), original);
     }
 
     #[test]
