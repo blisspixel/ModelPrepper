@@ -63,6 +63,7 @@ struct Forms {
     source: String,
     revision: String,
     select: String,
+    backup: String,
 }
 
 #[derive(Default)]
@@ -73,6 +74,7 @@ enum Page {
     Report(Box<Report>),
     Confirm(Box<Reviewed>, Operation),
     Reopen(String, Operation),
+    Backup(String),
 }
 
 #[derive(Default)]
@@ -115,6 +117,7 @@ impl Desktop {
         let label = match &job {
             Job::Act(_, Operation::Fetch) => "Downloading or recovering a copy",
             Job::Act(_, _) => "Recording your decision",
+            Job::Backup { .. } => "Saving and checking the catalog backup",
             Job::Create(_) => "Creating the vault",
             Job::Verify { .. } => "Hashing files on disk. Large models can take a while.",
             Job::Review(_) => "Requesting evidence from Hugging Face",
@@ -275,6 +278,7 @@ impl Desktop {
                 if ui.button("Switch vault").clicked() {
                     self.in_vault = false;
                     self.opening = true;
+                    self.forms.backup.clear();
                     self.forms.source.clear();
                     self.forms.select.clear();
                     self.forms.revision = "main".into();
@@ -308,6 +312,7 @@ impl Desktop {
                     submit = Some(Job::Show(plan.clone()));
                 }
             }
+            Page::Backup(id) => pages::backup(ui, id, &mut self.forms.backup, &mut submit),
             Page::Start => self.start(ui, &mut submit),
             Page::Add => self.add(ui, &mut submit),
             Page::Report(report) => report_page(ui, report, &mut submit, &mut go),
@@ -331,6 +336,7 @@ impl Desktop {
                         }
                     }
                 }
+                Proceed::Backup(id) => self.navigate(Page::Backup(id)),
                 Proceed::Add => self.navigate(Page::Add),
                 Proceed::Edit => self.navigate(Page::Start),
                 Proceed::Create | Proceed::Review => {
@@ -390,6 +396,29 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
                         *go = Some(Proceed::Edit);
                     }
                 });
+            }
+        }
+        Report::Backup(receipt) => {
+            title(ui, "Catalog backup saved");
+            note(
+                ui,
+                "The SQLite integrity check passed. Save this checksum separately so you can check the file before restoring it.",
+            );
+            card(ui, |ui| {
+                row(ui, "Vault", &receipt.vault_id);
+                row(ui, "File", &receipt.output.display().to_string());
+                row(ui, "Size", &bytes(receipt.size_bytes));
+                row(ui, "SHA-256", &receipt.sha256);
+                if ui.button("Copy checksum").clicked() {
+                    ui.ctx().copy_text(receipt.sha256.clone());
+                }
+            });
+            note(
+                ui,
+                "Keep your configuration and a verified copy of each model separately. This file contains only the catalog.",
+            );
+            if action(ui, "Return to library") {
+                *submit = Some(Job::Open);
             }
         }
         Report::Library(status) => library(ui, status, submit, go),
@@ -489,6 +518,7 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
 }
 
 enum Proceed {
+    Backup(String),
     Confirm(Operation),
     Apply,
     Back,

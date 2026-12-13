@@ -48,6 +48,14 @@ The desktop config field uses the [CLI defaults](getting-started.md#configure-an
 
 Operations run off the drawing thread, one at a time. The app has no background download daemon. Use the [CLI](getting-started.md) with the same configuration for local adoption, replicas, recovery or scheduling.
 
+## Back up the catalog
+
+In a build from source after v0.8.0, choose **Library**, then **Back up catalog**. In v0.8.0 use [the CLI backup command](storage.md). A snapshot includes private reviews and transfer grants. Use an encrypted disk you control.
+
+1. Enter the full path to a new file in an existing private folder outside the catalog, downloads folder and model volumes. Check the vault ID and destination, then choose **Save catalog backup**.
+2. Keep the SHA-256 checksum separately. The app checks database integrity before saving. It will refuse an existing file or a different vault.
+3. Save the configuration separately and keep [verified replicas](storage.md) of the models. A snapshot contains no model files. Follow the [recovery procedure](headless-linux.md#recover-before-depending-on-the-archive) to restore it.
+
 ## Validation
 
 From `desktop/` run `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, `cargo audit` and `cargo deny --locked check`. Use `cargo run --locked -- --smoke-test` in a graphical session for an automatic launch and close. The [dependency review](https://github.com/blisspixel/ModelPrepper/issues/177) tracks platform-specific duplicate packages and accessibility dependency maintenance.

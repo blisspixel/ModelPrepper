@@ -62,3 +62,25 @@ fn failed_request_clears_busy_and_keeps_form_for_retry() {
     app.navigate(Page::Start);
     assert!(app.error.is_none());
 }
+
+#[test]
+fn catalog_backup_requires_a_destination_and_an_explicit_action() {
+    let context = Context::default();
+    install(&context);
+    let mut app = Desktop::new(false);
+    app.in_vault = true;
+    app.navigate(Page::Backup("vault-id".into()));
+    let labels = frame(&mut app, &context, 360.);
+    assert!(labels.iter().any(|s| s.contains("Model files")));
+    assert!(!labels.iter().any(|s| s == "Save catalog backup"));
+    app.forms.backup = "snapshot.sqlite3".into();
+    for width in [360., 960.] {
+        let labels = frame(&mut app, &context, width);
+        assert!(
+            labels.iter().any(|s| s == "Save catalog backup"),
+            "{labels:?}"
+        );
+        assert!(labels.iter().any(|s| s.contains("private data")));
+        assert!(app.pending.is_none());
+    }
+}

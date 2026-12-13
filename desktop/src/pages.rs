@@ -144,6 +144,9 @@ pub(super) fn library(
             }
         }
     });
+    if ui.button("Back up catalog").clicked() {
+        *go = Some(Proceed::Backup(status.vault_id.clone()));
+    }
     for event in status.upstream.iter().filter(|e| e.open) {
         warning(
             ui,
@@ -193,5 +196,42 @@ pub(super) fn library(
                 });
             }
         }
+    }
+}
+
+pub(super) fn backup(ui: &mut Ui, id: &str, path: &mut String, submit: &mut Option<Job>) {
+    title(ui, "Back up catalog");
+    note(
+        ui,
+        "Save the library records, reviews and approval history. Model files and the configuration need separate copies.",
+    );
+    card(ui, |ui| {
+        row(ui, "Vault", id);
+        warning(
+            ui,
+            "The file contains private data. Choose a private folder on another encrypted local disk. The app does not encrypt it.",
+        );
+        input(
+            ui,
+            "New backup file",
+            path,
+            "Full path including a filename such as catalog-01.sqlite3",
+        );
+        note(
+            ui,
+            "Use an existing folder outside the catalog, downloads and model folders. Existing files are never replaced.",
+        );
+        if !path.is_empty() {
+            row(ui, "Save to", path);
+            if action(ui, "Save catalog backup") {
+                *submit = Some(Job::Backup {
+                    vault_id: id.into(),
+                    output: path.as_str().into(),
+                });
+            }
+        }
+    });
+    if ui.button("Cancel and reload library").clicked() {
+        *submit = Some(Job::Open);
     }
 }
