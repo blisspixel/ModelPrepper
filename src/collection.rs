@@ -295,6 +295,7 @@ pub(crate) fn retirement_blocks(
     custody_rows: u64,
     dependents: u64,
     upstream: Option<bool>,
+    history_unknown: bool,
 ) -> Vec<&'static str> {
     let mut blocks = Vec::new();
     if custody_rows == 0 {
@@ -309,6 +310,9 @@ pub(crate) fn retirement_blocks(
         Some(true) => blocks.push("upstream unavailable"),
         Some(false) => blocks.push("upstream was unavailable"),
         None => {}
+    }
+    if history_unknown {
+        blocks.push("upstream history unknown after recovery");
     }
     blocks.push("retirement is not approved");
     blocks
@@ -1358,7 +1362,7 @@ mod tests {
     #[test]
     fn an_upstream_record_is_a_reason_to_keep_a_copy_before_the_approval() {
         assert_eq!(
-            retirement_blocks(1, 0, Some(true)),
+            retirement_blocks(1, 0, Some(true), false),
             vec![
                 "last sealed copy",
                 "upstream unavailable",
@@ -1366,7 +1370,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            retirement_blocks(2, 1, Some(false)),
+            retirement_blocks(2, 1, Some(false), false),
             vec![
                 "declared dependents",
                 "upstream was unavailable",
@@ -1374,7 +1378,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            retirement_blocks(2, 0, None),
+            retirement_blocks(2, 0, None, false),
             vec!["retirement is not approved"]
         );
     }

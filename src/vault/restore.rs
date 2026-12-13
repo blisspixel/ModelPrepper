@@ -54,6 +54,7 @@ pub struct Rebuild {
     pub offline_volumes: Vec<String>,
     pub unbundled_directories: Vec<String>,
     pub unconfirmed_copies: Vec<String>,
+    pub unknown_upstream_history: Vec<String>,
     pub approvals_transferred: bool,
     pub transfer_authorized: bool,
     pub workspace_bytes: Option<u64>,
@@ -448,6 +449,87 @@ fn adoption_recovery_bundle(
     Ok((bytes, total))
 }
 
+/// An offline, non-writing inspection of the configuration and mounted markers.
+/// Payload verification takes place only after confirmation.
+pub struct RecoveryPreview {
+    catalog_path: PathBuf,
+    volumes: Vec<crate::config::Volume>,
+    markers: Vec<super::Identity>,
+    config_digest: String,
+}
+
+impl RecoveryPreview {
+    pub fn catalog_path(&self) -> &Path {
+        &self.catalog_path
+    }
+    pub fn vault_id(&self) -> &str {
+        &self.markers[0].vault_id
+    }
+    pub fn volumes_with_ids(&self) -> impl Iterator<Item = (&crate::config::Volume, &str)> {
+        self.volumes
+            .iter()
+            .zip(self.markers.iter().map(|m| m.volume_id.as_str()))
+    }
+}
+
+pub fn preview_recovery(config: &Config) -> Result<RecoveryPreview> {
+    config.validate()?;
+    super::validate_locations(config)?;
+    if config
+        .catalog_path
+        .join("catalog.sqlite3")
+        .try_exists()
+        .map_err(super::io)?
+    {
+        return Err(Error::new(
+            "catalog_exists",
+            "A catalog already exists. Open the library instead. Recovery never replaces a database.",
+        ));
+    }
+    super::only_entries(&config.catalog_path, &["writer.lock"])?;
+    check_path(&config.catalog_path.join("writer.lock"))?;
+    crate::filesystem::admit(&config.catalog_path, crate::filesystem::Purpose::Catalog)?;
+    let markers = super::recovered_identities(config)?;
+    if markers.is_empty() {
+        return Err(Error::new(
+            "volume_identity_missing",
+            "Recovery needs a marked volume.",
+        ));
+    }
+    for volume in &config.volumes {
+        super::only_entries(
+            &volume.path,
+            &[
+                super::MARKER,
+                super::PENDING,
+                "preserved",
+                ".modelprepper-adopt",
+            ],
+        )?;
+    }
+    let bytes =
+        serde_json::to_vec(config).map_err(|e| Error::new("invalid_config", e.to_string()))?;
+    Ok(RecoveryPreview {
+        catalog_path: config.catalog_path.clone(),
+        volumes: config.volumes.clone(),
+        markers,
+        config_digest: digest(&bytes),
+    })
+}
+
+/// Recheck the exact preview and require a fresh catalog even after acquiring the lock.
+pub fn recover_missing(config: &Config, shown: &RecoveryPreview) -> Result<Rebuild> {
+    let current = preview_recovery(config)?;
+    if current.config_digest != shown.config_digest || current.markers != shown.markers {
+        return Err(Error::new(
+            "recovery_changed",
+            "Vault settings or disks changed. Preview recovery again.",
+        ));
+    }
+    let catalog = open_recovered_catalog(config, Some(&shown.markers))?;
+    scan_bundles(config, catalog)
+}
+
 /// Read sealed bundles into a catalog. A missing database is rebuilt from volume markers.
 /// Grants, proposals, and approval decisions are not created.
 pub fn rebuild(config: &Config) -> Result<Rebuild> {
@@ -455,8 +537,12 @@ pub fn rebuild(config: &Config) -> Result<Rebuild> {
     let catalog = if database.exists() {
         open_catalog(config, false)?
     } else {
-        open_recovered_catalog(config)?
+        open_recovered_catalog(config, None)?
     };
+    scan_bundles(config, catalog)
+}
+
+fn scan_bundles(config: &Config, catalog: Catalog) -> Result<Rebuild> {
     let current = report(&catalog, config)?;
     let mut found = Vec::new();
     let mut damaged = Vec::new();
@@ -560,6 +646,7 @@ pub fn rebuild(config: &Config) -> Result<Rebuild> {
             .into_iter()
             .map(|(label, id)| format!("{label}:{id}"))
             .collect(),
+        unknown_upstream_history: super::upstream::gaps(&catalog.db)?,
         approvals_transferred: false,
         transfer_authorized: false,
         workspace_bytes: None,
@@ -743,6 +830,7 @@ fn record_found(catalog: &Catalog, default_volume: &str, group: &[Found]) -> Res
                 manifest: &chosen.manifest,
             },
         )?;
+        super::upstream::mark_gap(&tx, &chosen.repo)?;
         chosen.volume_label.clone()
     };
     for item in group {

@@ -585,6 +585,13 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
             ),
         ));
     }
+    for repo in &status.unknown_upstream_history {
+        lines.push(field(
+            columns,
+            "history",
+            &format!("unknown after recovery  {repo}  keep copies"),
+        ));
+    }
     for event in &status.upstream {
         let state = if event.open {
             format!(
@@ -1173,6 +1180,16 @@ pub fn render_rebuild(rebuild: &crate::vault::Rebuild, color: bool, columns: usi
         field(columns, "approval", "not transferred"),
         next_line(color, columns, "modelprepper status --config <file>"),
     ];
+    for repo in &rebuild.unknown_upstream_history {
+        lines.insert(
+            lines.len() - 1,
+            field(
+                columns,
+                "history",
+                &format!("unknown after recovery  {repo}  keep copies"),
+            ),
+        );
+    }
     if !rebuild.offline_volumes.is_empty() {
         lines.insert(
             5,
@@ -2807,6 +2824,7 @@ mod tests {
             preserved: Vec::new(),
             replicas: Vec::new(),
             upstream: Vec::new(),
+            unknown_upstream_history: Vec::new(),
         };
         let text = render_status(&status, false, 80);
         assert!(
@@ -3138,6 +3156,7 @@ mod tests {
             }],
             replicas: Vec::new(),
             upstream: Vec::new(),
+            unknown_upstream_history: Vec::new(),
         };
         let blocked_text = render_status(&blocked, true, 40);
         assert!(blocked_text.contains("offline"), "{blocked_text}");

@@ -44,9 +44,10 @@ pub(crate) use collection::{
 };
 pub use grant::{Grant, current_grant, record_grant};
 pub use restore::{
-    BaselineImport, PROVENANCE_LOCAL_BASELINE, PROVENANCE_UNRECORDED, Rebuild, Replica,
-    ReplicaExpectation, ReplicaStop, SealedVerification, import_baseline, rebuild, replica,
-    replica_for, verify_sealed, verify_sealed_on_volume,
+    BaselineImport, PROVENANCE_LOCAL_BASELINE, PROVENANCE_UNRECORDED, Rebuild, RecoveryPreview,
+    Replica, ReplicaExpectation, ReplicaStop, SealedVerification, import_baseline,
+    preview_recovery, rebuild, recover_missing, replica, replica_for, verify_sealed,
+    verify_sealed_on_volume,
 };
 pub use review::{
     AddPreview, Decision, Proposal, ProposalPage, decide, preview_add, proposals, propose,
@@ -80,6 +81,8 @@ pub struct Status {
     /// Recorded losses of upstream access, open ones first. Local copies of these
     /// repositories are protected.
     pub upstream: Vec<UpstreamEvent>,
+    /// Repositories with a gap in publisher history after bundle recovery.
+    pub unknown_upstream_history: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -284,22 +287,27 @@ fn only_entries(path: &Path, allowed: &[&str]) -> Result<()> {
 }
 
 fn open_catalog(config: &Config, create: bool) -> Result<Catalog> {
-    open_catalog_mode(config, create, false)
+    open_catalog_mode(config, create, false, None)
 }
 
 /// Create a catalog from volume markers after the database file is gone.
 /// Volumes may already hold preserved trees. Unrelated files are still refused.
-fn open_recovered_catalog(config: &Config) -> Result<Catalog> {
+fn open_recovered_catalog(config: &Config, expected: Option<&[Identity]>) -> Result<Catalog> {
     if config.catalog_path.join("catalog.sqlite3").exists() {
         return Err(Error::new(
             "catalog_exists",
             "catalog recovery is for a missing database",
         ));
     }
-    open_catalog_mode(config, true, true)
+    open_catalog_mode(config, true, true, expected)
 }
 
-fn open_catalog_mode(config: &Config, create: bool, recover: bool) -> Result<Catalog> {
+fn open_catalog_mode(
+    config: &Config,
+    create: bool,
+    recover: bool,
+    expected: Option<&[Identity]>,
+) -> Result<Catalog> {
     config.validate()?;
     validate_locations(config)?;
     filesystem::admit(&config.catalog_path, Purpose::Catalog)?;
@@ -367,7 +375,14 @@ fn open_catalog_mode(config: &Config, create: bool, recover: bool) -> Result<Cat
     // Validate every marker before SQLite creates the destination. A failed
     // mount check can then be retried at the same catalog path.
     let recovered = if recover {
-        Some(recovered_identities(config)?)
+        let markers = recovered_identities(config)?;
+        if expected.is_some_and(|shown| shown != markers) {
+            return Err(Error::new(
+                "recovery_changed",
+                "Volume identities changed. Preview recovery again.",
+            ));
+        }
+        Some(markers)
     } else {
         None
     };
@@ -806,6 +821,7 @@ fn report(catalog: &Catalog, config: &Config) -> Result<Status> {
         preserved: preserved_copies(catalog)?,
         replicas: replica_copies(catalog)?,
         upstream: upstream::events(catalog)?,
+        unknown_upstream_history: upstream::gaps(&catalog.db)?,
     })
 }
 

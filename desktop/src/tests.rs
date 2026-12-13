@@ -84,3 +84,66 @@ fn catalog_backup_requires_a_destination_and_an_explicit_action() {
         assert!(app.pending.is_none());
     }
 }
+
+#[test]
+fn recovery_preview_waits_for_confirmation_and_reports_a_damaged_bundle() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("config.toml");
+    let run = |job| engine::run(&path, job, |_, _| true);
+    let setup = vault::setup(
+        &path,
+        Some(&root.join("vault")),
+        Some("2MB"),
+        Some("1MB"),
+        true,
+    )
+    .unwrap();
+    let config = modelprepper::Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    let source = root.join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("file"), b"fixture").unwrap();
+    let copy = vault::import_baseline(
+        &config,
+        &source,
+        "example/model",
+        &"a".repeat(40),
+        "primary",
+    )
+    .unwrap();
+    assert!(run(Job::PreviewRecovery).is_err());
+    fs::rename(&setup.catalog, root.join("saved")).unwrap();
+    fs::write(copy.path.join("file"), b"changed").unwrap();
+    let preview = run(Job::PreviewRecovery).unwrap();
+    let mut app = Desktop::new(false);
+    app.navigate(Page::Report(Box::new(preview)));
+    let context = Context::default();
+    install(&context);
+    for width in [360., 960.] {
+        let labels = frame(&mut app, &context, width);
+        assert!(
+            labels.iter().any(|s| s == "Rebuild missing catalog"),
+            "{labels:?}"
+        );
+        assert!(app.pending.is_none() && !setup.catalog.exists());
+    }
+    let Page::Report(report) = app.page else {
+        panic!()
+    };
+    let Report::Recovery(preview) = *report else {
+        panic!()
+    };
+    let result = run(Job::Recover(preview)).unwrap();
+    let Report::Rebuilt(rebuilt) = &result else {
+        panic!()
+    };
+    assert_eq!(rebuilt.status, "partial");
+    assert_eq!(rebuilt.custody_count, 0);
+    assert!(!rebuilt.damaged.is_empty() && !rebuilt.approvals_transferred);
+    app.page = Page::Report(Box::new(result));
+    let labels = frame(&mut app, &context, 360.);
+    assert!(labels.iter().any(|s| s == "Partial recovery"));
+    assert!(labels.iter().any(|s| s.contains("No models recovered")));
+    assert_eq!(fs::read(copy.path.join("file")).unwrap(), b"changed");
+}

@@ -126,7 +126,7 @@ fn inventory() -> Inventory {
     }
 }
 
-fn granted(config: &crate::Config) -> crate::vault::Proposal {
+fn granted(config: &crate::Config, requested: &str) -> crate::vault::Proposal {
     let catalog = super::super::open_catalog(config, false).unwrap();
     let current = super::super::report(&catalog, config).unwrap();
     let volume = current
@@ -134,6 +134,8 @@ fn granted(config: &crate::Config) -> crate::vault::Proposal {
         .iter()
         .find(|volume| volume.label == config.storage.default_volume)
         .unwrap();
+    let mut inventory = inventory();
+    inventory.source.requested_revision = requested.into();
     let proposal = super::super::review::save(
         &catalog,
         config,
@@ -142,7 +144,7 @@ fn granted(config: &crate::Config) -> crate::vault::Proposal {
             mode: "resolved_inventory",
             transfer_authorized: false,
             terms_not_captured: Vec::new(),
-            inventory: inventory(),
+            inventory,
             evidence: vec![CapturedEvidence {
                 path: "LICENSE".into(),
                 sha256: digest(LICENSE),
@@ -175,7 +177,11 @@ fn ranged(body: &[u8]) -> Vec<u8> {
 }
 
 fn seal(config: &crate::Config, stage: &Path) -> crate::vault::Proposal {
-    let proposal = granted(config);
+    seal_requested(config, stage, "main")
+}
+
+fn seal_requested(config: &crate::Config, stage: &Path, requested: &str) -> crate::vault::Proposal {
+    let proposal = granted(config, requested);
     let order: Vec<&[u8]> = bodies().into_iter().map(|(_, body, _)| body).collect();
     let server = Server::new(order.iter().copied().map(ranged).collect());
     super::super::seal::fetch_with(
@@ -1109,6 +1115,7 @@ fn rebuild_names_damage_offline_disks_and_marker_loss_without_inventing_rows() {
         offline_volumes: vec!["backup".into()],
         unconfirmed_copies: Vec::new(),
         unbundled_directories: Vec::new(),
+        unknown_upstream_history: Vec::new(),
         approvals_transferred: false,
         transfer_authorized: false,
         workspace_bytes: None,
@@ -2029,4 +2036,182 @@ fn copies_share_a_volume_limit_but_published_retries_remain_recoverable() {
     backup(&config, "example/second").unwrap();
     exec(&config, "UPDATE replicas SET manifest='[{}]'", []);
     failure(crate::vault::stored_bytes(&config), "catalog_failed");
+}
+
+#[test]
+fn lost_publisher_history_is_unknown_even_when_both_bundles_verify() {
+    use crate::vault::{open_catalog, upstream};
+    for scenario in ["open", "cleared", "no event"] {
+        let (_dir, config, stage) = setup();
+        let proposal = seal_requested(&config, &stage, REVISION);
+        let plan = &proposal.plan_id;
+        let repo = "example/model";
+        assert_eq!(
+            proposal.review.inventory.source.requested_revision,
+            REVISION
+        );
+        let second = replica(&config, plan, "backup").unwrap();
+        {
+            let catalog = open_catalog(&config, false).unwrap();
+            if scenario != "no event" {
+                upstream::record(
+                    &catalog,
+                    repo,
+                    REVISION,
+                    "revision_missing",
+                    "fixture",
+                    1_700_000_000,
+                )
+                .unwrap();
+            }
+            if scenario == "cleared" {
+                upstream::clear(&catalog, repo, REVISION, 1_700_000_060).unwrap();
+            }
+        }
+        let before = status(&config).unwrap();
+        assert_eq!(before.upstream.len(), usize::from(scenario != "no event"));
+        if let Some(event) = before.upstream.first() {
+            assert_eq!(event.requested_revision, REVISION);
+            assert_eq!(event.first_seen, "2023-11-14T22:13:20Z");
+            assert_eq!(event.open, scenario == "open");
+            assert_eq!(event.cleared_at.is_some(), scenario == "cleared");
+        }
+        assert!(
+            rebuild(&config)
+                .unwrap()
+                .unknown_upstream_history
+                .is_empty()
+        );
+        assert_eq!(status(&config).unwrap().upstream, before.upstream);
+        let bundle = fs::read(second.path.join(BUNDLE_NAME)).unwrap();
+        delete_catalog(&config);
+        let rebuilt = rebuild(&config).unwrap();
+        assert_eq!(rebuilt.status, "rebuilt");
+        assert_eq!((rebuilt.custody_count, rebuilt.replica_count), (1, 1));
+        assert!(!rebuilt.approvals_transferred && !rebuilt.transfer_authorized);
+        assert_eq!(count(&config, "SELECT COUNT(*) FROM grants"), 0);
+        assert_eq!(rebuilt.unknown_upstream_history, [repo]);
+        assert!(
+            crate::present::render_rebuild(&rebuilt, false, 90).contains("unknown after recovery")
+        );
+        for volume in ["primary", "backup"] {
+            let checked = verify_sealed_on_volume(&config, plan, Some(volume)).unwrap();
+            assert!(checked.matched && checked.files.len() == files().len());
+            for (name, body, _) in bodies() {
+                let root = config.volumes.iter().find(|v| v.label == volume).unwrap();
+                let relative = second.path.strip_prefix(&config.volumes[1].path).unwrap();
+                assert_eq!(
+                    digest(&fs::read(root.path.join(relative).join(name)).unwrap()),
+                    digest(body)
+                );
+            }
+        }
+        let now = status(&config).unwrap();
+        assert!(now.upstream.is_empty());
+        assert_eq!(now.unknown_upstream_history, [repo]);
+        assert!(crate::present::render_status(&now, false, 90).contains("unknown after recovery"));
+        crate::collection::store(&config, include_str!("../../../examples/collection.toml"))
+            .unwrap();
+        let report = crate::collection::custody(&config, "offline coding").unwrap();
+        assert!(!report.entries[0].retired);
+        assert!(
+            report.entries[0]
+                .blocks
+                .contains(&"upstream history unknown after recovery")
+        );
+        assert!(
+            !report.entries[1]
+                .blocks
+                .contains(&"upstream history unknown after recovery")
+        );
+        {
+            let catalog = open_catalog(&config, false).unwrap();
+            upstream::record(
+                &catalog,
+                repo,
+                REVISION,
+                "revision_missing",
+                "later",
+                1_700_000_120,
+            )
+            .unwrap();
+            upstream::clear(&catalog, repo, REVISION, 1_700_000_180).unwrap();
+        }
+        let later = crate::collection::custody(&config, "offline coding").unwrap();
+        assert!(
+            later.entries[0]
+                .blocks
+                .contains(&"upstream was unavailable")
+        );
+        assert!(
+            later.entries[0]
+                .blocks
+                .contains(&"upstream history unknown after recovery")
+        );
+        assert_eq!(rebuild(&config).unwrap().unknown_upstream_history, [repo]);
+        assert_eq!(fs::read(second.path.join(BUNDLE_NAME)).unwrap(), bundle);
+    }
+}
+
+#[test]
+fn missing_catalog_preview_is_read_only_and_rechecks_settings_disks_and_database() {
+    let (_dir, config, stage) = setup();
+    let proposal = seal(&config, &stage);
+    let original = status(&config).unwrap();
+    assert_eq!(
+        preview_recovery(&config).err().unwrap().code,
+        "catalog_exists"
+    );
+    delete_catalog(&config);
+    let db = config.catalog_path.join("catalog.sqlite3");
+    let shown = preview_recovery(&config).unwrap();
+    assert_eq!(shown.vault_id(), original.vault_id);
+    assert_eq!(shown.volumes_with_ids().count(), 2);
+    assert_eq!(shown.catalog_path(), config.catalog_path);
+    assert!(!db.exists());
+    let mut changed = config.clone();
+    changed.storage.min_free_bytes += 1;
+    assert_eq!(
+        recover_missing(&changed, &shown).unwrap_err().code,
+        "recovery_changed"
+    );
+    let backup = config.volumes[1].path.join(crate::vault::MARKER);
+    let bytes = fs::read(&backup).unwrap();
+    fs::remove_file(&backup).unwrap();
+    assert_eq!(
+        recover_missing(&config, &shown).unwrap_err().code,
+        "volume_identity_missing"
+    );
+    let mut identity =
+        crate::vault::read_identity(&config.volumes[0].path.join(crate::vault::MARKER)).unwrap();
+    identity.label = "backup".into();
+    identity.volume_id = uuid::Uuid::new_v4().to_string();
+    fs::write(&backup, serde_json::to_vec(&identity).unwrap()).unwrap();
+    assert_eq!(
+        recover_missing(&config, &shown).unwrap_err().code,
+        "recovery_changed"
+    );
+    assert_eq!(
+        open_recovered_catalog(&config, Some(&shown.markers))
+            .err()
+            .unwrap()
+            .code,
+        "recovery_changed"
+    );
+    assert!(!db.exists());
+    fs::write(&backup, bytes).unwrap();
+    fs::write(&db, b"keep").unwrap();
+    assert_eq!(
+        recover_missing(&config, &shown).unwrap_err().code,
+        "catalog_exists"
+    );
+    assert_eq!(fs::read(&db).unwrap(), b"keep");
+    fs::remove_file(db).unwrap();
+    let recovered = recover_missing(&config, &shown).unwrap();
+    assert_eq!(recovered.custody_count, 1);
+    assert!(verify_sealed(&config, &proposal.plan_id).unwrap().matched);
+    assert_eq!(
+        recover_missing(&config, &shown).unwrap_err().code,
+        "catalog_exists"
+    );
 }

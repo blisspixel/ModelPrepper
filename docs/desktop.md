@@ -4,19 +4,19 @@ ModelPrepper Desktop opens a native Rust window on Linux, Apple silicon macOS an
 
 ## Download the preview
 
-Choose a desktop archive from [v0.9.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.9.0). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.10.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.10.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.9.0/modelprepper-v0.9.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.9.0/modelprepper-v0.9.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.9.0/modelprepper-v0.9.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.9.0/modelprepper-v0.9.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.10.0/modelprepper-v0.10.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.10.0/modelprepper-v0.10.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.10.0/modelprepper-v0.10.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.10.0/modelprepper-v0.10.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
 These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and build from source if needed. Linux requires a graphical session and OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.9.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.10.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -46,7 +46,7 @@ The desktop config field uses the [CLI defaults](getting-started.md#configure-an
 4. **Pause at next checkpoint** waits for a request boundary. Wait for the pause message before disconnecting a disk. Once publication begins it can finish. Pausing one foreground transfer leaves its grant, staged files and budget charge in place. A scheduled job can still use that grant.
 5. To resume, reload the same approved review and select **Download** again with the original staging folder. The app rechecks the grant and uses the saved checkpoints. After publication, verify the recorded copy from **Library**.
 
-Operations run off the drawing thread, one at a time. The app has no background download daemon. Use the [CLI](getting-started.md) with the same configuration for moves, imports without publisher proof, catalog recovery or scheduling.
+Operations run off the drawing thread, one at a time. The app has no background download daemon. Use the [CLI](getting-started.md) with the same configuration for moves, imports without publisher proof, rescanning an existing catalog or scheduling.
 
 ## Keep files you already have
 
@@ -73,6 +73,17 @@ Choose **Library**, then **Back up catalog**. The [CLI backup command](storage.m
 1. Enter the full path to a new file in an existing private folder outside the catalog, downloads folder and model volumes. Check the vault ID and destination, then choose **Save catalog backup**.
 2. Keep the SHA-256 checksum separately. The app checks database integrity before saving. It will refuse an existing file or a different vault.
 3. Save the configuration separately and keep [verified replicas](storage.md) of the models. A snapshot contains no model files. Follow the [recovery procedure](headless-linux.md#recover-before-depending-on-the-archive) to restore it.
+
+## Recover a missing catalog
+
+First reconnect the catalog disk and stop any scheduled jobs. If a [private snapshot](headless-linux.md#recover-before-depending-on-the-archive) is available, restore that snapshot to retain reviews and history. The desktop rebuild is for a missing database with a trusted configuration and the original marked volumes.
+
+1. Choose **Open existing** and enter the configuration file. Expand **Missing catalog?** and choose **Preview recovery**. Inspect the vault ID, catalog location, volume paths and disk IDs. This step reads the configuration and markers without creating a database.
+2. Choose **Rebuild missing catalog** only after confirming that the catalog is gone. The app rechecks the configuration and markers, then reads the bundles and hashes their files. It refuses an existing database. Leave the disks connected.
+3. Compare the recovered counts to a separate inventory. Keep all copies if you see **Partial recovery**. Inspect damaged files, conflicts and unbundled folders before using the [CLI recovery procedure](headless-linux.md#recover-before-depending-on-the-archive) for another scan or a backup-only recovery.
+4. Open **Inspect recovered library** to verify a recovered model. Bundle recovery does not recreate grants or past publisher observations. Treat unknown history as a reason to keep a copy. A local adoption without a recovery bundle still needs its catalog snapshot or a new review.
+
+![Desktop recovery preview with the catalog destination and both disk identities in a Linux test vault](assets/desktop-recovery.png)
 
 ## Validation
 
