@@ -27,7 +27,7 @@ cargo test --locked --lib workspace_lifecycle -- --nocapture
 MODELPREPPER_TEST_STAGE_PARENT=/dev/shm cargo test --locked --lib workspace_lifecycle -- --nocapture
 ```
 
-The first run uses the same filesystem. The second also creates a temporary staging directory on another filesystem. Substitute a writable directory on a distinct mount if the normal temporary folder is already on that device. The test checks the devices and refuses a mislabeled split run. It uses a five-file fixture on loopback. No publisher, installed timer or live vault is involved.
+The first run uses the same filesystem. The second also creates a temporary staging directory on another filesystem. Substitute a writable directory on a distinct mount if the normal temporary folder is already on that device. The test checks the devices and refuses a mislabeled split run. It uses five-file and seven-file fixtures on loopback. No publisher, installed timer or live vault is involved.
 
 Each sample counts logical length and allocated blocks of regular files under staging, destination and catalog separately. The destination includes the volume marker. The test reads caller-visible free space once per filesystem. These are snapshots at boundaries. Filesystem metadata, transient writes between samples, sparse or compressed payloads, competing writers and power loss require separate qualification.
 
@@ -43,6 +43,22 @@ The local btrfs run and a repeat with a tmpfs stage and btrfs destination produc
 | Recovery finished | 0 / 0 | 4,067 / 28,672 |
 
 The shared filesystem reported the same caller-visible free space before and after rename. The separate tmpfs stage returned to its initial free space after cleanup. Do not infer file allocation from changes in free space. The release gate for a conservative workspace bound remains open.
+
+### Reopening a sharded transfer
+
+On the same two layouts, the seven-file fixture selected 132,284 bytes including an index and two synthetic shards (65,537 and 65,567 bytes). Both runs measured the following logical / allocated bytes. The catalog measured 147,456 / 147,456. The test closed and reopened the revision after the first 65,536 bytes of each shard and checked the remaining payload at every checkpoint.
+
+| Sample | Stage | Destination |
+| --- | --- | --- |
+| Stage created | 58,961 / 61,440 | 139 / 4,096 |
+| First reopen | 125,576 / 139,264 | 139 / 4,096 |
+| Second reopen | 191,113 / 208,896 | 139 / 4,096 |
+| All seven files | 191,245 / 221,184 | 139 / 4,096 |
+| Before rename and after repair and rename | 191,245 / 221,184 | 136,479 / 172,032 |
+| Catalog committed | 191,245 / 221,184 | 136,210 / 167,936 |
+| Recovery finished | 0 / 0 | 136,210 / 167,936 |
+
+Before rename the test replaced the second destination shard with equal-length zeroes. The remaining copy cost rose from zero to 65,567 bytes. The reservation check rejected one byte below that amount plus the free-space floor and accepted the exact threshold. Retry repaired the copy and recovery left one custody record. These synthetic files exercise byte custody only. They provide no model execution evidence.
 
 ## Abrupt transfer termination
 
