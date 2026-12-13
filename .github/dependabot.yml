@@ -23,7 +23,7 @@ updates:
           - "minor"
           - "patch"
   - package-ecosystem: "cargo"
-    directory: "/"
+    directories: ["/", "/desktop"]
     schedule:
       interval: "cron"
       cronjob: "23 3 * * *"

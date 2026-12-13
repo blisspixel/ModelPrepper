@@ -11,6 +11,8 @@ Images under assets render actual command output from the native release executa
 
 Captures show the terminal text view: a verdict, the facts, and one next step. `MODELPREPPER_TEXT=1` selects that view when the capture pipe is not a terminal, and `NO_COLOR=1` keeps the image plain. `--json` remains the pipe default for scripts. Use a supported temporary filesystem with more than 2 GB free. The renderer previews and initializes a fresh temporary vault and removes it after capture. Set the platform temporary directory to a neutral path before producing public screenshots. Source fingerprint and output/image hashes are recorded in [the manifest](assets/captures.json). No capture claims model preservation or offline loading.
 
+The [desktop setup image](assets/desktop-setup.png) captures the real native window at 1080 by 760 on an isolated Linux Wayland display with a temporary home directory. It is separate from the CLI manifest. Recapture it after changing the setup view.
+
 ## Regenerate
 
 ```text
