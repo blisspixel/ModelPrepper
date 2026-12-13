@@ -1577,6 +1577,22 @@ pub fn render_sealed(
             &format!("{}  {}", file.path, file.status),
         ));
     }
+    lines.push(field(columns, "provenance", &report.provenance));
+    if let Some(bytes) = report.verified_payload_bytes {
+        lines.push(field(columns, "verified payload", &human_pair(bytes)));
+    }
+    if let Some(free) = report.target_free_bytes {
+        lines.push(field(
+            columns,
+            "payload fit",
+            &format!("{} against {}", report.storage_fit, human_pair(free)),
+        ));
+        lines.push(field(columns, "runtime memory", report.memory_fit));
+    }
+    if report.readiness_profile == "unsupported_gguf" {
+        lines.push(field(columns, "readiness profile", "unsupported (GGUF)"));
+    }
+    lines.push(field(columns, "offline task", report.offline_task));
     let next = if report.action == "offline" {
         "reconnect the disk or run verify-sealed --config <file> --plan <id> --volume <replica>"
     } else if report.matched {
@@ -2271,14 +2287,32 @@ pub fn render_readiness(report: &crate::readiness::Report, color: bool, columns:
         ),
         field(columns, "files", &files),
         field(columns, "runtime", report.runtime_retention),
+        field(
+            columns,
+            "package",
+            &format!("{} {}", report.runtime_name, report.runtime_version),
+        ),
         field(columns, "rights", report.rights),
         field(columns, "disk", report.availability),
     ];
+    if let Some(path) = &report.retained_runtime_path {
+        lines.push(field(columns, "runtime file", path));
+    }
     if let Some(log) = &report.evidence_log {
         lines.push(field(columns, "evidence log", log.status));
     }
     if let Some(drill) = &report.recorded_drill {
         lines.push(field(columns, "prior drill", &drill.capability));
+        lines.push(field(
+            columns,
+            "tested target",
+            &format!("{} / {}", drill.os, drill.arch),
+        ));
+        lines.push(field(
+            columns,
+            "execution",
+            "prior record only, no run by this command",
+        ));
     }
     lines.push(next_line(color, columns, &report.next));
     lines.join("\n")
@@ -3016,6 +3050,13 @@ mod tests {
         assert!(!mismatch_text.contains(r"\\?\"));
 
         let mut sealed_offline = crate::vault::SealedVerification {
+            provenance: "fixture".into(),
+            verified_payload_bytes: None,
+            target_free_bytes: None,
+            storage_fit: "unknown",
+            memory_fit: "unknown",
+            readiness_profile: "not_checked",
+            offline_task: "untested",
             schema_version: 1,
             action: "offline",
             copy_kind: "custody",

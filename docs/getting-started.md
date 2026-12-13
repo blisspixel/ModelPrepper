@@ -142,6 +142,16 @@ cargo run --locked --release -- budget --config examples/config.toml --request e
 cargo run --locked --release -- kit --config examples/config.toml --kit examples/kit.toml
 ```
 
+## Check a copy against a disk allowance
+
+Use a full plan ID from `modelprepper status --json`. For example, if you can spare 20 GB for the payload on a second disk, run the following from a source build.
+
+```text
+cargo run --locked --release -- verify-sealed --plan <plan_id> --target-free 20GB
+```
+
+This reads every selected file on the current disk. A match can still be too large for the destination. The comparison excludes temporary space, filesystem overhead, runtime files and memory. It does not reserve space or make a replica. A GGUF copy can match while its readiness profile is unsupported. A successful task on another quant or the original weights does not test that copy.
+
 ## Check offline readiness
 
 ```text

@@ -22,6 +22,11 @@ use std::{
 /// and left unverified. This is not a runtime load.
 const HASH_LIMIT: u64 = 2 * 1024 * 1024;
 
+pub(crate) fn is_gguf(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gguf"))
+}
+
 const PROFILE: &str = "publisher-safetensors-text-v1";
 const DOMAIN: &str = "modelprepper-readiness-recipe-v1";
 
@@ -225,6 +230,9 @@ pub struct Report {
     pub rights: &'static str,
     pub availability: &'static str,
     pub environment: &'static str,
+    pub runtime_name: String,
+    pub runtime_version: String,
+    pub retained_runtime_path: Option<String>,
     pub runtime_retention: &'static str,
     pub hashed_files: u32,
     pub unverified_files: u32,
@@ -276,12 +284,7 @@ impl Recipe {
                 "readiness recipe schema_version must be 1",
             ));
         }
-        if self.profile != PROFILE {
-            return Err(Error::new(
-                "unsupported_profile",
-                "the supported readiness profile is publisher-safetensors-text-v1",
-            ));
-        }
+        self.check_profile()?;
         if self.model.endpoint != "https://huggingface.co" {
             return Err(Error::new(
                 "unsupported_source",
@@ -311,6 +314,7 @@ impl Recipe {
         unique_paths(self.model.files.iter().map(|file| file.path.as_str()))?;
         for file in &self.model.files {
             validate_file_path(&file.path)?;
+
             if !self.capabilities.iter().any(|id| id == &file.capability) {
                 return Err(Error::new(
                     "invalid_recipe",
@@ -428,6 +432,16 @@ impl Recipe {
         Ok(())
     }
 
+    fn check_profile(&self) -> Result<()> {
+        if self.profile != PROFILE || self.model.files.iter().any(|f| is_gguf(&f.path)) {
+            return Err(Error::new(
+                "unsupported_profile",
+                "readiness supports only publisher-safetensors-text-v1. Check GGUF custody separately with verify-sealed",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn digest(&self) -> String {
         #[derive(Serialize)]
         struct Body<'a> {
@@ -466,6 +480,7 @@ pub fn preflight(
     full_hash: bool,
     evidence_path: Option<&Path>,
 ) -> Result<Report> {
+    recipe.check_profile()?;
     if runtime_root.is_some() && recipe.runtime.artifact.retention != Retention::Retained {
         return Err(Error::new(
             "invalid_recipe",
@@ -593,6 +608,10 @@ pub fn preflight(
         availability: if available { "present" } else { "unavailable" },
         environment,
         runtime_retention,
+        runtime_name: recipe.runtime.name.clone(),
+        runtime_version: recipe.runtime.version.clone(),
+        retained_runtime_path: (recipe.runtime.artifact.retention == Retention::Retained)
+            .then(|| recipe.runtime.artifact.locator.clone()),
         hashed_files,
         unverified_files,
         verified_bytes,
@@ -1673,6 +1692,50 @@ mod tests {
         let mut recipe = recipe(files, &["text-generation"]);
         retained_runtime(&mut recipe);
         (temp, dir, recipe)
+    }
+
+    #[test]
+    fn only_the_tested_representation_and_runtime_show_a_prior_pass() {
+        let (_tmp, dir, mut original) = prepared_runtime();
+        original.recorded_drill = Some(matching_drill(&original, DrillResult::TaskPassed));
+        let report = preflight(&original, &dir).unwrap();
+        let passed = crate::present::render_readiness(&report, false, 80);
+        assert!(passed.starts_with("task_passed"));
+        assert!(passed.contains("prior record only"));
+        assert!(!report.executed);
+        let mut quant = original.clone();
+        quant
+            .model
+            .files
+            .iter_mut()
+            .find(|f| f.role == Role::Weight)
+            .unwrap()
+            .path = "model-Q4.GGuF".into();
+        assert_eq!(
+            Recipe::parse(&serde_json::to_string(&quant).unwrap())
+                .unwrap_err()
+                .code,
+            "unsupported_profile"
+        );
+        assert_eq!(
+            preflight(&quant, &dir).unwrap_err().code,
+            "unsupported_profile"
+        );
+        let mut different = original.clone();
+        different.runtime.version.push_str(".1");
+        assert_eq!(
+            preflight(&different, &dir).unwrap().offline_readiness,
+            "stale"
+        );
+        fs::remove_file(dir.join("runtime.bin")).unwrap();
+        let missing = preflight(&original, &dir).unwrap();
+        assert_eq!(
+            missing.retained_runtime_path.as_deref(),
+            Some("runtime.bin")
+        );
+        let text = crate::present::render_readiness(&missing, false, 80);
+        assert!(text.contains("runtime.bin") && text.contains("missing"));
+        assert!(text.starts_with("stale") && !text.contains("task_passed"));
     }
 
     #[test]

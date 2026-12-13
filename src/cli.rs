@@ -320,6 +320,9 @@ pub enum LocalCopiesCommand {
     },
     /// Hash one preserved plan on its custody volume or a named replica.
     VerifySealed {
+        /// Compare verified payload with a target disk allowance such as 20GB.
+        #[arg(long)]
+        target_free: Option<String>,
         /// Vault configuration file. Defaults to the standard location; see `settings`.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
@@ -836,12 +839,20 @@ pub(crate) fn execute_with(
             config,
             plan,
             volume,
+            target_free,
         }) => {
-            let report = crate::vault::verify_sealed_on_volume(
+            let free = target_free
+                .as_deref()
+                .map(|raw| crate::settings::parse_size(raw, false))
+                .transpose()?;
+            let mut report = crate::vault::verify_sealed_on_volume(
                 &located_config(&config)?,
                 &plan,
                 volume.as_deref(),
             )?;
+            if let Some(free) = free {
+                report.compare_storage(free);
+            }
             show(&view, &report, report.matched, |report| {
                 crate::present::render_sealed(report, view.color, view.columns)
             })
