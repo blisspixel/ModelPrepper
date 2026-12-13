@@ -10,6 +10,12 @@ publish = false
 
 [dependencies]
 modelprepper = { path = "..", version = "0.7.0" }
+
+[target.'cfg(windows)'.dependencies]
+# Use Direct3D on Windows, including systems with the basic display driver.
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu"] }
+
+[target.'cfg(not(windows))'.dependencies]
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "glow", "wayland", "x11"] }
 
 [lints.rust]

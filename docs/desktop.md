@@ -1,6 +1,6 @@
 # Native desktop preview
 
-ModelPrepper Desktop opens a native Rust window on Linux, Apple silicon macOS and Windows. The desktop and CLI use the same configuration and catalog. Desktop uses [eframe](https://docs.rs/eframe/0.38.0/eframe/) with a native window, OpenGL rendering and AccessKit. It links the same vault library as the CLI. The separate Cargo workspace keeps the windowing dependencies out of headless installations.
+ModelPrepper Desktop opens a native Rust window on Linux, Apple silicon macOS and Windows. The desktop and CLI use the same configuration and catalog. Desktop uses [eframe](https://docs.rs/eframe/0.38.0/eframe/) with a native window and AccessKit. Windows uses wgpu with Direct3D support. Linux and macOS use OpenGL. It links the same vault library as the CLI. The separate Cargo workspace keeps the windowing dependencies out of headless installations.
 
 ## Download the preview
 

@@ -19,6 +19,9 @@ wildcards = "deny"
 # These exact duplicate checks track transitive API splits, with no Cargo pins.
 # Review by 2027-03-12 under #177 and remove each as upstream users converge.
 skip = [
+  # Windows wgpu uses gpu-allocator on hashbrown 0.16 and naga on rustc-hash 1.
+  { name = "hashbrown", version = "=0.16.1" },
+  { name = "rustc-hash", version = "=1.1.0" },
   # winit uses core-graphics 0.23, which still needs bitflags 1.
   { name = "bitflags", version = "=1.3.2" },
   # winit and AccessKit use earlier Apple bindings than eframe and arboard.
