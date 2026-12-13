@@ -4,7 +4,7 @@ ModelPrepper Desktop opens a native Rust window on Linux, Apple silicon macOS an
 
 ## Run from a checkout
 
-Install the [Rust toolchain](../rust-toolchain.toml) through rustup. On Linux use a graphical X11 or Wayland session with OpenGL, xkbcommon and the development packages listed in the [desktop CI job](../.github/workflows/ci.yml). From the repository root run
+Install the [Rust toolchain](../rust-toolchain.toml) through rustup. On Linux use a graphical X11 or Wayland session with OpenGL, xkbcommon (including `libxkbcommon-x11-0` for X11 on Ubuntu) and the development packages listed in the [desktop CI job](../.github/workflows/ci.yml). From the repository root run
 
 ```text
 cargo run --locked --manifest-path desktop/Cargo.toml
