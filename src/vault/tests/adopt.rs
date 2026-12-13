@@ -309,6 +309,65 @@ fn move_retry_rejects_the_published_tree_as_source() {
     );
 }
 
+#[test]
+fn confirmed_copy_freezes_selection_before_staging_and_on_retry() {
+    let (_dir, config) = setup();
+    let mut sample = sample(true);
+    with_optional(&mut sample, "README.md", b"optional", false);
+    let plan = stored(&config, &sample);
+    let check = || {
+        super::verify_local(&config, &plan, &sample.download)
+            .unwrap()
+            .selected
+    };
+    let copy = |selected: &[String]| super::copy_local(&config, &plan, &sample.download, selected);
+    let initial = check();
+    let optional = sample.download.join("README.md");
+    fs::write(&optional, b"optional").unwrap();
+    assert_eq!(copy(&initial).unwrap_err().code, "selection_changed");
+    assert!(status(&config).unwrap().preserved.is_empty());
+    assert!(!config.volumes[0].path.join(".modelprepper-adopt").exists());
+    let current = check();
+    let Outcome::Recorded(result) = copy(&current).unwrap() else {
+        panic!()
+    };
+    assert!(!result.moved && optional.exists());
+    assert_eq!(
+        fs::read(result.path.join("README.md")).unwrap(),
+        b"optional"
+    );
+    fs::remove_file(optional).unwrap();
+    for selection in [&initial, &current] {
+        assert_eq!(copy(selection).unwrap_err().code, "selection_changed");
+    }
+}
+
+#[test]
+fn adoption_respects_cumulative_storage_limit_before_copying() {
+    let (_dir, mut config) = setup();
+    let sample = sample(true);
+    let plan = stored(&config, &sample);
+    let selected = super::verify_local(&config, &plan, &sample.download)
+        .unwrap()
+        .selected;
+    let size: u64 = sample
+        .inventory
+        .files
+        .iter()
+        .filter(|file| selected.contains(&file.path))
+        .map(|f| f.size_bytes)
+        .sum();
+    let external = tempfile::tempdir().unwrap();
+    let root = external.path().canonicalize().unwrap();
+    fs::write(root.join("file"), b"baseline").unwrap();
+    let label = &config.volumes[0].label;
+    crate::vault::import_baseline(&config, &root, "example/prior", COMMIT, label).unwrap();
+    config.storage.max_stored_bytes = size;
+    let err = super::copy_local(&config, &plan, &sample.download, &selected).unwrap_err();
+    assert_eq!(err.code, "storage_ceiling_reached");
+    assert_eq!(status(&config).unwrap().preserved.len(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn license_fifo_is_rejected_before_opening() {

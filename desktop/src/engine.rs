@@ -2,7 +2,8 @@
 use modelprepper::{
     Config, Error, cli,
     config::{FileChoice, SELECTED_GGUF_PROFILE},
-    plan::digest,
+    inventory::{EvidenceStatus, SourceFile},
+    plan::{Blocker, digest},
     vault,
 };
 use std::{
@@ -20,6 +21,7 @@ pub enum Operation {
 pub enum Job {
     PreviewSetup {
         root: String,
+        backup_root: String,
         budget: String,
         reserve: String,
     },
@@ -38,6 +40,10 @@ pub enum Job {
     List(Option<String>),
     Show(String),
     Act(Box<Reviewed>, Operation),
+    CheckLocal(Box<Reviewed>, PathBuf),
+    CopyLocal(Box<LocalCheck>),
+    ReplicaOptions(String),
+    Replica(Box<crate::replica::Request>),
     Verify {
         plan: String,
         volume: String,
@@ -51,6 +57,10 @@ pub enum Report {
     Preview(Box<Intent>),
     Review(Box<Reviewed>),
     Sealed(vault::Seal),
+    Local(Box<LocalCheck>),
+    Adopted(vault::Adoption),
+    ReplicaOptions(Box<crate::replica::Options>),
+    Replica(vault::Replica),
     List(vault::ProposalPage),
     Verified(vault::SealedVerification),
 }
@@ -186,7 +196,7 @@ impl Reviewed {
         }
     }
 
-    fn check(&self, config: &Config, text: &str, operation: Operation) -> modelprepper::Result<()> {
+    fn current(&self, config: &Config, text: &str) -> modelprepper::Result<Self> {
         if self.configuration != digest(text.as_bytes())
             || self.inherited_proxies != inherited_proxies(config)
             || self.catalog != config.catalog_path
@@ -196,12 +206,131 @@ impl Reviewed {
         // show_proposal binds the document digest to the plan and the catalog
         // to its vault and volume. Decision metadata is outside that digest.
         let proposal = vault::show_proposal(config, &self.plan_id)?;
-        let now = Self::new(config, text, proposal)?;
+        Self::new(config, text, proposal)
+    }
+
+    fn check(&self, config: &Config, text: &str, operation: Operation) -> modelprepper::Result<()> {
+        let now = self.current(config, text)?;
         now.confirmation().check(
             self.confirmation(),
             operation,
             now.destination_state == "mounted" && !now.read_only,
         )
+    }
+
+    pub fn check_local_hold(&self) -> Option<&'static str> {
+        (self.decision == vault::Decision::Rejected)
+            .then_some("This review was rejected. Choose another review to check a folder.")
+    }
+
+    fn for_local(&self, config: &Config, text: &str) -> modelprepper::Result<Self> {
+        let now = self.current(config, text)?;
+        if now.confirmation() != self.confirmation() {
+            return Err(review_changed());
+        }
+        if let Some(reason) = now.check_local_hold() {
+            return Err(Error::new("proposal_rejected", reason));
+        }
+        Ok(now)
+    }
+}
+
+/// The confirmation can be inspected, but the UI cannot edit its source or file set.
+pub struct LocalCheck(LocalSummary);
+
+pub struct LocalSummary {
+    pub reviewed: Box<Reviewed>,
+    pub source: PathBuf,
+    pub verification: vault::Verification,
+    pub size_bytes: u64,
+}
+
+impl Deref for LocalCheck {
+    type Target = LocalSummary;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+fn matched_bytes(planned: &[SourceFile], selected: &[String]) -> modelprepper::Result<u64> {
+    // The verifier sorts matched paths. A missing optional file costs nothing.
+    let mut matched = 0;
+    let mut size = 0_u64;
+    for file in planned {
+        if selected.binary_search(&file.path).is_ok() {
+            matched += 1;
+            size = size
+                .checked_add(file.size_bytes)
+                .ok_or_else(|| Error::new("size_overflow", "The matched file sizes overflowed."))?;
+        }
+    }
+    if matched != selected.len() {
+        return Err(Error::new(
+            "verification_inconsistent",
+            "The matched files differ from the saved selection.",
+        ));
+    }
+    Ok(size)
+}
+
+fn blocks_copy(reason: &Blocker) -> bool {
+    // Local copying uses no network budget. Check actual bytes and current disk
+    // capacity rather than the estimate recorded before seeing the local folder.
+    !matches!(
+        reason,
+        Blocker::TransferBackendUnqualified
+            | Blocker::TransferBudgetExceeded
+            | Blocker::InsufficientSpace
+            | Blocker::RevisionTooLarge
+    )
+}
+
+impl LocalCheck {
+    fn report(
+        reviewed: Box<Reviewed>,
+        source: PathBuf,
+        verification: vault::Verification,
+    ) -> modelprepper::Result<Report> {
+        let size_bytes = matched_bytes(&reviewed.review.selected_files, &verification.selected)?;
+        Ok(Report::Local(Box::new(Self(LocalSummary {
+            reviewed,
+            source,
+            verification,
+            size_bytes,
+        }))))
+    }
+
+    pub fn into_reviewed(self) -> Box<Reviewed> {
+        self.0.reviewed
+    }
+
+    pub fn copy_hold(&self) -> Option<&'static str> {
+        let review = &self.reviewed;
+        if let Some(reason) = review.check_local_hold() {
+            return Some(reason);
+        }
+        if !self.verification.ok || self.verification.selected.is_empty() {
+            return Some("Check the missing or changed files before copying.");
+        }
+        if !review.policy_current {
+            return Some("Request a new review under the current vault policy.");
+        }
+        let inventory = &review.review.inventory;
+        if inventory.license.status != EvidenceStatus::Matched || inventory.license.paths.is_empty()
+        {
+            return Some("A matching license is required before copying.");
+        }
+        if !inventory.complete || review.review.blockers.iter().any(blocks_copy) {
+            return Some("Resolve the file or license issues in this review before copying.");
+        }
+        if self.size_bytes > review.storage_limit {
+            return Some("The matched files exceed the vault storage limit.");
+        }
+        if review.destination_state != "mounted" || review.read_only {
+            return Some("Connect the original destination disk and make sure it is writable.");
+        }
+        None
     }
 }
 
@@ -330,13 +459,23 @@ fn create(path: &Path, plan: &vault::Setup) -> modelprepper::Result<vault::Setup
     let root = plan.models.parent().ok_or_else(changed)?;
     let budget = plan.budget_bytes.to_string();
     let reserve = plan.reserve_bytes.to_string();
-    let setup = |create| vault::setup(path, Some(root), Some(&budget), Some(&reserve), create);
+    let setup = |create| {
+        vault::setup_with_backup(
+            path,
+            Some(root),
+            plan.backup_root.as_deref(),
+            Some(&budget),
+            Some(&reserve),
+            create,
+        )
+    };
     let current = setup(false)?;
     if plan.vault_id.is_some()
         || current.config != plan.config
         || current.catalog != plan.catalog
         || current.staging != plan.staging
         || current.models != plan.models
+        || !current.same_backup(plan)
         || current.network_route != plan.network_route
         || current.weekly_limit_bytes != plan.weekly_limit_bytes
     {
@@ -369,16 +508,27 @@ fn execute(
     match job {
         Job::PreviewSetup {
             root,
+            backup_root,
             budget,
             reserve,
-        } => vault::setup(
-            path,
-            (!root.is_empty()).then(|| Path::new(&root)),
-            optional(&budget),
-            optional(&reserve),
-            false,
-        )
-        .map(Report::Setup),
+        } => {
+            let backup = (!backup_root.is_empty()).then(|| Path::new(&backup_root));
+            if backup.is_some_and(|folder| !folder.is_absolute()) {
+                return Err(Error::new(
+                    "invalid_backup_root",
+                    "Enter the full path to a backup folder or leave it empty.",
+                ));
+            }
+            vault::setup_with_backup(
+                path,
+                (!root.is_empty()).then(|| Path::new(&root)),
+                backup,
+                optional(&budget),
+                optional(&reserve),
+                false,
+            )
+            .map(Report::Setup)
+        }
         Job::Create(plan) => create(path, &plan).map(Report::Setup),
         Job::Backup { vault_id, output } => {
             if !output.is_absolute() || output.file_name().is_none() {
@@ -441,6 +591,40 @@ fn execute(
             };
             reviewed.proposal = vault::decide(&config, &reviewed.plan_id, decision)?;
             Ok(Report::Review(reviewed))
+        }
+        Job::ReplicaOptions(plan) => {
+            crate::replica::options(&load()?.0, &plan).map(Report::ReplicaOptions)
+        }
+        Job::Replica(request) => crate::replica::execute(&load()?.0, *request).map(Report::Replica),
+        Job::CheckLocal(mut reviewed, source) => {
+            if !source.is_absolute() {
+                return Err(Error::new(
+                    "invalid_source",
+                    "Enter the full path to a local model folder.",
+                ));
+            }
+            let (config, text) = load()?;
+            *reviewed = reviewed.for_local(&config, &text)?;
+            let verification = vault::verify_local(&config, &reviewed.plan_id, &source)?;
+            LocalCheck::report(reviewed, source, verification)
+        }
+        Job::CopyLocal(mut check) => {
+            let (config, text) = load()?;
+            *check.0.reviewed = check.reviewed.for_local(&config, &text)?;
+            if let Some(reason) = check.copy_hold() {
+                return Err(Error::new("copy_blocked", reason));
+            }
+            match vault::copy_local(
+                &config,
+                &check.reviewed.plan_id,
+                &check.source,
+                &check.verification.selected,
+            )? {
+                vault::Outcome::Recorded(receipt) => Ok(Report::Adopted(receipt)),
+                vault::Outcome::Mismatch(report) => {
+                    LocalCheck::report(check.0.reviewed, check.0.source, report)
+                }
+            }
         }
         Job::Verify { plan, volume } => {
             vault::verify_sealed_on_volume(&load()?.0, &plan, Some(&volume)).map(Report::Verified)
@@ -573,6 +757,7 @@ mod tests {
         let root = folder.join("vault");
         let job = Job::PreviewSetup {
             root: root.to_str().unwrap().into(),
+            backup_root: String::new(),
             budget: String::new(),
             reserve: "1MB".into(),
         };
@@ -582,7 +767,115 @@ mod tests {
         assert!(!root.exists() && !path.exists());
         assert_eq!(plan.budget_bytes, plan.suggested_budget_bytes);
         assert!(plan.vault_id.is_none());
+        assert!(plan.backup_root.is_none());
         (path, plan)
+    }
+
+    #[test]
+    fn local_totals_count_only_matched_files_and_refuse_unknown_paths() {
+        let mut files =
+            modelprepper::Inventory::parse(include_str!("../../tests/fixtures/inventory.json"))
+                .unwrap()
+                .files;
+        let matched = ["LICENSE".into(), "model.safetensors".into()];
+        assert_eq!(matched_bytes(&files, &matched).unwrap(), 5120);
+        assert_eq!(matched_bytes(&files, &[]).unwrap(), 0);
+        for invalid in [
+            vec!["unknown".into()],
+            vec!["LICENSE".into(), "LICENSE".into()],
+        ] {
+            assert_eq!(
+                matched_bytes(&files, &invalid).unwrap_err().code,
+                "verification_inconsistent"
+            );
+        }
+        files
+            .iter_mut()
+            .find(|file| file.path == "LICENSE")
+            .unwrap()
+            .size_bytes = u64::MAX;
+        assert_eq!(
+            matched_bytes(&files, &matched).unwrap_err().code,
+            "size_overflow"
+        );
+    }
+
+    #[test]
+    fn local_copy_retains_source_and_license_checks_without_transfer_limits() {
+        assert!(!blocks_copy(&Blocker::TransferBudgetExceeded));
+        assert!(!blocks_copy(&Blocker::TransferBackendUnqualified));
+        assert!(blocks_copy(&Blocker::LicenseNotAllowed));
+        assert!(blocks_copy(&Blocker::MissingUpstreamHash));
+        assert!(blocks_copy(&Blocker::IncompleteGgufSet));
+    }
+
+    #[test]
+    fn optional_backup_folder_must_be_an_absolute_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("config.toml");
+        for backup_root in ["relative", "   "] {
+            let job = Job::PreviewSetup {
+                root: root.join("vault").to_str().unwrap().into(),
+                backup_root: backup_root.into(),
+                budget: "1MB".into(),
+                reserve: "1MB".into(),
+            };
+            assert!(
+                run(&path, job)
+                    .err()
+                    .unwrap()
+                    .starts_with("invalid_backup_root")
+            );
+        }
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn create_keeps_the_previewed_backup_folder_without_copying_any_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("config.toml");
+        let backup = root.join("backup folder");
+        fs::create_dir(&backup).unwrap();
+        let job = Job::PreviewSetup {
+            root: root.join("vault").to_str().unwrap().into(),
+            backup_root: backup.to_str().unwrap().into(),
+            budget: "1MB".into(),
+            reserve: "1MB".into(),
+        };
+        let Report::Setup(plan) = run(&path, job).unwrap() else {
+            panic!()
+        };
+        assert_eq!(plan.backup_root.as_ref(), Some(&backup));
+        assert!(plan.shared_filesystem);
+        #[cfg(unix)]
+        {
+            fs::rename(&backup, root.join("detached")).unwrap();
+            fs::create_dir(&backup).unwrap();
+            assert!(
+                create(&path, &plan)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("setup_changed")
+            );
+            assert!(!path.exists());
+            fs::remove_dir(&backup).unwrap();
+            fs::rename(root.join("detached"), &backup).unwrap();
+        }
+        assert!(fs::read_dir(&backup).unwrap().next().is_none());
+        run(&path, Job::Create(plan)).unwrap();
+        let Report::Library(library) = run(&path, Job::Open).unwrap() else {
+            panic!()
+        };
+        assert!(
+            library
+                .volumes
+                .iter()
+                .any(|v| v.path == backup && v.state == "mounted")
+        );
+        assert!(library.replicas.is_empty());
     }
 
     fn preview_model(path: &Path, select: &str) -> Box<Intent> {

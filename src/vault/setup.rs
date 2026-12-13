@@ -13,6 +13,12 @@ pub struct Setup {
     pub config: PathBuf,
     pub catalog: PathBuf,
     pub models: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_root: Option<PathBuf>,
+    #[serde(skip)]
+    backup_identity: Option<(u64, u64)>,
+    #[serde(skip)]
+    pub shared_filesystem: bool,
     pub staging: PathBuf,
     pub available_bytes: u64,
     pub reserve_bytes: u64,
@@ -23,6 +29,41 @@ pub struct Setup {
     pub vault_id: Option<String>,
     pub transfer_authorized: bool,
     pub workspace_bytes: Option<u64>,
+}
+
+impl Setup {
+    pub fn same_backup(&self, other: &Self) -> bool {
+        self.backup_root == other.backup_root
+            && self.backup_identity == other.backup_identity
+            && self.shared_filesystem == other.shared_filesystem
+    }
+}
+
+// Keep the observed identity only in the first-run preview, never in exports.
+fn folder_identity(path: &Path) -> Result<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(path).map_err(io)?;
+        Ok((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let serial = volume_kind::probe(path).map_err(io)?.serial;
+        Ok((
+            u64::from(serial),
+            fs::metadata(path).map_err(io)?.creation_time(),
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        Err(Error::new(
+            "unsupported_platform",
+            "Cannot identify the backup folder.",
+        ))
+    }
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {
@@ -71,6 +112,18 @@ pub fn setup(
     reserve: Option<&str>,
     create: bool,
 ) -> Result<Setup> {
+    setup_with_backup(output, root, None, budget, reserve, create)
+}
+
+/// Register an optional existing empty backup folder during first-run setup.
+pub fn setup_with_backup(
+    output: &Path,
+    root: Option<&Path>,
+    backup_root: Option<&Path>,
+    budget: Option<&str>,
+    reserve: Option<&str>,
+    create: bool,
+) -> Result<Setup> {
     let output = absolute(output)?;
     if output.try_exists().map_err(io)? {
         return Err(Error::new(
@@ -101,6 +154,28 @@ pub fn setup(
         ));
     }
     let mut config = Config::default_for(root.join("catalog"), root.join("models"));
+    let backup_root = backup_root.map(absolute).transpose()?;
+    if let Some(path) = &backup_root {
+        if crate::config::paths_overlap(&root, path) || crate::config::paths_overlap(&output, path)
+        {
+            return Err(Error::new(
+                "overlapping_vault_paths",
+                "Choose a separate backup folder outside the vault and configuration file.",
+            ));
+        }
+        if !path.is_dir() {
+            return Err(Error::new(
+                "backup_unavailable",
+                "Connect the backup disk and choose an existing empty folder.",
+            ));
+        }
+        only_entries(path, &[])?;
+        filesystem::admit(path, Purpose::Payload)?;
+        config.volumes.push(crate::config::Volume {
+            label: "backup".into(),
+            path: path.clone(),
+        });
+    }
     super::validate_locations(&config)?;
     only_entries(&root, &[])?;
     let probe = if root.try_exists().map_err(io)? {
@@ -116,6 +191,11 @@ pub fn setup(
         ));
     }
     filesystem::admit(probe, Purpose::Catalog)?;
+    let backup_identity = backup_root.as_deref().map(folder_identity).transpose()?;
+    let shared_filesystem = match &backup_root {
+        Some(path) => filesystem::same_filesystem(path, probe)?,
+        None => false,
+    };
     let available = fs4::available_space(probe).map_err(io)?;
     if create && budget.is_none() {
         return Err(Error::new(
@@ -177,6 +257,9 @@ pub fn setup(
         config: output,
         catalog: config.catalog_path.clone(),
         models: config.volumes[0].path.clone(),
+        backup_root,
+        backup_identity,
+        shared_filesystem,
         staging: config.stage_dir(),
         available_bytes: available,
         reserve_bytes: reserve,
@@ -188,4 +271,45 @@ pub fn setup(
         transfer_authorized: false,
         workspace_bytes: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_folder_is_explicit_empty_and_rechecked_on_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let output = root.join("config.toml");
+        let primary = root.join("vault");
+        let backup = root.join("other");
+        let run = |folder: &Path, create| {
+            setup_with_backup(
+                &output,
+                Some(&primary),
+                Some(folder),
+                Some("1MB"),
+                Some("1MB"),
+                create,
+            )
+        };
+        assert!(run(&primary, false).is_err());
+        assert!(run(&backup, false).is_err());
+        fs::create_dir(&backup).unwrap();
+        let preview = run(&backup, false).unwrap();
+        assert_eq!(preview.backup_root.as_ref(), Some(&backup));
+        assert!(!output.exists() && !primary.exists());
+        let unrelated = backup.join("keep");
+        fs::write(&unrelated, b"safe").unwrap();
+        assert!(run(&backup, true).is_err());
+        assert!(!output.exists() && !primary.exists());
+        assert_eq!(fs::read(&unrelated).unwrap(), b"safe");
+        fs::remove_file(unrelated).unwrap();
+        run(&backup, true).unwrap();
+        let config = Config::parse(&fs::read_to_string(&output).unwrap()).unwrap();
+        let status = crate::vault::status(&config).unwrap();
+        assert_eq!(status.volumes.len(), 2);
+        assert!(status.volumes.iter().all(|v| v.state == "mounted"));
+    }
 }

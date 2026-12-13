@@ -353,6 +353,7 @@ fn a_corrupt_file_and_an_interrupted_replica_are_not_healthy() {
             &config,
             &proposal.plan_id,
             "backup",
+            None,
             Some(ReplicaStop::BeforeRename)
         )
         .err()
@@ -378,6 +379,7 @@ fn a_corrupt_file_and_an_interrupted_replica_are_not_healthy() {
             &config,
             &proposal.plan_id,
             "backup",
+            None,
             Some(ReplicaStop::BeforeCatalog)
         )
         .err()
@@ -1339,6 +1341,7 @@ fn partial_is_a_valid_payload_extension_and_recorded_retries_need_no_second_copy
     fs::write(staging.join("model.partial"), b"first").unwrap();
     fs::write(staging.join("model.txt"), b"broken").unwrap(); // Same length as the correct bytes.
     fs::write(staging.join("old.partial"), b"obsolete scratch").unwrap();
+    fs::write(staging.join(BUNDLE_NAME), b"interrupted bundle").unwrap();
     let reserve = config.storage.min_free_bytes;
     config.storage.min_free_bytes = u64::MAX - 1024;
     failure(
@@ -1347,6 +1350,7 @@ fn partial_is_a_valid_payload_extension_and_recorded_retries_need_no_second_copy
     );
     assert_eq!(fs::read(staging.join("model.partial")).unwrap(), b"first");
     assert!(!staging.join("old.partial").exists() && !staging.join("model.txt").exists());
+    assert!(!staging.join(BUNDLE_NAME).exists());
     assert_eq!(fs::read(import.path.join("model.txt")).unwrap(), b"second");
     assert!(status(&config).unwrap().replicas.is_empty());
     config.storage.min_free_bytes = reserve;
@@ -1527,8 +1531,12 @@ fn staging_requires_the_disk_that_was_present_before_hashing() {
             )
             .unwrap();
         }
-        let error = stage_payload_files(dir.path(), &staging, &[], volume, &observed.vault_id, 0)
-            .unwrap_err();
+        let disks = CopyDisks {
+            source: None,
+            destination: volume,
+            vault_id: &observed.vault_id,
+        };
+        let error = stage_payload_files(dir.path(), &staging, &[], b"", &disks, 0).unwrap_err();
         assert_eq!(error.code, "volume_unavailable");
         assert!(!staging.parent().unwrap().exists());
     }
@@ -1897,4 +1905,128 @@ fn an_adoption_recovery_bundle_keeps_terms_and_the_tokenizer_directory() {
         serde_json::json!(["tokenization_fixture.py"])
     );
     assert_eq!(bundle["files"].as_array().unwrap().len(), kept.len());
+}
+
+#[test]
+fn replica_requires_confirmed_identities_and_both_markers() {
+    let (_dir, config, stage) = setup();
+    let incoming = stage.parent().unwrap().join("incoming");
+    fs::create_dir(&incoming).unwrap();
+    fs::write(incoming.join("model.bin"), b"abc").unwrap();
+    let saved = import_baseline(&config, &incoming, "example/intake", REVISION, "primary").unwrap();
+    let current = status(&config).unwrap();
+    let source = mounted(&current, "primary").unwrap();
+    let destination = mounted(&current, "backup").unwrap();
+    let expected = ReplicaExpectation {
+        vault_id: &current.vault_id,
+        source_volume_id: &source.volume_id,
+        destination_volume_id: &destination.volume_id,
+    };
+    let copy = |ids| replica_for(&config, &saved.plan_id, "backup", ids);
+    for stale in [
+        ReplicaExpectation {
+            vault_id: "old",
+            ..expected
+        },
+        ReplicaExpectation {
+            source_volume_id: "old",
+            ..expected
+        },
+        ReplicaExpectation {
+            destination_volume_id: "old",
+            ..expected
+        },
+    ] {
+        failure(copy(stale), "replica_changed");
+    }
+    let disks = CopyDisks {
+        vault_id: &current.vault_id,
+        source: Some(source),
+        destination,
+    };
+    for (disk, other) in [(source, destination), (destination, source)] {
+        let marker = disk.path.join(crate::vault::MARKER);
+        let original = fs::read(&marker).unwrap();
+        fs::remove_file(&marker).unwrap();
+        failure(disks.check(), "volume_unavailable");
+        failure(copy(expected), "volume_unavailable");
+        fs::copy(other.path.join(crate::vault::MARKER), &marker).unwrap();
+        failure(disks.check(), "volume_unavailable");
+        failure(copy(expected), "volume_unavailable");
+        fs::write(&marker, original).unwrap();
+    }
+    assert!(!destination.path.join(".modelprepper-adopt").exists());
+    assert!(!destination.path.join("preserved").exists());
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM replicas"), 0);
+    copy(expected).unwrap();
+    failure(
+        copy(ReplicaExpectation {
+            destination_volume_id: "old",
+            ..expected
+        }),
+        "replica_changed",
+    );
+}
+
+#[test]
+fn replica_accepts_read_only_source_but_needs_writable_destination() {
+    let (_dir, config, _) = setup();
+    let mut current = status(&config).unwrap();
+    for volume in &mut current.volumes {
+        volume.read_only = volume.label == "primary";
+    }
+    let source = mounted(&current, "primary").unwrap();
+    let destination = mounted(&current, "backup").unwrap();
+    let disks = CopyDisks {
+        vault_id: &current.vault_id,
+        source: Some(source),
+        destination,
+    };
+    disks.check().unwrap();
+    failure(
+        CopyDisks {
+            vault_id: &current.vault_id,
+            source: Some(destination),
+            destination: source,
+        }
+        .check(),
+        "filesystem_read_only",
+    );
+}
+
+#[test]
+fn reserve_accounts_for_the_manifest_even_for_a_complete_stage() {
+    copy_space(30, 10, 8, 12).unwrap();
+    failure(copy_space(29, 10, 8, 12), "insufficient_space");
+    failure(copy_space(7, 0, 8, 0), "insufficient_space");
+}
+
+#[test]
+fn copies_share_a_volume_limit_but_published_retries_remain_recoverable() {
+    let (_dir, mut config, stage) = setup();
+    let incoming = stage.parent().unwrap().join("incoming");
+    fs::create_dir(&incoming).unwrap();
+    fs::write(incoming.join("model.bin"), b"abc").unwrap();
+    let saved = import_baseline(&config, &incoming, "example/intake", REVISION, "primary").unwrap();
+    fs::write(incoming.join("model.bin"), b"abcd").unwrap();
+    let backup = |config: &crate::Config, repo: &str| {
+        import_baseline(config, &incoming, repo, REVISION, "backup")
+    };
+    backup(&config, "example/second").unwrap();
+    config.storage.max_stored_bytes = 6;
+    failure(
+        replica(&config, &saved.plan_id, "backup"),
+        "storage_ceiling_reached",
+    );
+    config.storage.max_stored_bytes = 7;
+    replica(&config, &saved.plan_id, "backup").unwrap();
+    assert_eq!(crate::vault::stored_bytes(&config).unwrap(), 3);
+    config.storage.default_volume = "backup".to_owned();
+    assert_eq!(crate::vault::stored_bytes(&config).unwrap(), 7);
+    failure(backup(&config, "example/third"), "storage_ceiling_reached");
+    config.storage.max_stored_bytes = 1;
+    replica(&config, &saved.plan_id, "backup").unwrap();
+    backup(&config, "example/second").unwrap();
+    exec(&config, "UPDATE replicas SET manifest='[{}]'", []);
+    failure(crate::vault::stored_bytes(&config), "catalog_failed");
 }

@@ -6,7 +6,7 @@ Opening a catalog upgrades it to schema 9. [Transfer measurements](storage.md#tr
 
 [Offline setup](getting-started.md#preview-an-empty-vault) previews a single local disk and creates an empty vault with an explicit budget and confirmation. Use `add` to preview a named model offline. Hardware fit and starter recommendations are still open.
 
-The [desktop preview](desktop.md) has separate portable archives and builds from a separate Rust workspace. It can create and open a vault, inspect catalog entries, verify a copy, preview a model request offline and save or inspect source reviews. It can approve or reject a saved review, refresh a grant, download, pause at a checkpoint and resume. The CLI still handles scheduling, local adoption and replica creation.
+The [desktop preview](desktop.md) has separate portable archives and builds from a separate Rust workspace. It can create and open a vault, inspect catalog entries, verify a copy, preview a model request offline and save or inspect source reviews. It can approve or reject a saved review, refresh a grant, download, pause at a checkpoint and resume. It can also check and copy an existing folder using a saved review, register an optional backup volume at first setup, create a verified replica and save a catalog snapshot. The CLI still handles scheduling, moves, baseline imports and rebuilds.
 
 ## Executable features
 

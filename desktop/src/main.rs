@@ -2,7 +2,9 @@
 
 mod details;
 mod engine;
+mod local;
 mod pages;
+mod replica;
 mod style;
 mod transfer;
 
@@ -64,6 +66,8 @@ struct Forms {
     revision: String,
     select: String,
     backup: String,
+    backup_root: String,
+    local: String,
 }
 
 #[derive(Default)]
@@ -75,6 +79,8 @@ enum Page {
     Confirm(Box<Reviewed>, Operation),
     Reopen(String, Operation),
     Backup(String),
+    Local(Box<Reviewed>),
+    RetryLocal(String),
 }
 
 #[derive(Default)]
@@ -117,6 +123,10 @@ impl Desktop {
         let label = match &job {
             Job::Act(_, Operation::Fetch) => "Downloading or recovering a copy",
             Job::Act(_, _) => "Recording your decision",
+            Job::ReplicaOptions(_) => "Checking the original files before choosing a backup disk",
+            Job::Replica(_) => "Copying and verifying the second copy. Keep both disks connected.",
+            Job::CheckLocal(..) => "Checking the folder against the saved review",
+            Job::CopyLocal(_) => "Rechecking and copying matching files into the vault",
             Job::Backup { .. } => "Saving and checking the catalog backup",
             Job::Create(_) => "Creating the vault",
             Job::Verify { .. } => "Hashing files on disk. Large models can take a while.",
@@ -176,6 +186,10 @@ impl Desktop {
         };
         self.pending = None;
         match outcome {
+            Ok(Report::Review(review)) if matches!(&self.page,Page::RetryLocal(id) if id == &review.plan_id) =>
+            {
+                self.navigate(Page::Local(review));
+            }
             Ok(report) => {
                 if matches!(report, Report::Library(_)) {
                     self.in_vault = true;
@@ -279,6 +293,8 @@ impl Desktop {
                     self.in_vault = false;
                     self.opening = true;
                     self.forms.backup.clear();
+                    self.forms.local.clear();
+                    self.forms.backup_root.clear();
                     self.forms.source.clear();
                     self.forms.select.clear();
                     self.forms.revision = "main".into();
@@ -313,12 +329,57 @@ impl Desktop {
                 }
             }
             Page::Backup(id) => pages::backup(ui, id, &mut self.forms.backup, &mut submit),
+            Page::Local(review) => {
+                if ui.button("Back to review").clicked() {
+                    go = Some(Proceed::ReturnLocal);
+                }
+                if local::start(ui, review, &mut self.forms.local) {
+                    go = Some(Proceed::CheckLocal);
+                }
+            }
+            Page::RetryLocal(plan) => {
+                if ui.button("Reload review and edit folder").clicked() {
+                    submit = Some(Job::Show(plan.clone()));
+                }
+            }
             Page::Start => self.start(ui, &mut submit),
             Page::Add => self.add(ui, &mut submit),
             Page::Report(report) => report_page(ui, report, &mut submit, &mut go),
         }
         if let Some(next) = go {
             match next {
+                Proceed::Local => {
+                    if let Page::Report(report) = std::mem::take(&mut self.page) {
+                        let review = match *report {
+                            Report::Review(review) => {
+                                self.forms.local.clear();
+                                review
+                            }
+                            Report::Local(check) => check.into_reviewed(),
+                            _ => unreachable!(),
+                        };
+                        self.navigate(Page::Local(review));
+                    }
+                }
+                Proceed::ReturnLocal | Proceed::CheckLocal => {
+                    if let Page::Local(review) = std::mem::take(&mut self.page) {
+                        if matches!(next, Proceed::ReturnLocal) {
+                            self.navigate(Page::Report(Box::new(Report::Review(review))));
+                        } else {
+                            self.navigate(Page::RetryLocal(review.plan_id.clone()));
+                            submit =
+                                Some(Job::CheckLocal(review, self.forms.local.as_str().into()));
+                        }
+                    }
+                }
+                Proceed::CopyLocal => {
+                    if let Page::Report(report) = std::mem::take(&mut self.page)
+                        && let Report::Local(check) = *report
+                    {
+                        self.navigate(Page::RetryLocal(check.reviewed.plan_id.clone()));
+                        submit = Some(Job::CopyLocal(check));
+                    }
+                }
                 Proceed::Confirm(op) => {
                     if let Page::Report(report) = std::mem::take(&mut self.page)
                         && let Report::Review(p) = *report
@@ -373,6 +434,19 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
             }
             card(ui, |ui| {
                 row(ui, "Models", &plan.models.display().to_string());
+                if let Some(path) = &plan.backup_root {
+                    row(ui, "Backup volume", &path.display().to_string());
+                    if plan.shared_filesystem {
+                        warning(
+                            ui,
+                            "Both folders share a filesystem. A disk failure could lose both copies.",
+                        );
+                    }
+                    note(
+                        ui,
+                        "Keep both disks mounted through setup. Copy models to the registered folder from Library.",
+                    );
+                }
                 row(ui, "Downloads", &plan.staging.display().to_string());
                 row(ui, "Catalog", &plan.catalog.display().to_string());
                 row(ui, "Configuration", &plan.config.display().to_string());
@@ -490,11 +564,30 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
             }
         }
         Report::Review(p) => {
+            if p.check_local_hold().is_none() && ui.button("Check a local folder").clicked() {
+                *go = Some(Proceed::Local);
+            }
             details::review(ui, p);
             if let Some(op) = details::controls(ui, p) {
                 *go = Some(Proceed::Confirm(op));
             }
         }
+        Report::Local(check) => {
+            if ui.button("Edit folder").clicked() {
+                *go = Some(Proceed::Local);
+            }
+            if local::confirm(ui, check) {
+                *go = Some(Proceed::CopyLocal);
+            }
+        }
+        Report::Adopted(receipt) => {
+            local::receipt(ui, receipt);
+            if action(ui, "View library") {
+                *submit = Some(Job::Open);
+            }
+        }
+        Report::ReplicaOptions(options) => replica::choose(ui, options, submit),
+        Report::Replica(receipt) => replica::receipt(ui, receipt, submit),
         Report::Sealed(seal) => {
             title(ui, "Copy preserved");
             card(ui, |ui| {
@@ -518,6 +611,10 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
 }
 
 enum Proceed {
+    Local,
+    CheckLocal,
+    ReturnLocal,
+    CopyLocal,
     Backup(String),
     Confirm(Operation),
     Apply,
