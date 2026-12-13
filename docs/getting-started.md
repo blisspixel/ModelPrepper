@@ -10,7 +10,7 @@ The binary is target/release/modelprepper on Linux/macOS and target/release/mode
 
 ## Preview an empty vault
 
-Run `modelprepper setup` to inspect local storage without contacting a publisher or writing files. The default folder is ModelPrepper under your home directory. For a different disk, confirm that it is mounted, then choose a new or empty folder directly under an existing directory. The folder will contain the catalog, the models and a sibling staging folder. For separate catalog and data disks use [manual configuration](#configure-and-adopt-storage).
+When you launch `modelprepper` with no arguments in an interactive terminal and the default config is absent, the same preview opens automatically. Run `modelprepper setup` to inspect local storage without contacting a publisher or writing files. The default folder is ModelPrepper under your home directory. For a different disk, confirm that it is mounted, then choose a new or empty folder directly under an existing directory. The folder will contain the catalog, the models and a sibling staging folder. For separate catalog and data disks use [manual configuration](#configure-and-adopt-storage).
 
 ```text
 modelprepper setup --root my-vault --budget 400GB
@@ -20,7 +20,7 @@ modelprepper status
 
 The preview suggests half of free space after the reserve, rounded down to whole GB or MB and capped at 500 GB. Choose a smaller budget on a smaller disk. `--reserve` changes the default 20 GB to keep free. The storage limit applies to preserved payload. Temporary downloads and publication require extra space. No space is preallocated.
 
-Use the same arguments to create the vault, including an explicit budget. The program checks the disk again. `--yes` creates an empty vault and config only. It never authorizes a model, schedules a task or tests a runtime. Use `settings` to inspect the weekly transfer cap before approving anything. If config creation succeeded but initialization stopped, check the disk and run `init` with the saved config.
+Keep the same `--root`, `--reserve` and `--config` options you used for the preview. Set the budget once and append `--yes` to create the vault. The program checks the disk again. `--yes` creates an empty vault and config only. It never authorizes a model, schedules a task or tests a runtime. Use `settings` to inspect the weekly transfer cap before approving anything. If config creation succeeded but initialization stopped, check the disk and run `init` with the saved config.
 
 ## Configure and adopt storage
 

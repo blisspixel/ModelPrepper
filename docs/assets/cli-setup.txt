@@ -1,8 +1,8 @@
 preview  no files written
-  models  /var/tmp/modelprepper-demo-FZsNa2/vault/models
-  catalog  /var/tmp/modelprepper-demo-FZsNa2/vault/catalog
-  downloads  /var/tmp/modelprepper-demo-FZsNa2/vault/modelprepper-stage
-  config  /var/tmp/modelprepper-demo-FZsNa2/config.toml
+  models  /var/tmp/modelprepper-demo-1Qn96x/vault/models
+  catalog  /var/tmp/modelprepper-demo-1Qn96x/vault/catalog
+  downloads  /var/tmp/modelprepper-demo-1Qn96x/vault/modelprepper-stage
+  config  /var/tmp/modelprepper-demo-1Qn96x/config.toml
   disk free  4.3 GB (4.0 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
@@ -11,4 +11,6 @@ preview  no files written
   Downloads need extra temporary space and separate approval.
   No models downloaded. No scheduled checks enabled.
   Check licenses and local rules before downloading or sharing.
-next: repeat setup with --budget 1GB --yes to create the vault
+Run modelprepper setup again. Keep any --root, --config and --reserve options.
+Add these flags.
+next: --budget 1GB --yes

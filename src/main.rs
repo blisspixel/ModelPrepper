@@ -8,7 +8,18 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     // The Rust runtime ignores SIGPIPE. A closed stdout is a clean exit, not a panic.
-    let cli = match Cli::try_parse() {
+    let parsed = if std::env::args_os().len() == 1
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && io::stderr().is_terminal()
+        && std::fs::symlink_metadata(modelprepper::settings::default_config_path())
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    {
+        Cli::try_parse_from(["modelprepper", "setup"])
+    } else {
+        Cli::try_parse()
+    };
+    let cli = match parsed {
         Ok(cli) => cli,
         Err(error) => return clap_exit(error),
     };
@@ -24,6 +35,10 @@ fn main() -> ExitCode {
     let pretty = cli.pretty || stdout_tty;
     let err_pretty = cli.pretty || stderr_tty;
     let force_json = cli.json;
+    let setup = matches!(
+        &cli.command,
+        modelprepper::cli::Command::Setup(modelprepper::cli::SetupCommand::Setup { .. })
+    );
     let error_color = color_enabled(cli.color, stderr_tty);
     match execute_in(cli, view) {
         Ok(CommandOutput::Json(output)) => {
@@ -42,7 +57,12 @@ fn main() -> ExitCode {
                     _ => ExitCode::FAILURE,
                 }
             } else {
-                let text = app_error_text(&error, error_color, terminal_columns());
+                let render = if setup {
+                    modelprepper::cli::setup_error_text
+                } else {
+                    app_error_text
+                };
+                let text = render(&error, error_color, terminal_columns());
                 match writeln!(io::stderr().lock(), "{text}") {
                     Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
                     _ => ExitCode::FAILURE,

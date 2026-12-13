@@ -111,9 +111,14 @@ pub fn parse_size(input: &str, allow_unlimited: bool) -> Result<u64> {
 
 /// A short human size: `400 GB`, `1.5 TB`, `unlimited`.
 pub fn format_size(bytes: u64) -> String {
-    if bytes >= UNLIMITED {
-        return "unlimited".into();
+    if bytes == UNLIMITED {
+        "unlimited".into()
+    } else {
+        finite_size(bytes)
     }
+}
+
+fn finite_size(bytes: u64) -> String {
     const UNITS: [(u64, &str); 5] = [
         (1_000_000_000_000_000, "PB"),
         (1_000_000_000_000, "TB"),
@@ -136,8 +141,8 @@ pub fn format_size(bytes: u64) -> String {
 
 /// The exact text written to the config file: a whole unit when exact, otherwise bytes.
 pub(crate) fn exact_size(bytes: u64) -> Option<String> {
-    if bytes >= UNLIMITED {
-        return Some("unlimited".into());
+    if bytes > UNLIMITED {
+        return None;
     }
     [
         (1_000_000_000_000, "TB"),
@@ -213,7 +218,11 @@ pub mod size_or_unlimited {
         value: &u64,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        size::write(value, serializer)
+        if *value == UNLIMITED {
+            serializer.serialize_str("unlimited")
+        } else {
+            size::write(value, serializer)
+        }
     }
 }
 
@@ -348,10 +357,10 @@ pub fn view(config_path: &Path, located: &Config, stored_bytes: Option<u64>) -> 
     let quota = match stored_bytes {
         Some(used) => format!(
             "{} ({} used)",
-            format_size(located.storage.max_stored_bytes),
-            format_size(used)
+            finite_size(located.storage.max_stored_bytes),
+            finite_size(used)
         ),
-        None => format_size(located.storage.max_stored_bytes),
+        None => finite_size(located.storage.max_stored_bytes),
     };
     let watched: Vec<String> = located
         .watches
@@ -379,15 +388,15 @@ pub fn view(config_path: &Path, located: &Config, stored_bytes: Option<u64>) -> 
             key: Some("quota"),
             label: "quota",
             value: quota,
-            default: Some(format_size(defaults.storage.max_stored_bytes)),
+            default: Some(finite_size(defaults.storage.max_stored_bytes)),
             note: Some("most space saved copies may use on this disk".into()),
         },
         Setting {
             group: "Storage",
             key: Some("keep-free"),
             label: "keep free",
-            value: format_size(located.storage.min_free_bytes),
-            default: Some(format_size(defaults.storage.min_free_bytes)),
+            value: finite_size(located.storage.min_free_bytes),
+            default: Some(finite_size(defaults.storage.min_free_bytes)),
             note: Some("downloads stop before the disk has less free space than this".into()),
         },
         Setting {
@@ -526,11 +535,22 @@ pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
                     "this setting must be above zero",
                 ));
             }
-            let literal = exact_size(bytes).map_or_else(
-                || bytes.to_string(),
-                |text| toml::Value::String(text).to_string(),
-            );
-            (literal, format_size(bytes))
+            let literal = if unlimited && bytes == UNLIMITED {
+                "\"unlimited\"".into()
+            } else {
+                exact_size(bytes).map_or_else(
+                    || bytes.to_string(),
+                    |text| toml::Value::String(text).to_string(),
+                )
+            };
+            (
+                literal,
+                if unlimited {
+                    format_size(bytes)
+                } else {
+                    finite_size(bytes)
+                },
+            )
         }
         Kind::Frequency => {
             let frequency = crate::schedule::Frequency::parse(raw)?;
@@ -558,8 +578,8 @@ pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
         }
     };
     let previous = match key.field {
-        "max_stored_bytes" => format_size(before.storage.max_stored_bytes),
-        "min_free_bytes" => format_size(before.storage.min_free_bytes),
+        "max_stored_bytes" => finite_size(before.storage.max_stored_bytes),
+        "min_free_bytes" => finite_size(before.storage.min_free_bytes),
         "max_transfer_bytes_per_period" => {
             format_size(before.transfer.max_transfer_bytes_per_period)
         }
@@ -752,6 +772,24 @@ mod tests {
         assert_eq!(format_size(999), "999 B");
         assert_eq!(exact_size(5_000_000_000_000).as_deref(), Some("5 TB"));
         assert_eq!(exact_size(61_079_793_662), None);
+    }
+
+    #[test]
+    fn large_storage_values_round_trip_without_becoming_an_unlimited_weekly_cap() {
+        let mut config = Config::default_for("catalog".into(), "models".into());
+        config.storage.max_stored_bytes = UNLIMITED;
+        config.storage.min_free_bytes = UNLIMITED + 1;
+        config.transfer.max_transfer_bytes_per_period = UNLIMITED;
+        let toml = toml::to_string_pretty(&config).unwrap();
+        let restored = Config::parse(&toml).unwrap();
+        assert_eq!(restored.storage.max_stored_bytes, UNLIMITED);
+        assert_eq!(restored.storage.min_free_bytes, UNLIMITED + 1);
+        assert!(toml.contains("max_transfer_bytes_per_period = \"unlimited\""));
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, toml).unwrap();
+        assert_ne!(set(&path, "quota", "1000PB").unwrap().value, "unlimited");
+        assert!(set(&path, "quota", "unlimited").is_err());
     }
 
     #[test]

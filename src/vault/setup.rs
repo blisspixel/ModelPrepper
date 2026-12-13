@@ -94,6 +94,12 @@ pub fn setup(
             "choose a --config file outside the new vault folder",
         ));
     }
+    if root.try_exists().map_err(io)? && !root.is_dir() {
+        return Err(Error::new(
+            "invalid_setup_root",
+            "--root must name a directory, not an existing file",
+        ));
+    }
     let mut config = Config::default_for(root.join("catalog"), root.join("models"));
     super::validate_locations(&config)?;
     only_entries(&root, &[])?;
@@ -111,6 +117,12 @@ pub fn setup(
     }
     filesystem::admit(probe, Purpose::Catalog)?;
     let available = fs4::available_space(probe).map_err(io)?;
+    if create && budget.is_none() {
+        return Err(Error::new(
+            "budget_required",
+            "confirm the storage limit with --budget before using --yes",
+        ));
+    }
     let parse = |value: &str| crate::settings::parse_size(value, false);
     let reserve = reserve
         .map(parse)
@@ -141,12 +153,6 @@ pub fn setup(
     config.storage.min_free_bytes = reserve;
     config.validate()?;
     let vault_id = if create {
-        if budget.is_none() {
-            return Err(Error::new(
-                "budget_required",
-                "confirm the storage limit with --budget before using --yes",
-            ));
-        }
         store(&output, &config)?;
         Some(
             super::initialize(&config)

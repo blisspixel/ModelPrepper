@@ -1,6 +1,6 @@
 # Roadmap
 
-The [v0.5.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.5.0) creates an empty vault, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+The [v0.5.1 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.5.1) creates an empty vault, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
 
 ## Delivery sequence after the local intake fixes
 
