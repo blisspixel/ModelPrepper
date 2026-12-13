@@ -14,6 +14,9 @@ pub fn columns() -> usize {
         .ok()
         .and_then(|value| value.parse().ok())
         .filter(|width| (40..=500).contains(width))
+        .or_else(|| {
+            terminal_size::terminal_size().map(|(width, _)| usize::from(width.0).clamp(40, 500))
+        })
         .unwrap_or(80)
 }
 
@@ -676,7 +679,12 @@ fn revision_label(revision: &str) -> String {
     }
 }
 
-pub fn render_setup(plan: &crate::vault::Setup, color: bool, columns: usize) -> String {
+pub fn render_setup(
+    plan: &crate::vault::Setup,
+    color: bool,
+    columns: usize,
+    default_location: bool,
+) -> String {
     let created = plan.vault_id.is_some();
     let mut lines = vec![
         if created {
@@ -700,9 +708,9 @@ pub fn render_setup(plan: &crate::vault::Setup, color: bool, columns: usize) -> 
     ];
     let width = columns.saturating_sub(2);
     for note in [
-        "Downloads need extra temporary space and separate approval.",
-        "No models downloaded. No scheduled checks enabled.",
-        "Check licenses and local rules before downloading or sharing.",
+        "Transfers need approval and extra disk space.",
+        "No downloads or scheduled checks.",
+        "Check licenses and local rules before sharing.",
     ] {
         lines.extend(
             wrap_words(note, width)
@@ -717,12 +725,17 @@ pub fn render_setup(plan: &crate::vault::Setup, color: bool, columns: usize) -> 
         let amount = crate::settings::exact_size(plan.budget_bytes)
             .map(|s| s.replace(' ', ""))
             .unwrap_or_else(|| plan.budget_bytes.to_string());
-        lines.extend(wrap_words("Run modelprepper setup again. Keep any --root, --config and --reserve options. Add these flags.",columns));
-        lines.push(next_line(
-            color,
-            columns,
-            &format!("--budget {amount} --yes"),
-        ));
+        let flags = format!("--budget {amount} --yes");
+        let command = format!("modelprepper setup {flags}");
+        if default_location && command.len() <= columns {
+            lines.push("To create this empty vault, run".into());
+            lines.push(paint(color, CYAN, &command));
+        } else {
+            // Never interpolate user-controlled paths into a shell command or
+            // suggest a default destination after previewing a different one.
+            lines.extend(wrap_words("Repeat modelprepper setup with the same --root, --config and --reserve options. Use these flags",columns));
+            lines.push(paint(color, CYAN, &flags));
+        }
     }
     lines.join("\n")
 }
@@ -2843,6 +2856,31 @@ mod tests {
             serde_json::to_value(&report).unwrap()["excluded"][499],
             "onnx/499.bin"
         );
+    }
+
+    #[test]
+    fn compact_default_setup_keeps_the_whole_command_and_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let plan = crate::vault::setup(
+            &home.join("config.toml"),
+            Some(&home.join("vault")),
+            Some("2MB"),
+            Some("1MB"),
+            false,
+        )
+        .unwrap();
+        let text = render_setup(&plan, false, 50, true);
+        assert!(text.lines().count() <= 15, "{text}");
+        assert!(
+            text.lines().all(|line| line.chars().count() <= 50),
+            "{text}"
+        );
+        assert_eq!(
+            text.lines().last(),
+            Some("modelprepper setup --budget 2MB --yes")
+        );
+        assert!(text.contains("Transfers need approval and extra disk space."));
     }
 
     #[test]

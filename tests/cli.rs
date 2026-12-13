@@ -1436,6 +1436,44 @@ fn setup_never_follows_redirected_roots_or_config_parents() {
 }
 
 #[test]
+fn default_setup_has_a_runnable_confirmation_on_a_short_terminal() {
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("MODELPREPPER_CONFIG", home.join("config.toml"))
+            .env("MODELPREPPER_TEXT", "1")
+            .env("COLUMNS", "50")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = run(&["setup", "--budget", "2MB"]);
+    if !output.status.success() {
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("insufficient_space"),
+            "{output:?}"
+        );
+        assert!(!home.join("config.toml").exists());
+        assert!(fs4::available_space(&home).unwrap() < 20_010_000_000);
+    } else {
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.lines().count() <= 15 && text.lines().all(|l| l.chars().count() <= 50),
+            "{text}"
+        );
+        let command = text.lines().last().unwrap();
+        assert_eq!(command, "modelprepper setup --budget 2MB --yes");
+        assert!(!home.join("config.toml").exists());
+        let result = run(&command.split_whitespace().skip(1).collect::<Vec<_>>());
+        assert!(result.status.success(), "{result:?}");
+        assert!(home.join("config.toml").is_file());
+    }
+}
+
+#[test]
 fn setup_in_a_small_terminal_keeps_the_budget_and_next_step_intact() {
     let temp = TempDir::new().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
@@ -1461,6 +1499,7 @@ fn setup_in_a_small_terminal_keeps_the_budget_and_next_step_intact() {
         assert!(text.contains(phrase), "{text}");
     }
     assert!(text.lines().all(|l| l.chars().count() <= 40), "{text}");
+    assert!(!text.contains("modelprepper setup --budget"));
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     let hint = modelprepper::cli::setup_error_text(
         &modelprepper::Error::new("insufficient_space", "low space"),
