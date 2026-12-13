@@ -1946,6 +1946,7 @@ dependencies = [
  "sha2",
  "socket2",
  "tempfile",
+ "terminal_size",
  "toml",
  "ureq",
  "url",

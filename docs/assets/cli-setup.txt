@@ -1,16 +1,16 @@
 preview  no files written
-  models  /var/tmp/modelprepper-demo-9WspSb/vault/models
-  catalog  /var/tmp/modelprepper-demo-9WspSb/vault/catalog
-  downloads  /var/tmp/modelprepper-demo-9WspSb/vault/modelprepper-stage
-  config  /var/tmp/modelprepper-demo-9WspSb/config.toml
+  models  /var/tmp/modelprepper-demo-PwvccU/vault/models
+  catalog  /var/tmp/modelprepper-demo-PwvccU/vault/catalog
+  downloads  /var/tmp/modelprepper-demo-PwvccU/vault/modelprepper-stage
+  config  /var/tmp/modelprepper-demo-PwvccU/config.toml
   disk free  4.3 GB (4.0 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
   weekly limit  5.0 TB (4.5 TiB)
   network route  direct
-  Downloads need extra temporary space and separate approval.
-  No models downloaded. No scheduled checks enabled.
-  Check licenses and local rules before downloading or sharing.
-Run modelprepper setup again. Keep any --root, --config and --reserve options.
-Add these flags.
-next: --budget 1GB --yes
+  Transfers need approval and extra disk space.
+  No downloads or scheduled checks.
+  Check licenses and local rules before sharing.
+Repeat modelprepper setup with the same --root, --config and --reserve options.
+Use these flags
+--budget 1GB --yes

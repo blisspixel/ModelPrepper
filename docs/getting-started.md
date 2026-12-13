@@ -18,6 +18,8 @@ modelprepper setup --root my-vault --budget 400GB --yes
 modelprepper status
 ```
 
+With the default locations and reserve, the preview prints a complete confirmation command when it fits the terminal. If you chose custom paths or a reserve, repeat the original command with the displayed budget and confirmation flags. Keep your original folder and config arguments.
+
 The preview suggests half of free space after the reserve, rounded down to whole GB or MB and capped at 500 GB. Choose a smaller budget on a smaller disk. `--reserve` changes the default 20 GB to keep free. The storage limit applies to preserved payload. Temporary downloads and publication require extra space. No space is preallocated.
 
 Keep the same `--root`, `--reserve` and `--config` options you used for the preview. Set the budget once and append `--yes` to create the vault. The program checks the disk again. `--yes` creates an empty vault and config only. It never authorizes a model, schedules a task or tests a runtime. Use `settings` to inspect the weekly transfer cap before approving anything. If config creation succeeded but initialization stopped, check the disk and run `init` with the saved config.

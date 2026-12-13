@@ -801,7 +801,14 @@ pub(crate) fn execute_with(
                 yes,
             )?;
             show(&view, &report, true, |report| {
-                crate::present::render_setup(report, view.color, view.columns)
+                crate::present::render_setup(
+                    report,
+                    view.color,
+                    view.columns,
+                    root.is_none()
+                        && reserve.is_none()
+                        && config == crate::settings::default_config_path(),
+                )
             })
         }
         Command::Setup(SetupCommand::Init { config }) => {
