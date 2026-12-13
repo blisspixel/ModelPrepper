@@ -156,6 +156,10 @@ pub fn package(binary: &Path, version: &str, output: &Path) -> Result<(PathBuf, 
         ])
         .map_err(io("archive"))?
     };
+    write_asset(output, name, &bytes)
+}
+
+pub(crate) fn write_asset(output: &Path, name: String, bytes: &[u8]) -> Result<(PathBuf, String)> {
     fs::create_dir_all(output).map_err(io(output.display()))?;
     let archive = output.join(&name);
     // Exclusive creation never replaces bytes under an existing asset name.
@@ -170,12 +174,12 @@ pub fn package(binary: &Path, version: &str, output: &Path) -> Result<(PathBuf, 
                 format!("{}: {error}", archive.display())
             }
         })?;
-    file.write_all(&bytes).map_err(io(archive.display()))?;
+    file.write_all(bytes).map_err(io(archive.display()))?;
     file.sync_all().map_err(io(archive.display()))?;
-    let digest = sha256(&bytes);
+    let digest = sha256(bytes);
     for (manifest_name, hex_len, value) in [
         ("SHA256SUMS", 64, digest.clone()),
-        ("SHA512SUMS", 128, sha512(&bytes)),
+        ("SHA512SUMS", 128, sha512(bytes)),
     ] {
         let manifest = output.join(manifest_name);
         let mut entries = if manifest.exists() {

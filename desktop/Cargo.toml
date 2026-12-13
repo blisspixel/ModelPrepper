@@ -1,6 +1,6 @@
 [package]
 name = "modelprepper-desktop"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -9,7 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
-modelprepper = { path = "..", version = "0.6.0" }
+modelprepper = { path = "..", version = "0.7.0" }
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "glow", "wayland", "x11"] }
 
 [lints.rust]

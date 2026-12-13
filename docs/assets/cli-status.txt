@@ -1,6 +1,6 @@
-ready  vault 3009466c
+ready  vault 85ed3e1a
   network route  direct
   primary  mounted  tmpfs  4.3 GB (4.0 GiB) free
-  path  /var/tmp/modelprepper-demo-PwvccU/vault/models
+  path  /var/tmp/modelprepper-demo-ttLP4q/vault/models
   preserved  none yet
 next: modelprepper add <org/model>
