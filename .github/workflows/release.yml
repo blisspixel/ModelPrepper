@@ -191,8 +191,12 @@ jobs:
           $process = Start-Process -FilePath ./desktop-check/modelprepper-desktop.exe -ArgumentList "--check-version", $version -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "Desktop version check failed" }
           $env:MODELPREPPER_CONFIG = "$env:RUNNER_TEMP/desktop-smoke/config.toml"
-          $window = Start-Process -FilePath ./desktop-check/modelprepper-desktop.exe -ArgumentList "--smoke-test" -PassThru
-          if (-not $window.WaitForExit(60000) -or $window.ExitCode -ne 0) { throw "Desktop window check failed" }
+          $log = "$env:RUNNER_TEMP/desktop-stderr.txt"
+          $window = Start-Process -FilePath ./desktop-check/modelprepper-desktop.exe -ArgumentList "--smoke-test" -PassThru -RedirectStandardError $log
+          if (-not $window.WaitForExit(60000)) { throw "Desktop window timed out" }
+          $window.WaitForExit()
+          Get-Content -LiteralPath $log
+          if ($window.ExitCode -ne 0) { throw "Desktop window failed with exit code $($window.ExitCode)" }
       - name: Test the extracted macOS bundle and Linux application
         if: runner.os != 'Windows'
         shell: bash

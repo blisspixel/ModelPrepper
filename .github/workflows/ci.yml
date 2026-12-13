@@ -110,6 +110,18 @@ jobs:
           MODELPREPPER_CONFIG: ${{ runner.temp }}/desktop-smoke/config.toml
         run: timeout 60s xvfb-run -a target/debug/modelprepper-desktop --smoke-test
 
+      - name: Launch and close the Windows desktop application
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:MODELPREPPER_CONFIG = "$env:RUNNER_TEMP/desktop-smoke/config.toml"
+          $log = "$env:RUNNER_TEMP/desktop-stderr.txt"
+          $window = Start-Process -FilePath ./target/debug/modelprepper-desktop.exe -ArgumentList "--smoke-test" -PassThru -RedirectStandardError $log
+          if (-not $window.WaitForExit(60000)) { throw "Desktop window timed out" }
+          $window.WaitForExit()
+          Get-Content -LiteralPath $log
+          if ($window.ExitCode -ne 0) { throw "Desktop window failed with exit code $($window.ExitCode)" }
+
   docs:
     name: Documentation (${{ matrix.os }})
     strategy:
