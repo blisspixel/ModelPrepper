@@ -1,5 +1,8 @@
 //! Saved decisions and fresh disk checks are separate observations.
-use crate::style::{bytes, card, note, row, title, warning};
+use crate::{
+    engine::{Operation, Reviewed},
+    style::{action, bytes, card, note, row, title, warning},
+};
 use eframe::egui::{Button, Ui};
 use modelprepper::{
     inventory::EvidenceStatus,
@@ -87,7 +90,10 @@ pub fn review(ui: &mut Ui, p: &Proposal) {
         };
         row(ui, "Saved decision", decision);
         if p.decision == Decision::Approved {
-            note(ui, "The transfer grant may have expired or changed.");
+            note(
+                ui,
+                "The vault checks the saved permission again before downloading.",
+            );
         }
         if !p.policy_current {
             warning(ui, "Vault policy has changed. Request a new review.");
@@ -103,6 +109,22 @@ pub fn review(ui: &mut Ui, p: &Proposal) {
         };
         row(ui, "License", &license.license_id);
         row(ui, "Evidence", evidence);
+        for item in &r.evidence {
+            ui.push_id((&p.plan_id, &item.path), |ui| {
+                ui.collapsing(format!("Read saved text from {}", item.path), |ui| {
+                    row(ui, "SHA-256", &item.sha256);
+                    note(
+                        ui,
+                        "Publisher text follows. Check separate terms and local rules before use.",
+                    );
+                    eframe::egui::ScrollArea::vertical()
+                        .max_height(240.)
+                        .show(ui, |ui| {
+                            ui.add(eframe::egui::Label::new(&item.text).wrap().selectable(true));
+                        });
+                });
+            });
+        }
         ui.push_id(("terms", &p.plan_id), |ui| {
             pages(
                 ui,
@@ -127,6 +149,175 @@ pub fn review(ui: &mut Ui, p: &Proposal) {
             });
         });
     });
+}
+
+// These gates only choose which confirmations to offer. The engine rechecks
+// the actual review, grant and destination when the user confirms.
+fn policy_clear(current: bool, blockers: &[Blocker]) -> bool {
+    current
+        && blockers
+            .iter()
+            .all(|b| *b == Blocker::TransferBackendUnqualified)
+}
+
+fn transfer_hold(p: &Reviewed) -> Option<&'static str> {
+    if !policy_clear(p.policy_current, &p.review.blockers) {
+        Some("Resolve the issues above and request a new review before downloading.")
+    } else if p.review.selected_files.is_empty() {
+        Some("Choose files to keep and request a new review.")
+    } else if p.destination_state != "mounted" || p.read_only {
+        Some("Reconnect the original disk with write access and reopen this review.")
+    } else if !matches!(p.route, "direct" | "proxy" | "socks5h") {
+        Some("Check your proxy settings and reopen this review.")
+    } else {
+        None
+    }
+}
+
+fn offered(decision: Decision, held: bool, op: Operation) -> bool {
+    match op {
+        Operation::Reject => decision != Decision::Rejected,
+        Operation::Approve => decision != Decision::Rejected && !held,
+        Operation::Fetch => decision == Decision::Approved && !held,
+    }
+}
+
+fn location(ui: &mut Ui, p: &Reviewed) {
+    row(ui, "Models", &p.destination.display().to_string());
+    row(ui, "Temporary files", &p.staging.display().to_string());
+    row(ui, "Storage limit", &bytes(p.storage_limit));
+    row(
+        ui,
+        "Weekly limit",
+        &modelprepper::settings::format_size(p.weekly_limit),
+    );
+    row(ui, "Network route", p.route);
+}
+
+pub fn controls(ui: &mut Ui, p: &Reviewed) -> Option<Operation> {
+    if p.decision == Decision::Rejected {
+        note(ui, "Rejection is final for this exact review.");
+        return None;
+    }
+    let hold = transfer_hold(p);
+    let mut next = None;
+    card(ui, |ui| {
+        ui.strong("Current settings");
+        location(ui, p);
+        if let Some(reason) = hold {
+            warning(ui, reason);
+        } else if p.decision == Decision::Approved {
+            note(
+                ui,
+                "If connection limits changed, refresh approval before retrying.",
+            );
+        } else {
+            note(
+                ui,
+                "Approval lets the command line and matching watches download these files.",
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (op, label) in [
+                (Operation::Fetch, "Download..."),
+                (
+                    Operation::Approve,
+                    if p.decision == Decision::Approved {
+                        "Refresh approval..."
+                    } else {
+                        "Approve..."
+                    },
+                ),
+                (Operation::Reject, "Reject..."),
+            ] {
+                if offered(p.decision, hold.is_some(), op) {
+                    let primary = op == Operation::Fetch
+                        || (op == Operation::Approve && p.decision == Decision::Pending);
+                    let clicked = if primary {
+                        action(ui, label)
+                    } else {
+                        ui.button(label).clicked()
+                    };
+                    if clicked {
+                        next = Some(op);
+                    }
+                }
+            }
+        });
+    });
+    next
+}
+
+pub fn confirm(ui: &mut Ui, p: &Reviewed, op: Operation) -> bool {
+    if !offered(p.decision, transfer_hold(p).is_some(), op) {
+        warning(ui, "This action is unavailable. Reopen the saved review.");
+        return false;
+    }
+    let (heading, button) = match op {
+        Operation::Approve if p.decision == Decision::Approved => {
+            ("Refresh approval?", "Refresh approval")
+        }
+        Operation::Approve => ("Allow transfers for this review?", "Approve transfers"),
+        Operation::Reject => ("Reject this review permanently?", "Reject permanently"),
+        Operation::Fetch => ("Download the approved files?", "Start download"),
+    };
+    title(ui, heading);
+    let r = &p.review;
+    card(ui, |ui| {
+        ui.strong(&r.inventory.source.repo_id);
+        row(ui, "Commit", &r.inventory.source.resolved_revision);
+        row(ui, "Plan", &p.plan_id);
+        row(
+            ui,
+            "File profile",
+            p.profile
+                .as_deref()
+                .unwrap_or("Unknown under the current policy"),
+        );
+        for file in &r.selection {
+            row(ui, "GGUF selection", file);
+        }
+        row(ui, "Vault ID", &r.vault_id);
+        row(ui, "Disk", &r.volume_label);
+        row(ui, "Disk ID", &r.volume_id);
+        row(ui, "License", &r.inventory.license.license_id);
+        row(ui, "Files selected", &r.selected_files.len().to_string());
+        let mut size = bytes(r.payload_bytes);
+        if r.payload_bytes >= 1000 {
+            size.push_str(&format!(" ({} bytes)", r.payload_bytes));
+        }
+        row(ui, "Selected size", &size);
+        if op != Operation::Reject {
+            location(ui, p);
+            row(ui, "Keep free", &bytes(r.min_free_bytes));
+            note(
+                ui,
+                "Downloads require extra temporary space. Total space and network usage can exceed the selected file size.",
+            );
+        }
+    });
+    match op {
+        Operation::Approve => {
+            warning(
+                ui,
+                "This gives the desktop app, command line and matching watches permission to download this exact selection. A watch can use it while this window is closed.",
+            );
+            note(
+                ui,
+                "Approval alone starts no download and creates no schedule. Check the license, notices and publisher terms before approving.",
+            );
+        }
+        Operation::Reject => warning(
+            ui,
+            "Rejection is final for this plan. It removes any saved permission for future downloads. Existing preserved copies stay on disk.",
+        ),
+        Operation::Fetch => warning(
+            ui,
+            "This can contact Hugging Face and its download hosts using the route shown above. The app will check the grant, reuse verified work and verify the selected files before publication.",
+        ),
+    }
+    ui.push_id(("confirm", &p.plan_id, button), |ui| action(ui, button))
+        .inner
 }
 
 pub fn verified(ui: &mut Ui, v: &SealedVerification) {
@@ -182,8 +373,30 @@ mod tests {
 
     #[test]
     fn historical_marker_does_not_present_a_policy_block() {
-        assert!(guidance(Blocker::TransferBackendUnqualified).is_none());
+        let marker = Blocker::TransferBackendUnqualified;
+        assert!(guidance(marker).is_none());
         assert!(guidance(Blocker::LicenseNotAllowed).is_some());
+        assert!(policy_clear(true, &[marker]));
+        assert!(!policy_clear(false, &[marker]));
+        assert!(!policy_clear(true, &[marker, Blocker::LicenseNotAllowed]));
+    }
+
+    #[test]
+    fn only_approved_reviews_can_offer_downloads_and_rejection_is_final() {
+        use Decision::*;
+        use Operation::*;
+        assert!(offered(Pending, false, Approve));
+        assert!(!offered(Pending, false, Fetch));
+        assert!(offered(Approved, false, Fetch));
+        assert!(offered(Approved, false, Approve));
+        for decision in [Pending, Approved] {
+            assert!(!offered(decision, true, Approve));
+            assert!(!offered(decision, true, Fetch));
+            assert!(offered(decision, true, Reject));
+        }
+        for op in [Approve, Fetch, Reject] {
+            assert!(!offered(Rejected, false, op));
+        }
     }
 
     #[test]

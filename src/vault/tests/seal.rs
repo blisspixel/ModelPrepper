@@ -409,6 +409,116 @@ fn fetch_seals_one_granted_revision_and_does_not_claim_a_load() {
 }
 
 #[test]
+fn progress_pauses_before_requests_and_sealing_then_resumes_the_same_charge() {
+    let (_dir, config, stage) = setup();
+    let proposal = granted(&config);
+    let plan = &proposal.plan_id;
+    let total = proposal.review.payload_bytes;
+    let split = LICENSE.len().div_ceil(2);
+    let chunk = |start: usize, end: usize| {
+        let range = format!(
+            "Content-Range: bytes {start}-{}/{}\r\n",
+            end - 1,
+            LICENSE.len()
+        );
+        response(206, &range, &LICENSE[start..end])
+    };
+    let first = chunk(0, split);
+    // One byte is read on the interrupted attempt but none is committed.
+    let truncated = first[..first.len() - split + 1].to_vec();
+    let mut responses = vec![truncated, first, chunk(split, LICENSE.len())];
+    responses.extend(bodies().iter().skip(1).map(|(_, body, _)| ranged(body)));
+    let server = Server::new(responses);
+    let origin = server.origin.clone();
+    let http = crate::http::Http::fixture(&origin);
+    let io = watch::WatchIo {
+        now: 1_794_139_200,
+        segment_bytes: split as u64,
+        ..fetch_io(&http, &origin, kernel(), None).unwrap()
+    };
+    let pause_at = |boundary| {
+        let mut checkpoints = Vec::new();
+        let error = fetch_in_period_with_progress(&config, plan, &stage, &io, |done, size| {
+            assert_eq!(size, total);
+            checkpoints.push(done);
+            done < boundary
+        })
+        .unwrap_err();
+        assert_eq!(error.code, "transfer_paused");
+        assert!(stage.join(plan).is_dir());
+        assert!(!published(&config).exists());
+        assert_eq!(custody_count(&config), 0);
+        let session = RevisionStage::open(&stage.join(plan), &source(), &files()).unwrap();
+        assert_eq!(session.committed_bytes().unwrap(), boundary);
+        checkpoints
+    };
+    assert_eq!(pause_at(0), [0]);
+    assert_eq!(
+        crate::vault::status(&config)
+            .unwrap()
+            .payload_reads
+            .body_bytes,
+        0
+    );
+    assert_eq!(pause_at(split as u64), [0, 0, split as u64]);
+    let mut expected = vec![split as u64];
+    let mut committed = 0;
+    for (_, body, _) in bodies() {
+        committed += body.len() as u64;
+        expected.push(committed);
+    }
+    assert_eq!(pause_at(total), expected);
+    let requests = server.finish();
+    assert!(requests[2].contains(&format!("bytes={split}-{}", LICENSE.len() - 1)));
+    let reads = crate::vault::status(&config).unwrap().payload_reads;
+    assert_eq!(reads.body_bytes, total + 1);
+    assert_eq!(reads.unfinished_attempts, 0);
+
+    // The completed stage can be sealed without another request.
+    let mut events = Vec::new();
+    let seal = fetch_in_period_with_progress(&config, plan, &stage, &io, |done, size| {
+        events.push((done, size));
+        true
+    })
+    .unwrap();
+    assert_eq!(events, [(total, total)]);
+    assert_eq!(seal.size_bytes, total);
+    assert_eq!(custody_count(&config), 1);
+    assert!(!stage.join(plan).exists());
+    let catalog = open_catalog(&config, false).unwrap();
+    let charged: i64 = catalog
+        .db
+        .query_row(
+            "SELECT SUM(payload_bytes) FROM period_charges WHERE plan_id=?1",
+            [plan],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(u64::try_from(charged).unwrap(), total);
+}
+
+#[test]
+fn resume_rechecks_the_grant_before_progress_or_requests() {
+    let (_dir, mut config, stage) = setup();
+    let proposal = granted(&config);
+    let plan = &proposal.plan_id;
+    let server = Server::new(vec![ranged(LICENSE)]);
+    let http = crate::http::Http::fixture(&server.origin);
+    let io = fetch_io(&http, &server.origin, kernel(), None).unwrap();
+    let paused = fetch_in_period_with_progress(&config, plan, &stage, &io, |done, _| done == 0);
+    assert_eq!(paused.unwrap_err().code, "transfer_paused");
+    config.transfer.max_transfer_bytes_per_period += 1;
+    let retry = fetch_in_period_with_progress(&config, plan, &stage, &io, |_, _| {
+        panic!("a changed grant must stop the retry before a progress callback")
+    });
+    assert_eq!(retry.unwrap_err().code, "grant_dropped");
+    assert_eq!(server.finish().len(), 1);
+    let session = RevisionStage::open(&stage.join(plan), &source(), &files()).unwrap();
+    assert_eq!(session.committed_bytes().unwrap(), LICENSE.len() as u64);
+    assert_eq!(custody_count(&config), 0);
+}
+
+#[test]
 fn fetch_without_a_grant_does_not_open_a_stage() {
     let (_dir, config, stage) = setup();
     let proposal = save(&config);

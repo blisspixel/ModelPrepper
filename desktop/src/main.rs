@@ -4,9 +4,10 @@ mod details;
 mod engine;
 mod pages;
 mod style;
+mod transfer;
 
 use eframe::egui::{self, *};
-use engine::{Job, Report};
+use engine::{Job, Operation, Report, Reviewed};
 use modelprepper::vault;
 use pages::library;
 use std::{sync::mpsc, time::Duration};
@@ -50,6 +51,7 @@ type ResultMessage = Result<Report, String>;
 struct Pending {
     receive: mpsc::Receiver<ResultMessage>,
     label: &'static str,
+    download: Option<(String, transfer::Progress)>,
 }
 
 #[derive(Default)]
@@ -69,6 +71,8 @@ enum Page {
     Start,
     Add,
     Report(Box<Report>),
+    Confirm(Box<Reviewed>, Operation),
+    Reopen(String, Operation),
 }
 
 #[derive(Default)]
@@ -109,6 +113,8 @@ impl Desktop {
             return;
         }
         let label = match &job {
+            Job::Act(_, Operation::Fetch) => "Downloading or recovering a copy",
+            Job::Act(_, _) => "Recording your decision",
             Job::Create(_) => "Creating the vault",
             Job::Verify { .. } => "Hashing files on disk. Large models can take a while.",
             Job::Review(_) => "Requesting evidence from Hugging Face",
@@ -120,16 +126,31 @@ impl Desktop {
             return;
         }
         let (send, receive) = mpsc::sync_channel(1);
+        let progress = transfer::Progress::default();
+        let download = match &job {
+            Job::Act(review, Operation::Fetch) => Some((
+                review.review.inventory.source.repo_id.clone(),
+                progress.clone(),
+            )),
+            _ => None,
+        };
         let wake = ctx.clone();
         match std::thread::Builder::new()
             .name("vault".into())
             .spawn(move || {
-                let _ = send.send(engine::run(&path, job));
+                let _ = send.send(engine::run(&path, job, move |done, total| {
+                    progress.checkpoint(done, total)
+                }));
                 wake.request_repaint();
             }) {
             Ok(_) => {
                 self.error = None;
-                self.pending = Some(Pending { receive, label });
+                self.pending = Some(Pending {
+                    receive,
+                    label,
+                    download,
+                });
+                self.scroll_id += 1;
             }
             Err(err) => self.error = Some(err.to_string()),
         }
@@ -159,7 +180,12 @@ impl Desktop {
                 self.navigate(Page::Report(Box::new(report)));
             }
             Err(error) => {
-                self.error = Some(error);
+                self.error = Some(
+                    error
+                        .strip_prefix("transfer_paused: ")
+                        .unwrap_or(&error)
+                        .to_owned(),
+                );
                 self.scroll_id += 1;
             }
         }
@@ -208,6 +234,9 @@ impl Desktop {
                                         ui.spinner();
                                         ui.label(pending.label);
                                     });
+                                    if let Some((model, progress)) = &pending.download {
+                                        progress.show(ui, model);
+                                    }
                                     note(ui, "Keep this window open until the operation finishes.");
                                 }
                                 if let Some(error) = &self.error {
@@ -219,9 +248,9 @@ impl Desktop {
                                         );
                                     }
                                 }
-                                ui.add_enabled_ui(!busy, |ui| {
+                                if !busy {
                                     submit = self.content(ui);
-                                });
+                                }
                                 ui.add_space(20.);
                             });
                     });
@@ -256,12 +285,52 @@ impl Desktop {
         }
         let mut go = None;
         match &self.page {
+            Page::Confirm(review, op) => {
+                if ui.button("Back to review").clicked() {
+                    go = Some(Proceed::Back);
+                }
+                if details::confirm(ui, review, *op) {
+                    go = Some(Proceed::Apply);
+                }
+            }
+            Page::Reopen(plan, op) => {
+                note(
+                    ui,
+                    "Reload the saved review to check the current decision before retrying.",
+                );
+                if *op == Operation::Fetch {
+                    note(
+                        ui,
+                        "A paused download keeps its checkpoints. Pausing here does not revoke approval for scheduled jobs.",
+                    );
+                }
+                if ui.button("Reload review").clicked() {
+                    submit = Some(Job::Show(plan.clone()));
+                }
+            }
             Page::Start => self.start(ui, &mut submit),
             Page::Add => self.add(ui, &mut submit),
             Page::Report(report) => report_page(ui, report, &mut submit, &mut go),
         }
         if let Some(next) = go {
             match next {
+                Proceed::Confirm(op) => {
+                    if let Page::Report(report) = std::mem::take(&mut self.page)
+                        && let Report::Review(p) = *report
+                    {
+                        self.navigate(Page::Confirm(p, op));
+                    }
+                }
+                Proceed::Apply | Proceed::Back => {
+                    if let Page::Confirm(p, op) = std::mem::take(&mut self.page) {
+                        if matches!(next, Proceed::Back) {
+                            self.navigate(Page::Report(Box::new(Report::Review(p))));
+                        } else {
+                            self.navigate(Page::Reopen(p.plan_id.clone(), op));
+                            submit = Some(Job::Act(p, op));
+                        }
+                    }
+                }
                 Proceed::Add => self.navigate(Page::Add),
                 Proceed::Edit => self.navigate(Page::Start),
                 Proceed::Create | Proceed::Review => {
@@ -376,6 +445,7 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
                     card(ui, |ui| {
                         ui.strong(&item.repo_id);
                         row(ui, "Revision", &item.resolved_revision);
+                        row(ui, "Plan", &item.plan_id);
                         row(ui, "Selected files", &bytes(item.payload_bytes));
                         row(ui, "Decision", &format!("{:?}", item.decision));
                         if ui.button("Inspect review").clicked() {
@@ -390,12 +460,38 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
                 *submit = Some(Job::List(Some(next.clone())));
             }
         }
-        Report::Review(p) => details::review(ui, p),
+        Report::Review(p) => {
+            details::review(ui, p);
+            if let Some(op) = details::controls(ui, p) {
+                *go = Some(Proceed::Confirm(op));
+            }
+        }
+        Report::Sealed(seal) => {
+            title(ui, "Copy preserved");
+            card(ui, |ui| {
+                ui.strong(&seal.repo_id);
+                row(ui, "Commit", &seal.resolved_revision);
+                row(ui, "Files", &seal.file_count.to_string());
+                row(ui, "Payload", &bytes(seal.size_bytes));
+                row(ui, "Location", &seal.path.display().to_string());
+                row(ui, "Plan", &seal.plan_id);
+            });
+            note(
+                ui,
+                "The files match the publisher. Offline use still needs a runtime and a successful task.",
+            );
+            if action(ui, "View library") {
+                *submit = Some(Job::Open);
+            }
+        }
         Report::Verified(v) => details::verified(ui, v),
     }
 }
 
 enum Proceed {
+    Confirm(Operation),
+    Apply,
+    Back,
     Create,
     Edit,
     Review,

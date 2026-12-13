@@ -5,7 +5,17 @@ use modelprepper::{
     plan::digest,
     vault,
 };
-use std::{ops::Deref, path::Path};
+use std::{
+    ops::Deref,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Approve,
+    Reject,
+    Fetch,
+}
 
 pub enum Job {
     PreviewSetup {
@@ -23,6 +33,7 @@ pub enum Job {
     Review(Box<Intent>),
     List(Option<String>),
     Show(String),
+    Act(Box<Reviewed>, Operation),
     Verify {
         plan: String,
         volume: String,
@@ -33,9 +44,160 @@ pub enum Report {
     Setup(vault::Setup),
     Library(vault::Status),
     Preview(Box<Intent>),
-    Review(Box<vault::Proposal>),
+    Review(Box<Reviewed>),
+    Sealed(vault::Seal),
     List(vault::ProposalPage),
     Verified(vault::SealedVerification),
+}
+
+/// Display a saved decision alongside the current route and storage settings.
+/// The saved decision alone does not establish that a grant remains valid.
+pub struct Reviewed {
+    proposal: vault::Proposal,
+    pub route: &'static str,
+    pub profile: Option<String>,
+    pub destination: PathBuf,
+    pub destination_state: &'static str,
+    pub read_only: bool,
+    pub staging: PathBuf,
+    pub weekly_limit: u64,
+    pub storage_limit: u64,
+    configuration: String,
+    inherited_proxies: [Option<String>; 6],
+    catalog: PathBuf,
+}
+
+impl Deref for Reviewed {
+    type Target = vault::Proposal;
+
+    fn deref(&self) -> &Self::Target {
+        &self.proposal
+    }
+}
+
+fn review_changed() -> Error {
+    Error::new(
+        "review_changed",
+        "The review, decision or vault settings changed. Reopen the saved review and check the details.",
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Confirmation<'a> {
+    plan_id: &'a str,
+    decision: vault::Decision,
+    created_at: i64,
+    decided_at: Option<i64>,
+    policy_current: bool,
+    route: &'static str,
+    destination: &'a Path,
+    staging: &'a Path,
+    weekly_limit: u64,
+    storage_limit: u64,
+}
+
+impl Confirmation<'_> {
+    fn check(self, shown: Self, operation: Operation, writable: bool) -> modelprepper::Result<()> {
+        if self != shown {
+            return Err(review_changed());
+        }
+        // Removing permission needs neither a live network nor a writable model disk.
+        if operation == Operation::Reject {
+            return Ok(());
+        }
+        if !self.policy_current {
+            return Err(Error::new(
+                "stale_policy",
+                "Request a new review under the current vault policy.",
+            ));
+        }
+        if self.route == "blocked" {
+            return Err(Error::new(
+                "invalid_proxy",
+                "Check proxy settings before continuing.",
+            ));
+        }
+        if !writable {
+            return Err(Error::new(
+                "volume_unavailable",
+                "Connect the original destination disk and make sure it is writable.",
+            ));
+        }
+        if operation == Operation::Fetch && self.decision != vault::Decision::Approved {
+            return Err(Error::new(
+                "approval_required",
+                "Approve the saved review before downloading.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Reviewed {
+    fn new(config: &Config, text: &str, proposal: vault::Proposal) -> modelprepper::Result<Self> {
+        let status = vault::status(config)?;
+        let volume = status
+            .volumes
+            .into_iter()
+            .find(|volume| {
+                status.vault_id == proposal.review.vault_id
+                    && volume.label == proposal.review.volume_label
+                    && volume.volume_id == proposal.review.volume_id
+            })
+            .ok_or_else(review_changed)?;
+        let profile = proposal.review.files_profile.clone().or_else(|| {
+            proposal
+                .policy_current
+                .then(|| config.files.profile.clone())
+        });
+        Ok(Self {
+            proposal,
+            profile,
+            route: status.network_route,
+            destination: volume.path,
+            destination_state: volume.state,
+            read_only: volume.read_only,
+            staging: config.stage_dir(),
+            weekly_limit: config.transfer.max_transfer_bytes_per_period,
+            storage_limit: config.storage.max_stored_bytes,
+            configuration: digest(text.as_bytes()),
+            inherited_proxies: inherited_proxies(config),
+            catalog: config.catalog_path.clone(),
+        })
+    }
+
+    fn confirmation(&self) -> Confirmation<'_> {
+        Confirmation {
+            plan_id: &self.plan_id,
+            decision: self.decision,
+            created_at: self.created_at,
+            decided_at: self.decided_at,
+            policy_current: self.policy_current,
+            route: self.route,
+            destination: &self.destination,
+            staging: &self.staging,
+            weekly_limit: self.weekly_limit,
+            storage_limit: self.storage_limit,
+        }
+    }
+
+    fn check(&self, config: &Config, text: &str, operation: Operation) -> modelprepper::Result<()> {
+        if self.configuration != digest(text.as_bytes())
+            || self.inherited_proxies != inherited_proxies(config)
+            || self.catalog != config.catalog_path
+        {
+            return Err(review_changed());
+        }
+        // show_proposal binds the document digest to the plan and the catalog
+        // to its vault and volume. Decision metadata is outside that digest.
+        let proposal = vault::show_proposal(config, &self.plan_id)?;
+        let now = Self::new(config, text, proposal)?;
+        now.confirmation().check(
+            self.confirmation(),
+            operation,
+            now.destination_state == "mounted" && !now.read_only,
+        )
+    }
 }
 
 /// Only this module can construct the request used by the online review.
@@ -181,11 +343,19 @@ fn create(path: &Path, plan: &vault::Setup) -> modelprepper::Result<vault::Setup
     setup(true)
 }
 
-pub fn run(config_path: &Path, job: Job) -> Result<Report, String> {
-    execute(config_path, job).map_err(|error| error.to_string())
+pub fn run(
+    config_path: &Path,
+    job: Job,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> Result<Report, String> {
+    execute(config_path, job, progress).map_err(|error| error.to_string())
 }
 
-fn execute(path: &Path, job: Job) -> modelprepper::Result<Report> {
+fn execute(
+    path: &Path,
+    job: Job,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> modelprepper::Result<Report> {
     let load = || {
         let text = cli::read_text(path)?;
         let config = vault::locate(&Config::parse(&text)?, path)?;
@@ -227,12 +397,37 @@ fn execute(path: &Path, job: Job) -> modelprepper::Result<Report> {
             let files = checked_choice(&config, digest(text.as_bytes()), &intent)?;
             let proposal =
                 vault::propose(&config, &intent.repo_id, &intent.requested_revision, &files)?;
-            Ok(Report::Review(Box::new(proposal)))
+            Ok(Report::Review(Box::new(Reviewed::new(
+                &config, &text, proposal,
+            )?)))
         }
         Job::List(after) => vault::proposals(&load()?.0, after.as_deref(), 50).map(Report::List),
-        Job::Show(plan) => vault::show_proposal(&load()?.0, &plan)
-            .map(Box::new)
-            .map(Report::Review),
+        Job::Show(plan) => {
+            let (config, text) = load()?;
+            let proposal = vault::show_proposal(&config, &plan)?;
+            Ok(Report::Review(Box::new(Reviewed::new(
+                &config, &text, proposal,
+            )?)))
+        }
+        Job::Act(mut reviewed, operation) => {
+            let (config, text) = load()?;
+            reviewed.check(&config, &text, operation)?;
+            let decision = match operation {
+                Operation::Approve => vault::Decision::Approved,
+                Operation::Reject => vault::Decision::Rejected,
+                Operation::Fetch => {
+                    return vault::fetch_with_progress(
+                        &config,
+                        &reviewed.plan_id,
+                        &reviewed.staging,
+                        progress,
+                    )
+                    .map(Report::Sealed);
+                }
+            };
+            reviewed.proposal = vault::decide(&config, &reviewed.plan_id, decision)?;
+            Ok(Report::Review(reviewed))
+        }
         Job::Verify { plan, volume } => {
             vault::verify_sealed_on_volume(&load()?.0, &plan, Some(&volume)).map(Report::Verified)
         }
@@ -242,7 +437,121 @@ fn execute(path: &Path, job: Job) -> modelprepper::Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf};
+    use std::fs;
+
+    fn run(path: &Path, job: Job) -> Result<Report, String> {
+        super::run(path, job, |_, _| {
+            panic!("offline operation reached transfer progress")
+        })
+    }
+
+    fn approved() -> Confirmation<'static> {
+        Confirmation {
+            plan_id: "shown",
+            decision: vault::Decision::Approved,
+            created_at: 100,
+            decided_at: Some(200),
+            policy_current: true,
+            route: "direct",
+            destination: Path::new("models"),
+            staging: Path::new("downloads"),
+            weekly_limit: 500,
+            storage_limit: 1000,
+        }
+    }
+
+    #[test]
+    fn every_action_requires_the_displayed_review_and_decision() {
+        let shown = approved();
+        for now in [
+            Confirmation {
+                plan_id: "different",
+                ..shown
+            },
+            Confirmation {
+                decision: vault::Decision::Rejected,
+                ..shown
+            },
+            Confirmation {
+                decided_at: Some(201),
+                ..shown
+            },
+            Confirmation {
+                policy_current: false,
+                ..shown
+            },
+            Confirmation {
+                route: "socks5h",
+                ..shown
+            },
+            Confirmation {
+                destination: Path::new("other"),
+                ..shown
+            },
+            Confirmation {
+                staging: Path::new("other"),
+                ..shown
+            },
+            Confirmation {
+                weekly_limit: 501,
+                ..shown
+            },
+            Confirmation {
+                storage_limit: 1001,
+                ..shown
+            },
+        ] {
+            for op in [Operation::Approve, Operation::Reject, Operation::Fetch] {
+                assert_eq!(
+                    now.check(shown, op, true).unwrap_err().code,
+                    "review_changed"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejection_stays_available_offline_even_when_policy_is_stale() {
+        let shown = approved();
+        let stale = Confirmation {
+            policy_current: false,
+            ..shown
+        };
+        let blocked = Confirmation {
+            route: "blocked",
+            ..shown
+        };
+        let both = Confirmation {
+            route: "blocked",
+            ..stale
+        };
+        for now in [stale, blocked, both] {
+            now.check(now, Operation::Reject, false).unwrap();
+            for op in [Operation::Approve, Operation::Fetch] {
+                assert!(now.check(now, op, true).is_err());
+            }
+        }
+        let pending = Confirmation {
+            decision: vault::Decision::Pending,
+            decided_at: None,
+            ..shown
+        };
+        assert_eq!(
+            pending
+                .check(pending, Operation::Fetch, true)
+                .unwrap_err()
+                .code,
+            "approval_required"
+        );
+        pending.check(pending, Operation::Approve, true).unwrap();
+        for op in [Operation::Approve, Operation::Fetch] {
+            assert_eq!(
+                shown.check(shown, op, false).unwrap_err().code,
+                "volume_unavailable"
+            );
+            shown.check(shown, op, true).unwrap();
+        }
+    }
 
     fn setup(folder: &Path) -> (PathBuf, vault::Setup) {
         let folder = folder.canonicalize().unwrap();

@@ -13,6 +13,8 @@ Captures show the terminal text view: a verdict, the facts, and one next step. `
 
 The [desktop setup image](assets/desktop-setup.png) captures the real native window at 1080 by 760 on an isolated Linux Wayland display with a temporary home directory. It is separate from the CLI manifest. Recapture it after changing the setup view.
 
+The [verification result](assets/desktop-verify.png) shows an isolated 1100 by 740 Wayland session using the five-file seal fixture. After the initial match, the test replaced the seven-byte weight file with different bytes of the same length and ran verification again. The source and commit are synthetic. No publisher or inference service was involved.
+
 ## Regenerate
 
 ```text

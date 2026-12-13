@@ -51,6 +51,7 @@ fn failed_request_clears_busy_and_keeps_form_for_retry() {
     app.pending = Some(Pending {
         receive,
         label: "Busy",
+        download: None,
     });
     app.submit(&context, Job::Open);
     send.send(Err("disk unavailable".into())).unwrap();
