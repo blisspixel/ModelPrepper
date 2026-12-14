@@ -51,11 +51,21 @@ impl Desktop {
                             &mut f.budget,
                             "Suggest a limit",
                         );
-                        input(&mut cols[1], "Space to keep free", &mut f.reserve, "20GB");
+                        input(
+                            &mut cols[1],
+                            "Space to keep free",
+                            &mut f.reserve,
+                            "Automatic reserve",
+                        );
                     });
                 } else {
                     input(ui, "Storage limit", &mut f.budget, "Suggest a limit");
-                    input(ui, "Space to keep free", &mut f.reserve, "20GB");
+                    input(
+                        ui,
+                        "Space to keep free",
+                        &mut f.reserve,
+                        "Automatic reserve",
+                    );
                 }
                 note(
                     ui,
@@ -141,27 +151,14 @@ pub(super) fn library(
         let seed = repo
             .bytes()
             .fold(0u32, |n, b| n.wrapping_mul(31).wrapping_add(u32::from(b)));
-        let (accent, paper) = match seed % 4 {
-            1 => (
-                Color32::from_rgb(79, 90, 175),
-                Color32::from_rgb(236, 238, 255),
-            ),
-            2 => (
-                Color32::from_rgb(35, 102, 159),
-                Color32::from_rgb(228, 242, 255),
-            ),
-            3 => (
-                Color32::from_rgb(168, 85, 35),
-                Color32::from_rgb(255, 240, 223),
-            ),
-            _ => (GREEN, Color32::from_rgb(222, 245, 239)),
-        };
+        let accent = colors(ui).ink;
+        let paper = colors(ui).hover;
         let p = ui.painter();
         p.rect_filled(tile, 11, paper);
         let center = tile.center();
         let unit = size / 48.;
         let point = |x, y| center + vec2(x, y) * unit;
-        for (y, fill) in [(7., INK), (0., accent), (-7., accent)] {
+        for (y, fill) in [(7., colors(ui).muted), (0., accent), (-7., accent)] {
             p.add(Shape::convex_polygon(
                 vec![
                     point(-16., y),
@@ -179,7 +176,7 @@ pub(super) fn library(
             let y = -7. + shift * x * 0.5;
             p.line_segment(
                 [point(x - 2., y + shift), point(x + 2., y - shift)],
-                Stroke::new(1.6 * unit, Color32::WHITE),
+                Stroke::new(1.6 * unit, colors(ui).canvas),
             );
         }
     }
@@ -221,15 +218,19 @@ pub(super) fn library(
     ui.add_space(5.);
     let missing = status.summary.originals_without_backup;
     let metrics = [
-        ("Originals", status.summary.originals, INK),
-        ("Backup copies", status.summary.backup_copies, GREEN),
+        ("Originals", status.summary.originals, colors(ui).ink),
+        (
+            "Backup copies",
+            status.summary.backup_copies,
+            colors(ui).ink,
+        ),
         (
             "Without backup",
             missing,
             if missing > 0 {
-                Color32::from_rgb(155, 77, 13)
+                colors(ui).caution
             } else {
-                INK
+                colors(ui).ink
             },
         ),
     ];
@@ -269,16 +270,17 @@ pub(super) fn library(
             ),
         );
     }
-    for event in status.upstream.iter().filter(|e| e.open) {
+    if status.summary.open_alerts > 0 {
         warning(
             ui,
             &format!(
-                "{}   {}   Last checked {}",
-                event.repo_id,
-                event.kind.replace('_', " "),
-                event.last_seen
+                "Publisher alerts   {}. A publisher reported an access change. Keep your local copies.",
+                status.summary.open_alerts
             ),
         );
+        if ui.button("Review source alerts").clicked() {
+            *submit = Some(Job::Events);
+        }
     }
 
     if ui.available_width() >= 710. {
@@ -320,8 +322,12 @@ pub(super) fn library(
                 let ratio =
                     (used as f64 / status.summary.storage_limit_bytes.max(1) as f64).min(1.) as f32;
                 ui.scope(|ui| {
-                    ui.visuals_mut().extreme_bg_color = EDGE;
-                    ui.add(ProgressBar::new(ratio).desired_height(8.).fill(GREEN));
+                    ui.visuals_mut().extreme_bg_color = colors(ui).edge;
+                    ui.add(
+                        ProgressBar::new(ratio)
+                            .desired_height(8.)
+                            .fill(colors(ui).ink),
+                    );
                 });
             }
             for (index, volume) in status.volumes.iter().enumerate() {
@@ -332,17 +338,17 @@ pub(super) fn library(
                     ui.label(RichText::new(&volume.label).family(emphasis()));
                     let writable = volume.state == "mounted" && !volume.read_only;
                     let color = if writable {
-                        GREEN
+                        colors(ui).good
                     } else {
-                        Color32::from_rgb(144, 65, 9)
+                        colors(ui).caution
                     };
                     Frame::new()
                         .inner_margin(Margin::symmetric(7, 3))
                         .corner_radius(6)
                         .fill(if writable {
-                            Color32::from_rgb(222, 245, 239)
+                            colors(ui).good_fill
                         } else {
-                            Color32::from_rgb(255, 240, 214)
+                            colors(ui).caution_fill
                         })
                         .show(ui, |ui| {
                             ui.label(
@@ -405,6 +411,14 @@ pub(super) fn library(
                 "Configured frequency only. Timer status and next run are unknown.",
             );
             ui.separator();
+            ui.label(format!(
+                "Downloads   {}",
+                if status.summary.download_window_utc == "always" {
+                    "Any time".to_owned()
+                } else {
+                    format!("{} UTC", status.summary.download_window_utc)
+                }
+            ));
             note(ui, &format!("Network route   {}", status.network_route));
         });
     }
@@ -495,7 +509,7 @@ pub(super) fn library(
                                             .size(17.)
                                             .family(emphasis())
                                             .strong()
-                                            .color(INK),
+                                            .color(colors(ui).ink),
                                     )
                                     .wrap(),
                                 );
@@ -516,7 +530,7 @@ pub(super) fn library(
                                     }
                                     other => other,
                                 };
-                                ui.label(RichText::new(origin).size(14.).color(SOFT));
+                                ui.label(RichText::new(origin).size(14.).color(colors(ui).muted));
                             });
                         });
                         let revision: String = copy.resolved_revision.chars().take(12).collect();
@@ -707,6 +721,15 @@ pub(super) fn events(ui: &mut Ui, status: &vault::Status, submit: &mut Option<Jo
             &format!("{repo}   History incomplete after recovery. Keep these copies."),
         );
     }
+    let open = status.upstream.iter().filter(|event| event.open).count();
+    if open > 0 {
+        warning(
+            ui,
+            &format!(
+                "{open} open alerts. Access changes do not establish why a model is unavailable."
+            ),
+        );
+    }
     if status.upstream.is_empty() {
         card(ui, |ui| {
             ui.heading("No access changes recorded");
@@ -739,7 +762,12 @@ pub(super) fn events(ui: &mut Ui, status: &vault::Status, submit: &mut Option<Jo
                     event.local_copies, event.replicas
                 ),
             );
-            if event.unreplicated_copies > 0 {
+            if event.open && event.local_copies == 0 {
+                warning(
+                    ui,
+                    "No original recorded for this repository. Check other disks and backups.",
+                );
+            } else if event.unreplicated_copies > 0 {
                 note(
                     ui,
                     "Some originals have no recorded backup. Choose Library to make a second copy.",
@@ -750,16 +778,11 @@ pub(super) fn events(ui: &mut Ui, status: &vault::Status, submit: &mut Option<Jo
 }
 
 fn metric_icon(ui: &Ui, center: Pos2, kind: usize, count: usize) {
-    let (ink, fill) = match kind {
-        0 => (
-            Color32::from_rgb(53, 92, 180),
-            Color32::from_rgb(231, 239, 255),
-        ),
-        2 if count > 0 => (
-            Color32::from_rgb(158, 79, 10),
-            Color32::from_rgb(255, 240, 217),
-        ),
-        _ => (GREEN, Color32::from_rgb(220, 246, 238)),
+    let c = colors(ui);
+    let (ink, fill) = if kind == 2 && count > 0 {
+        (c.caution, c.caution_fill)
+    } else {
+        (c.ink, c.hover)
     };
     let p = ui.painter();
     p.rect_filled(Rect::from_center_size(center, Vec2::splat(44.)), 12, fill);

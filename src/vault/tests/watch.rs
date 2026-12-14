@@ -2150,3 +2150,60 @@ fn concurrent_plans_cannot_both_reserve_the_last_payload_allowance() {
     assert!(reserve_remaining_charge(&config, WEEK, winner, 5, 10).unwrap());
     assert!(!reserve_remaining_charge(&config, WEEK, loser, 1, 10).unwrap());
 }
+
+#[test]
+fn alerts_require_publisher_evidence_and_clear_after_a_successful_watch() {
+    let (_dir, mut config, stage) = setup();
+    config.watches = vec![watch("example/model")];
+    let http = closed();
+    let pass = |code| {
+        run_with(
+            &config,
+            &stage,
+            |repo, _| match code {
+                Some(c) => Err(Error::new(c, "fixture")),
+                None => Ok(resolution_for(repo, REVISION)),
+            },
+            &io(&http, "http://127.0.0.1:1", NOW, None),
+        )
+        .unwrap()
+    };
+    pass(Some("source_status"));
+    assert_eq!(crate::vault::alerts(&config).unwrap().open_count, 0);
+    pass(Some("access_restricted"));
+    pass(Some("access_restricted"));
+    use clap::Parser;
+    let file = stage.with_file_name("alerts.toml");
+    fs::write(&file, toml::to_string(&config).unwrap()).unwrap();
+    let check = || {
+        let args = crate::cli::Cli::try_parse_from([
+            "modelprepper",
+            "alerts",
+            "--config",
+            file.to_str().unwrap(),
+            "--fail-on-open",
+        ])
+        .unwrap();
+        let crate::cli::CommandOutput::Json(value) = crate::cli::execute(args).unwrap() else {
+            panic!()
+        };
+        value
+    };
+    let active = check();
+    assert_eq!(active["ok"], false);
+    assert_eq!(active["open_count"], 1);
+    let report = crate::vault::alerts(&config).unwrap();
+    assert_eq!(report.open_count, 1);
+    assert_eq!(report.alerts[0].observations, 2);
+    assert_eq!(
+        crate::vault::overview(&config).unwrap().summary.open_alerts,
+        1
+    );
+    let shown = crate::present::render_alerts(&report, false, 80);
+    assert!(shown.contains("gated or private"));
+    assert!(shown.contains("no local copy"));
+    pass(None);
+    assert_eq!(check()["open_count"], 0);
+    assert_eq!(crate::vault::alerts(&config).unwrap().open_count, 0);
+    assert_eq!(crate::vault::status(&config).unwrap().upstream.len(), 1);
+}

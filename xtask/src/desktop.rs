@@ -39,6 +39,8 @@ pub fn package(binary: &Path, tag: &str, output: &Path) -> Result<(PathBuf, Stri
     write_asset(output, name, &bytes)
 }
 
+const START: &str = include_str!("../../docs/start.md");
+
 fn archive(
     target: &str,
     tag: &str,
@@ -46,7 +48,7 @@ fn archive(
     license: &[u8],
     notices: &[u8],
 ) -> Result<(String, Vec<u8>)> {
-    for entry in [binary, license, notices] {
+    for entry in [binary, license, notices, START.as_bytes()] {
         if entry.is_empty() || entry.len() as u64 > ENTRY_LIMIT {
             return Err("desktop archive entries must be nonempty and at most 128 MiB".into());
         }
@@ -69,6 +71,12 @@ fn archive(
             ZipEntry {
                 name: "THIRD-PARTY-NOTICES.txt",
                 data: notices,
+                mode: 0o100644,
+                deflate: true,
+            },
+            ZipEntry {
+                name: "START-HERE.txt",
+                data: START.as_bytes(),
                 mode: 0o100644,
                 deflate: true,
             },
@@ -116,12 +124,18 @@ fn archive(
                 notices,
                 0o644,
             ),
+            TarEntry::file(
+                "ModelPrepper.app/Contents/Resources/START-HERE.txt",
+                START.as_bytes(),
+                0o644,
+            ),
         ]
     } else {
         vec![
             TarEntry::file("modelprepper-desktop", binary, 0o755),
             TarEntry::file("LICENSE", license, 0o644),
             TarEntry::file("THIRD-PARTY-NOTICES.txt", notices, 0o644),
+            TarEntry::file("START-HERE.txt", START.as_bytes(), 0o644),
         ]
     };
     Ok((
@@ -184,6 +198,7 @@ mod tests {
             for (file, text) in [
                 ("LICENSE", "license"),
                 ("THIRD-PARTY-NOTICES.txt", "notices"),
+                ("START-HERE.txt", START),
             ] {
                 assert_eq!(
                     entries.next().unwrap(),
@@ -205,12 +220,13 @@ mod tests {
         );
         let end = &bytes[bytes.len() - 22..];
         assert_eq!(&end[..4], b"PK\x05\x06");
-        assert_eq!(u16::from_le_bytes(end[10..12].try_into().unwrap()), 3);
+        assert_eq!(u16::from_le_bytes(end[10..12].try_into().unwrap()), 4);
         let mut index = u32::from_le_bytes(end[16..20].try_into().unwrap()) as usize;
         for name in [
             "modelprepper-desktop.exe",
             "LICENSE",
             "THIRD-PARTY-NOTICES.txt",
+            "START-HERE.txt",
         ] {
             let entry = &bytes[index..];
             assert_eq!(&entry[..4], b"PK\x01\x02");

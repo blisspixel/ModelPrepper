@@ -8,6 +8,10 @@
 
 ModelPrepper provides a native Rust desktop app and command-line tool for keeping verified copies of open-weight AI models on your own disks, just in case access changes. You can verify a saved copy and rebuild your catalog offline. To know a model will work when you need it, [test it offline with the runtime you plan to use](docs/validation-drills.md#offline-task-and-restore). ModelPrepper needs no account, sends no telemetry, and runs without Python, Docker, a GPU, or a server.
 
+[Agent skills](docs/agent-skills.md) can help you check backup gaps offline or research which models to keep using public sources. You choose what to save.
+
+[First steps in 58 language and script variants](docs/start.md) are available offline in each desktop archive. Translations are drafts. App controls are currently in English.
+
 ## Why
 
 This project holds that publishing and keeping code, mathematics, and model weights is free expression, and that people anywhere should be able to keep the tools they rely on without permission or surveillance. Access to knowledge has been cut off before, and pressure on open models is growing. Read the full stance, its history, and where things are headed in [why ModelPrepper exists](docs/why.md).
@@ -21,17 +25,21 @@ You are responsible for what you download, keep, run, and share, and for the law
 - **Back up and rebuild.** Keep a verified second copy on another disk, and rebuild the catalog from your disks with the internet unreachable.
 - **Stay in control.** `modelprepper settings` shows the quota, free-space reserve, weekly download cap, downloads folder, and check frequency in plain words, and `settings set quota 400GB` changes one. Model payload transfers need approval. Source reviews retrieve metadata and supporting evidence. There is no sharing service.
 
-You can [install the v0.12.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
+You can [install the v0.13.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
 
 ## Desktop preview
 
 [Download the native desktop preview](docs/desktop.md#download-the-preview) for Linux, Apple silicon Macs or Windows. Set up a vault, preview a model offline and inspect the publisher review. Approve the exact selection, then download, pause or resume it. Already have the files? Check a local folder against a saved review and copy matching files offline. The desktop packages have no publisher signature. Use the CLI with the same vault for scheduling.
 
+Choose **System**, **Light** or **Dark**. [Compare storage layouts](docs/storage-layouts.md) for a small removable drive, a laptop, a NAS or a large archive.
+
 **Library** shows the copies in your catalog, which originals lack a recorded backup and how much of your default disk's storage limit is in use. Filter by model, disk, revision or plan. These examples use small local test files on Linux.
 
-![Library with three local originals, storage and check preferences](docs/assets/desktop-library.png)
+![Library in dark mode with three local originals and their backup status](docs/assets/desktop-library.png)
 
-[Create a vault](docs/desktop.md#first-run) or open the configuration you already use with the CLI. [Settings](docs/desktop.md#settings-and-scheduled-checks) lets you review a change before saving. **Source events** shows recorded access changes without contacting publishers.
+[View the same library in light mode](docs/assets/desktop-library-light.png)
+
+[Create a vault](docs/desktop.md#first-run) or open the configuration you already use with the CLI. [Settings](docs/desktop.md#settings-and-scheduled-checks) lets you review a change before saving. Set [download hours](docs/getting-started.md#download-hours) to keep payload transfers out of the day. **Source events** and [CLI alerts](docs/getting-started.md#publisher-alerts) report saved access changes without contacting publishers.
 
 ![Creating a vault with a folder picker and storage limits](docs/assets/desktop-setup.png)
 
@@ -45,15 +53,15 @@ Choose a second disk during setup or [add one later](docs/desktop.md#add-a-backu
 
 You can [choose a network route](docs/getting-started.md#choose-a-network-route) before contacting a publisher. [Privacy on disk](docs/storage.md#privacy-on-disk) explains what the vault records locally.
 
-**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.12.0 use catalog schema 9. Opening an earlier catalog upgrades it. Keep the backup if you need to return to an older version.
+**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.13.0 use catalog schema 9. Opening an earlier catalog upgrades it. Keep the backup if you need to return to an older version.
 
 For a new vault, install the preview and run `modelprepper setup`. On first launch in an interactive terminal, `modelprepper` alone also opens the preview. You can see where files would go and how much space is free before anything is written. To use a different disk, include `--root` with an empty folder on that disk.
 
 ![Offline setup preview with a 1 GB example budget and 1 GB reserve on a small test disk](docs/assets/cli-setup.png)
 
-Choose your own storage limit. This example creates an empty vault under your home folder and keeps the default 20 GB free. Use the same folder and reserve options you previewed.
+Choose your own storage limit. This example creates an empty vault under your home folder and keeps 20 GB free on a disk with enough room. Use the same folder and reserve options you previewed.
 
-    modelprepper setup --budget 400GB --yes
+    modelprepper setup --budget 400GB --reserve 20GB --yes
     modelprepper status
 
 Paste a public Hugging Face model page or type its name. Check the disk, storage limit and network route offline. The model name is an example. Its availability and size are still unknown.

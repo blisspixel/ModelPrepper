@@ -489,6 +489,38 @@ fn next_for(error: &Error) -> String {
     }
 }
 
+pub fn render_alerts(report: &crate::vault::Alerts, color: bool, columns: usize) -> String {
+    let mut lines = vec![verdict(
+        color,
+        columns,
+        if report.open_count > 0 { YELLOW } else { CYAN },
+        "alerts",
+        &format!("  {} open (local records)", report.open_count),
+    )];
+    for event in &report.alerts {
+        lines.push(format!(
+            "  {} @ {}",
+            sanitize_terminal(&event.repo_id),
+            sanitize_terminal(&event.requested_revision)
+        ));
+        lines.push(field(columns, "access", upstream_words(&event.kind)));
+        lines.push(field(
+            columns,
+            "last seen",
+            &sanitize_terminal(&event.last_seen),
+        ));
+        lines.push(format!("  {}", protected_words(event)));
+    }
+    for repo in &report.unknown_upstream_history {
+        lines.push(format!(
+            "  Incomplete history after recovery: {}",
+            sanitize_terminal(repo)
+        ));
+    }
+    lines.push("  No publisher contacted. Verify copies on disk separately.".into());
+    lines.join("\n")
+}
+
 pub fn render_overview(report: &crate::vault::Overview, color: bool, columns: usize) -> String {
     let s = &report.summary;
     let base = render_status(report, color, columns);
@@ -523,6 +555,16 @@ pub fn render_overview(report: &crate::vault::Overview, color: bool, columns: us
                 s.check_frequency, s.watch_count
             ),
         ),
+        field(
+            columns,
+            "downloads",
+            &if s.download_window_utc == "always" {
+                "any time".to_string()
+            } else {
+                format!("{} UTC", s.download_window_utc)
+            },
+        ),
+        field(columns, "source alerts", &format!("{} open", s.open_alerts)),
         body.to_owned(),
     ]
     .join("\n")
@@ -849,6 +891,7 @@ pub fn render_settings(
             let placeholder = match key {
                 "downloads-folder" => "<folder>",
                 "check-frequency" => "<frequency>",
+                "download-window" => "<HH:MM-HH:MM|always>",
                 _ => "<size>",
             };
             let change = format!("change: settings set {key} {placeholder}{default}");

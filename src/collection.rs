@@ -320,13 +320,62 @@ pub(crate) fn retirement_blocks(
 
 /// Sum `size_bytes` in one stored manifest. A manifest that does not parse is not a size.
 pub(crate) fn measured_total(manifest: &str) -> Option<u64> {
-    let files =
-        serde_json::from_str::<Vec<serde_json::Map<String, serde_json::Value>>>(manifest).ok()?;
-    let mut total = 0u64;
-    for file in files {
-        let size = file.get("size_bytes")?.as_u64()?;
-        total = total.checked_add(size)?;
+    use serde::de::{
+        Deserialize, Deserializer, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer,
+    };
+
+    // Request a JSON object explicitly. A derived struct alone would also
+    // accept [123] in place of {"size_bytes":123}.
+    struct FileSize(u64);
+    impl<'de> Deserialize<'de> for FileSize {
+        fn deserialize<D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> std::result::Result<Self, D::Error> {
+            struct Object;
+            impl<'de> Visitor<'de> for Object {
+                type Value = FileSize;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a manifest file object")
+                }
+
+                fn visit_map<M: MapAccess<'de>>(
+                    self,
+                    map: M,
+                ) -> std::result::Result<FileSize, M::Error> {
+                    #[derive(serde::Deserialize)]
+                    struct Size {
+                        size_bytes: u64,
+                    }
+                    let size = Size::deserialize(MapAccessDeserializer::new(map))?;
+                    Ok(FileSize(size.size_bytes))
+                }
+            }
+            deserializer.deserialize_map(Object)
+        }
     }
+
+    struct Total;
+    impl<'de> Visitor<'de> for Total {
+        type Value = u64;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an array of manifest files")
+        }
+
+        fn visit_seq<S: SeqAccess<'de>>(self, mut files: S) -> std::result::Result<u64, S::Error> {
+            let mut total = 0u64;
+            while let Some(FileSize(size)) = files.next_element()? {
+                total = total.checked_add(size).ok_or_else(|| {
+                    <S::Error as serde::de::Error>::custom("manifest size overflow")
+                })?;
+            }
+            Ok(total)
+        }
+    }
+    let mut input = serde_json::Deserializer::from_str(manifest);
+    let total = input.deserialize_seq(Total).ok()?;
+    input.end().ok()?;
     Some(total)
 }
 
@@ -1357,6 +1406,26 @@ fn parse_ceiling(value: &toml::Value) -> Result<CategoryCeiling> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn manifest_sizes_stream_large_arrays_and_reject_partial_totals() {
+        let file = r#"{"path":"part","size_bytes":10000000000000,"hashes":{"other":[1,2,3]}}"#;
+        let manifest = format!("[{}]", vec![file; 10_000].join(","));
+        assert_eq!(
+            super::measured_total(&manifest),
+            Some(100_000_000_000_000_000)
+        );
+        for bad in [
+            r#"[[123]]"#,
+            r#"[{"size_bytes":10},{"size_bytes":-1}]"#,
+            r#"[{"size_bytes":10},{"size_bytes":1.5}]"#,
+            r#"[{"size_bytes":10,"size_bytes":1}]"#,
+            r#"[{"size_bytes":10}] []"#,
+            r#"[{"size_bytes":10},{}]"#,
+        ] {
+            assert_eq!(super::measured_total(bad), None, "{bad}");
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod appearance;
 mod details;
 mod engine;
 mod local;
@@ -47,6 +48,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             install(&cc.egui_ctx);
             let mut desktop = Desktop::new(smoke);
+            desktop.appearance = appearance::Appearance::load(&cc.egui_ctx);
             // Prefill the returning-user view without opening or migrating a catalog.
             desktop.opening = std::path::Path::new(&desktop.forms.config).is_file();
             Ok(Box::new(desktop))
@@ -95,6 +97,7 @@ enum Page {
 
 #[derive(Default)]
 struct Desktop {
+    appearance: appearance::Appearance,
     forms: Forms,
     opening: bool,
     in_vault: bool,
@@ -113,7 +116,6 @@ impl Desktop {
                     .to_str()
                     .unwrap_or_default()
                     .into(),
-                reserve: "20GB".into(),
                 revision: "main".into(),
                 ..Default::default()
             },
@@ -227,7 +229,7 @@ impl Desktop {
         self.poll(ui.ctx());
         let busy = self.pending.is_some();
         let mut submit = None;
-        let wide = ui.available_width() >= 860. && ui.available_height() >= 470.;
+        let wide = ui.available_width() >= 860. && ui.available_height() >= 560.;
         if wide {
             Panel::left("navigation")
                 .exact_size(216.)
@@ -235,7 +237,7 @@ impl Desktop {
                 .show_separator_line(false)
                 .frame(
                     Frame::new()
-                        .fill(INK)
+                        .fill(colors(ui).sidebar)
                         .inner_margin(Margin::symmetric(16, 24)),
                 )
                 .show(ui, |ui| {
@@ -243,15 +245,15 @@ impl Desktop {
                 });
         }
         CentralPanel::default()
-            .frame(Frame::new().fill(PAPER))
+            .frame(Frame::new().fill(colors(ui).canvas))
             .show(ui, |ui| {
                 if !wide {
                     Frame::new()
-                        .fill(INK)
+                        .fill(colors(ui).sidebar)
                         .inner_margin(Margin::symmetric(16, 10))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.horizontal(brand);
+                            ui.horizontal_wrapped(|ui|{brand(ui);self.appearance.selector(ui,true);});
                         });
                     Frame::new()
                         .inner_margin(Margin::symmetric(10, 4))
@@ -279,6 +281,7 @@ impl Desktop {
                             ))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
+                                if self.appearance.unsaved {warning(ui,"Appearance changed for this session only. The local preference could not be saved.");}
                                 if let Some(pending) = &self.pending {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spinner();

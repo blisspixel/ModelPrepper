@@ -59,7 +59,7 @@ impl Desktop {
                     "GET STARTED"
                 })
                 .size(11.)
-                .color(MUTED),
+                .color(colors(ui).muted),
             );
             ui.add_space(3.);
         }
@@ -86,7 +86,6 @@ impl Desktop {
                             self.opening = true;
                             self.forms = Forms {
                                 config: self.forms.config.clone(),
-                                reserve: "20GB".into(),
                                 revision: "main".into(),
                                 ..Default::default()
                             };
@@ -106,7 +105,7 @@ impl Desktop {
                 } else {
                     "New vault"
                 })
-                .color(Color32::WHITE),
+                .color(colors(ui).ink),
             );
         }
         if wide {
@@ -114,47 +113,32 @@ impl Desktop {
                 ui.label(
                     RichText::new(concat!("Preview   ", env!("CARGO_PKG_VERSION")))
                         .size(13.)
-                        .color(MUTED),
+                        .color(colors(ui).muted),
                 );
-                ui.label(RichText::new("Local vault").strong().color(Color32::WHITE));
+                self.appearance.selector(ui, false);
                 ui.add_space(6.);
                 ui.painter().hline(
                     ui.max_rect().x_range(),
                     ui.cursor().bottom(),
-                    Stroke::new(1., SLATE),
+                    Stroke::new(1., colors(ui).edge),
                 );
             });
         }
     }
 }
 
-const MUTED: Color32 = Color32::from_rgb(172, 192, 210);
-const SLATE: Color32 = Color32::from_rgb(47, 67, 90);
-
 fn nav_item(ui: &mut Ui, dest: Destination, label: &str, selected: bool) -> bool {
     let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
     res.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, label));
     let p = ui.painter();
-    let accent = Color32::from_rgb(108, 232, 202);
+    let c = colors(ui);
     if selected || res.hovered() {
-        p.rect_filled(
-            rect,
-            8,
-            if selected {
-                Color32::from_rgb(23, 77, 83)
-            } else {
-                SLATE
-            },
-        );
+        p.rect_filled(rect, 8, if selected { c.selected } else { c.hover });
     }
     if res.has_focus() {
-        p.rect_stroke(rect, 8, Stroke::new(2., accent), StrokeKind::Inside);
+        p.rect_stroke(rect, 8, Stroke::new(2., c.focus), StrokeKind::Inside);
     }
-    let fg = if selected {
-        accent
-    } else {
-        Color32::from_rgb(218, 229, 241)
-    };
+    let fg = c.ink;
     let base = rect.left_center() + vec2(22., 0.);
     let line = Stroke::new(1.65, fg);
     let draw = |a, b| {
@@ -239,7 +223,11 @@ fn nav_item(ui: &mut Ui, dest: Destination, label: &str, selected: bool) -> bool
         rect.left_center() + vec2(44., 0.),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(15.5),
+        if selected {
+            FontId::new(14., emphasis())
+        } else {
+            FontId::proportional(14.)
+        },
         fg,
     );
     res.on_hover_cursor(CursorIcon::PointingHand).clicked()

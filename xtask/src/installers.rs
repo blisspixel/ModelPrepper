@@ -221,6 +221,24 @@ fn installed_cli_adds_a_disk_to_an_initialized_vault(case: &Case) -> Result<()> 
         "1MB",
         "--yes",
     ])?;
+    let alerts = case.cli(&["alerts", "--config", config, "--fail-on-open"])?;
+    ensure!(
+        alerts["open_count"] == 0 && alerts["alerts"] == serde_json::json!([]),
+        "{alerts}"
+    );
+    case.cli(&[
+        "settings",
+        "--config",
+        config,
+        "set",
+        "download-window",
+        "22:00-06:00",
+    ])?;
+    let status = case.cli(&["status", "--config", config])?;
+    ensure!(
+        status["summary"]["download_window_utc"] == "22:00-06:00",
+        "{status}"
+    );
     let folder = case.root.join("backup disk");
     fs::create_dir(&folder).map_err(io("backup disk"))?;
     let path = folder.to_str().ok_or("backup path")?;

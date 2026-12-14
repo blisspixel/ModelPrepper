@@ -41,6 +41,8 @@ pub struct Change {
     value: String,
 }
 
+const WINDOW: &str = "download-window";
+const HOURS: &str = "Applies to new payload segments and retries. In-flight requests can finish. Source checks still run. Restart an active download to use a new setting.";
 const FREQUENCY: &str = "check-frequency";
 const TIMES: [(&str, &str); 4] = [
     ("hourly", "Hourly"),
@@ -98,11 +100,14 @@ pub fn load(path: &Path) -> Result<Box<Settings>> {
                 "Limits new payloads per UTC week. Retries can read more. Enter unlimited to remove the cap.",
                 Some(config.transfer.max_transfer_bytes_per_period),
             ),
+            WINDOW => ("Download hours (UTC)", HOURS, None),
             FREQUENCY => ("Check frequency", SCHEDULE, None),
             _ => continue,
         };
         // Short display sizes may be rounded. Never feed a rounded value back to the editor.
-        let current = if let Some(bytes) = size {
+        let current = if key == WINDOW {
+            config.schedule.download_window_utc.clone()
+        } else if let Some(bytes) = size {
             let short = settings::format_size(bytes);
             if settings::parse_size(&short, key == "weekly-cap").ok() == Some(bytes) {
                 short
@@ -141,6 +146,10 @@ fn validate(key: &str, input: &str) -> Result<String> {
     }
     let value = input.trim();
     match key {
+        WINDOW => {
+            modelprepper::download_window::validate(value)?;
+            Ok(value.into())
+        }
         FREQUENCY if TIMES.iter().any(|(name, _)| *name == value) => Ok(value.into()),
         "quota" | "keep-free" | "weekly-cap" => {
             let weekly = key == "weekly-cap";
@@ -194,6 +203,8 @@ pub fn save(path: &Path, change: Change) -> Result<Box<Settings>> {
         field.title.to_lowercase(),
         if saved.policy_changed {
             POLICY
+        } else if field.key == WINDOW {
+            HOURS
         } else if field.key == FREQUENCY {
             SCHEDULE
         } else {
@@ -233,7 +244,9 @@ pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
                                 .family(super::emphasis())
                                 .size(16.),
                         );
-                        ui.label(eframe::egui::RichText::new(&field.shown).color(super::GREEN));
+                        ui.label(
+                            eframe::egui::RichText::new(&field.shown).color(super::colors(ui).ink),
+                        );
                     });
                     note(ui, field.help);
                     edit_button(ui);
@@ -256,7 +269,13 @@ pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
                     }
                 });
             } else {
-                let label = ui.label("New size, for example 400 GB or 1.5 TB").id;
+                let label = ui
+                    .label(if field.key == WINDOW {
+                        "Enter UTC hours such as 22:00-06:00, or always. The end time is excluded."
+                    } else {
+                        "New size, for example 400 GB or 1.5 TB"
+                    })
+                    .id;
                 ui.add(
                     TextEdit::singleline(&mut edit.input)
                         .char_limit(LIMIT)
@@ -278,7 +297,7 @@ pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
                     value.clone()
                 };
                 row(ui, "New value", &shown);
-                if field.key != FREQUENCY {
+                if !matches!(field.key, FREQUENCY | WINDOW) {
                     warning(ui, POLICY);
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -341,12 +360,14 @@ mod tests {
     fn saves_one_exact_setting_at_a_time_and_keeps_frequency_outside_policy() {
         let (_dir, path) = library();
         let mut screen = load(&path).unwrap();
-        assert_eq!(screen.fields.len(), 4);
+        assert_eq!(screen.fields.len(), 5);
         for (key, value, expected) in [
             ("quota", "123456789", "123456789"),
             ("keep-free", "0", "0"),
             ("weekly-cap", "1.5GB", "1500000000"),
             ("weekly-cap", "unlimited", "unlimited"),
+            (WINDOW, "22:30-06:00", "22:30-06:00"),
+            (WINDOW, "always", "always"),
             (FREQUENCY, "6h", "6h"),
         ] {
             let before = snapshot(&path).unwrap().1.canonical_bytes().unwrap();
@@ -354,7 +375,7 @@ mod tests {
             let field = screen.fields.iter().find(|f| f.key == key).unwrap();
             assert_eq!(validate(key, &field.current).unwrap(), expected);
             let after = snapshot(&path).unwrap().1.canonical_bytes().unwrap();
-            assert_eq!(before != after, key != FREQUENCY);
+            assert_eq!(before != after, !matches!(key, FREQUENCY | WINDOW));
             assert!(screen.receipt.is_some());
         }
     }

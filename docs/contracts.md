@@ -223,11 +223,19 @@ status is offline, acquires the writer lock, opens only an existing catalog, and
 
 An optional Omarchy bar widget in [plugins/omarchy-presence](../plugins/omarchy-presence/README.md) projects this status object. It is not part of the CLI, it is not installed with the binary, and it is not a second custody verdict. Its only command is `status`. A refresh passes `--json`. Open inspection uses the same command without `--json` and shows that output as a transcript, not as a new snapshot. A transcript does not clear a failed status or turn text into a malformed snapshot. A timed-out or capped inspection likewise leaves the snapshot and its failure in place. The projection keeps writer-busy, missing config, invalid config, malformed output, timeout, and stale data distinct, and it labels catalog rows as historical provenance. An Omarchy session has not validated the widget.
 
+## Download window and publisher alerts
+
+`schedule.download_window_utc` defaults to `always`. A daily `HH:MM-HH:MM` must have distinct endpoints, using the 24-hour UTC clock. The window can cross midnight. Start is inclusive and end exclusive. Like check frequency, this setting does not change the policy digest. It cannot create a grant. A process uses the configuration it loaded.
+
+With bytes remaining, fetch checks before reserving and again at each segment boundary including retries. A closed window yields `download_window_closed` and a paused watch entry. A previously reserved charge and committed bytes stay available under normal retry rules. A segment in progress may finish. Metadata, local verification and sealing of staged bytes are unaffected.
+
+`alerts` reads unresolved watch events offline. `--fail-on-open` sets `ok` false when the report contains open events. Counts of copies are repository-wide and include other revisions. Recovered gaps are listed separately. A successful new resolution clears earlier access alerts for the corresponding watch. A transport error never establishes loss.
+
 ## Local overview
 
 `status --json` keeps the existing status fields and adds `summary`. Counts use catalog rows. An original lacks a backup when no replica row has its plan ID. A replica record is no assurance that the disk is present or the bytes still match. The default volume's recorded payload bytes can be null if measurement fails. The storage limit is per volume.
 
-`watch_count` and `check_frequency` describe configuration. `timer_installed` and `next_run` stay null because this local overview does not query the host scheduler. `automatic_expiration` is false. The report opens no model files and grants no transfer. Desktop changes to a reviewed setting compare configuration bytes and vault identity before replacing the file under the writer lock.
+`open_alerts` counts unresolved access events. `download_window_utc`, `watch_count` and `check_frequency` describe configuration. `timer_installed` and `next_run` stay null because this local overview does not query the host scheduler. `automatic_expiration` is false. The report opens no model files and grants no transfer. Desktop changes to a reviewed setting compare configuration bytes and vault identity before replacing the file under the writer lock.
 
 ## Backup disk registration
 

@@ -12,6 +12,8 @@ Setup:
   catalog-backup  Save a consistent, standalone SQLite copy of the private
                   catalog
   status          Inspect catalog, preserved copies, and disk identities offline
+  alerts          List unresolved publisher access changes from the local
+                  catalog
   settings        See every setting, or change one: settings set quota 400GB
   update          Check GitHub Releases or install a verified native update
   add             Preview a model offline. Use --review to save a publisher

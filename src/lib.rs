@@ -6,6 +6,7 @@ pub mod cli;
 mod collection;
 pub mod config;
 mod discover;
+pub mod download_window;
 pub mod error;
 mod filesystem;
 mod http;

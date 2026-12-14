@@ -1311,3 +1311,43 @@ fn adding_a_backup_volume_keeps_the_approved_selection_and_policy() {
     assert_eq!(status.volumes.len(), 2);
     assert!(status.replicas.is_empty() && status.preserved.is_empty());
 }
+
+#[test]
+fn window_closes_before_admission_and_between_requests_without_losing_progress() {
+    let (_dir, mut config, stage) = setup();
+    let proposal = granted(&config);
+    config.schedule.download_window_utc = "22:00-06:00".into();
+    let plan = &proposal.plan_id;
+    let server = Server::new(bodies().iter().map(|(_, body, _)| ranged(body)).collect());
+    let origin = server.origin.clone();
+    let http = crate::http::Http::fixture(&origin);
+    let io = fetch_io(&http, &origin, kernel(), None).unwrap();
+    let closed = || Ok(6 * 3600);
+    let denied = fetch_with_clock(&config, plan, &stage, &io, |_, _| true, closed).unwrap_err();
+    assert_eq!(denied.code, "download_window_closed");
+    assert!(!stage.join(plan).exists());
+    let catalog = open_catalog(&config, false).unwrap();
+    let charges: i64 = catalog
+        .db
+        .query_row("SELECT COUNT(*) FROM period_charges", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(charges, 0);
+    drop(catalog);
+    let mut times = [0, 1, 6 * 3600].into_iter();
+    let paused = fetch_with_clock(
+        &config,
+        plan,
+        &stage,
+        &io,
+        |_, _| true,
+        || Ok(times.next().unwrap()),
+    )
+    .unwrap_err();
+    assert_eq!(paused.code, "download_window_closed");
+    let session = RevisionStage::open(&stage.join(plan), &source(), &files()).unwrap();
+    assert_eq!(session.committed_bytes().unwrap(), LICENSE.len() as u64);
+    drop(session);
+    fetch_with_clock(&config, plan, &stage, &io, |_, _| true, || Ok(22 * 3600)).unwrap();
+    assert_eq!(server.finish().len(), bodies().len());
+    assert_eq!(custody_count(&config), 1);
+}

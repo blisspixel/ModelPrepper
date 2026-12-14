@@ -110,6 +110,13 @@ pub fn setup(
     setup_with_backup(output, root, None, budget, reserve, create)
 }
 
+fn setup_reserve(requested: Option<&str>, available: u64, default: u64) -> Result<u64> {
+    match requested {
+        Some(value) => crate::settings::parse_size(value, false),
+        None => Ok(default.min(available / 10)),
+    }
+}
+
 /// Register an optional existing empty backup folder during first-run setup.
 pub fn setup_with_backup(
     output: &Path,
@@ -199,10 +206,7 @@ pub fn setup_with_backup(
         ));
     }
     let parse = |value: &str| crate::settings::parse_size(value, false);
-    let reserve = reserve
-        .map(parse)
-        .transpose()?
-        .unwrap_or(config.storage.min_free_bytes);
+    let reserve = setup_reserve(reserve, available, config.storage.min_free_bytes)?;
     let usable = available.saturating_sub(reserve);
     let suggested = config.storage.max_stored_bytes.min(usable / 2);
     let unit = if suggested >= 1_000_000_000 {
@@ -271,6 +275,40 @@ pub fn setup_with_backup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_omitted_setup_reserve_scales_with_free_space() {
+        let default = Config::default_for("catalog".into(), "models".into())
+            .storage
+            .min_free_bytes;
+        let reserve = |requested, available| setup_reserve(requested, available, default).unwrap();
+        assert_eq!(reserve(None, 0), 0);
+        assert_eq!(reserve(None, 12_000_000_009), 1_200_000_000);
+        assert_eq!(reserve(None, 200_000_000_000), 20_000_000_000);
+        assert_eq!(reserve(None, u64::MAX), 20_000_000_000);
+        assert_eq!(reserve(Some("0"), 12_000_000_000), 0);
+        assert_eq!(reserve(Some("4GB"), 12_000_000_000), 4_000_000_000);
+        assert_eq!(reserve(Some("50GB"), 900_000_000_000), 50_000_000_000);
+        assert!(setup_reserve(Some("unlimited"), 12_000_000_000, default).is_err());
+    }
+
+    #[test]
+    fn setup_saves_the_computed_reserve_as_a_fixed_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let output = parent.join("config.toml");
+        let root = parent.join("vault");
+        for create in [false, true] {
+            let plan = setup(&output, Some(&root), Some("1MB"), None, create).unwrap();
+            let expected = 20_000_000_000.min(plan.available_bytes / 10);
+            assert_eq!(plan.reserve_bytes, expected);
+            assert_eq!(output.exists(), create);
+            if create {
+                let saved = Config::parse(&fs::read_to_string(&output).unwrap()).unwrap();
+                assert_eq!(saved.storage.min_free_bytes, expected);
+            }
+        }
+    }
 
     #[test]
     fn second_folder_is_explicit_empty_and_rechecked_on_create() {

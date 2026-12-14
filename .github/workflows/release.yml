@@ -184,7 +184,7 @@ jobs:
           if ($env:RUNNER_ARCH -ne "X64") { throw "Unsupported Windows architecture" }
           $archive = "desktop-assets/modelprepper-$env:RELEASE_TAG-desktop-x86_64-pc-windows-msvc.zip"
           Expand-Archive -LiteralPath $archive -DestinationPath desktop-check
-          foreach ($file in "LICENSE", "THIRD-PARTY-NOTICES.txt") {
+          foreach ($file in "LICENSE", "THIRD-PARTY-NOTICES.txt", "START-HERE.txt") {
             if ((Get-Item -LiteralPath "desktop-check/$file").Length -eq 0) { throw "Empty $file" }
           }
           $version = $env:RELEASE_TAG.Substring(1)
@@ -227,6 +227,7 @@ jobs:
           fi
           test -s "$resources/LICENSE"
           test -s "$resources/THIRD-PARTY-NOTICES.txt"
+          test -s "$resources/START-HERE.txt"
           test -x "$binary"
           test "$("$binary" --version)" = "modelprepper-desktop $version"
           if [[ "$RUNNER_OS" == "Linux" ]]; then

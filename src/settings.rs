@@ -271,6 +271,7 @@ enum Kind {
     Size { unlimited: bool },
     Folder,
     Frequency,
+    DownloadWindow,
 }
 
 const KEYS: &[Key] = &[
@@ -298,6 +299,13 @@ const KEYS: &[Key] = &[
         table: "transfer",
         field: "max_transfer_bytes_per_period",
         kind: Kind::Size { unlimited: true },
+    },
+    Key {
+        name: "download-window",
+        aliases: &["schedule.download_window_utc", "download_window_utc"],
+        table: "schedule",
+        field: "download_window_utc",
+        kind: Kind::DownloadWindow,
     },
     Key {
         name: "downloads-folder",
@@ -422,6 +430,14 @@ pub fn view(config_path: &Path, located: &Config, stored_bytes: Option<u64>) -> 
             value: format_size(located.transfer.max_transfer_bytes_per_period),
             default: Some(format_size(defaults.transfer.max_transfer_bytes_per_period)),
             note: Some("most bytes downloaded per UTC week; unlimited is allowed".into()),
+        },
+        Setting {
+            group: "Downloads",
+            key: Some("download-window"),
+            label: "download window (UTC)",
+            value: located.schedule.download_window_utc.clone(),
+            default: Some(defaults.schedule.download_window_utc.clone()),
+            note: Some("when approved downloads can start, e.g. 22:00-06:00 UTC (end excluded) or always".into()),
         },
         Setting {
             group: "Downloads",
@@ -587,6 +603,13 @@ fn apply_setting(
                 frequency.as_str().to_owned(),
             )
         }
+        Kind::DownloadWindow => {
+            crate::download_window::validate(raw)?;
+            (
+                toml::Value::String(raw.to_owned()).to_string(),
+                raw.to_owned(),
+            )
+        }
         Kind::Folder => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -612,6 +635,7 @@ fn apply_setting(
             format_size(before.transfer.max_transfer_bytes_per_period)
         }
         "frequency" => before.schedule.frequency.clone(),
+        "download_window_utc" => before.schedule.download_window_utc.clone(),
         _ => before
             .transfer
             .stage_path
@@ -649,6 +673,14 @@ fn apply_setting(
         }
     }
     let policy_changed = before.canonical_bytes()? != after.canonical_bytes()?;
+    if key.kind == Kind::DownloadWindow
+        && (policy_changed || after.schedule.download_window_utc != raw)
+    {
+        return Err(Error::new(
+            "invalid_config",
+            "Could not update the download window without changing the vault policy.",
+        ));
+    }
     let _writer = match expected {
         Some((_, vault)) => Some(crate::vault::lock_reviewed_settings(
             &before,
@@ -674,6 +706,8 @@ fn apply_setting(
         policy_changed,
         note: if policy_changed {
             Some("reviews saved before this change need approval again before they download; copies already saved stay saved and are still recognized".into())
+        } else if key.kind == Kind::DownloadWindow {
+            Some("The window limits when new download segments start. Existing approvals and watch schedules stay unchanged.".into())
         } else if matches!(key.kind, Kind::Frequency | Kind::Folder) {
             Some(
                 "if the check timer is installed, run modelprepper schedule install to apply it"
@@ -930,6 +964,76 @@ mod tests {
             std::fs::create_dir(&downloads).unwrap();
         }
         set(&path, "downloads-folder", downloads.to_str().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn download_window_is_optional_and_independent_of_check_frequency() {
+        let config = Config::default_for("catalog".into(), "models".into());
+        let default_text = toml::to_string(&config).unwrap();
+        assert!(!default_text.contains("download_window_utc"));
+        let mut document = toml::Value::try_from(config).unwrap();
+        document.as_table_mut().unwrap().remove("schedule");
+        let legacy = toml::to_string(&document).unwrap();
+        let before = Config::parse(&legacy).unwrap();
+        assert_eq!(before.schedule.download_window_utc, "always");
+        let updated = set_in_toml(
+            &legacy,
+            "schedule",
+            "download_window_utc",
+            r#""22:00-06:00""#,
+        )
+        .unwrap();
+        let after = Config::parse(&updated).unwrap();
+        assert_eq!(after.schedule.frequency, "daily");
+        assert_eq!(after.schedule.download_window_utc, "22:00-06:00");
+        assert_eq!(
+            before.canonical_bytes().unwrap(),
+            after.canonical_bytes().unwrap()
+        );
+        let malformed = updated.replace("22:00-06:00", "22:00-22:00");
+        assert_eq!(
+            Config::parse(&malformed).unwrap_err().code,
+            "invalid_config"
+        );
+    }
+
+    #[test]
+    fn guarded_download_window_edit_checks_config_and_leaves_approvals_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("config.toml");
+        let setup = crate::vault::setup(
+            &path,
+            Some(&root.join("vault")),
+            Some("1MB"),
+            Some("1MB"),
+            true,
+        )
+        .unwrap();
+        let vault = setup.vault_id.unwrap();
+        let digest = crate::plan::digest(&std::fs::read(&path).unwrap());
+        let edit = |value| set_if_unchanged(&path, "download-window", value, &digest, &vault);
+        assert_eq!(
+            edit("8:00-14:00").unwrap_err().code,
+            "invalid_download_window"
+        );
+        let change = edit("08:00-14:00").unwrap();
+        assert_eq!(change.previous, "always");
+        assert!(!change.policy_changed);
+        assert_eq!(edit("always").unwrap_err().code, "settings_changed");
+        let stored = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let settings = view(&path, &stored, None);
+        let window = settings
+            .settings
+            .iter()
+            .find(|s| s.key == Some("download-window"))
+            .unwrap();
+        assert_eq!(window.value, "08:00-14:00");
+        assert_eq!(window.default.as_deref(), Some("always"));
+        let reset = set(&path, "schedule.download_window_utc", "always").unwrap();
+        assert_eq!(reset.previous, "08:00-14:00");
+        assert_eq!(reset.value, "always");
+        assert!(!reset.policy_changed);
     }
 
     #[test]

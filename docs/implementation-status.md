@@ -8,13 +8,16 @@ Opening a catalog upgrades it to schema 9. [Transfer measurements](storage.md#tr
 
 The [desktop preview](desktop.md) has separate portable archives and builds from a separate Rust workspace. It can create and open a vault, inspect catalog entries, verify a copy, preview a model request offline and save or inspect source reviews. It can approve or reject a saved review, refresh a grant, download, pause at a checkpoint and resume. It can also check and copy an existing folder using a saved review, register an optional backup volume at first setup, create a verified replica and save a catalog snapshot. It can preview a missing catalog and rebuild it from marked volumes. The CLI still handles scheduling, moves, baseline imports and rescanning an existing catalog.
 
+[Agent skills](agent-skills.md) provide instructions for local CLI reports and public news research in an external host. No inference provider, feed reader or agent server is built in.
+
 ## Executable features
 
-The [desktop guide](desktop.md) and [workflow comparison](workflows.md) describe current interface coverage. Desktop Library, CLI status and JSON share one catalog overview. The desktop also supports local filtering, recorded source events, native path pickers and confirmed edits to storage limits, reserve, weekly cap and frequency.
+The [desktop guide](desktop.md) and [workflow comparison](workflows.md) describe current interface coverage. Desktop Library, CLI status and JSON share one catalog overview. The desktop also supports local filtering, recorded source events, native path pickers and confirmed edits to storage limits, reserve, weekly cap, download hours and frequency.
 
 | Operation | Current behavior | Remaining boundary |
 | --- | --- | --- |
 | config init/check | Exclusive config creation and strict validation. | No automatic configuration migration. |
+| alerts | List open publisher access events and return a failing status on request. Library shows alerts on refresh. | No background notifications or network requests. |
 | add-volume | Register a backup disk in an initialized vault from the CLI or desktop. Preview checks the folder and warns about shared filesystems. Confirmation rechecks the selection and preserves existing approvals. | No automatic replication or proof of independent media. See [interruption handling](contracts.md#backup-disk-registration). |
 | init | Bundled local SQLite, writer lock, stable vault/disk UUIDs, empty-directory adoption. The catalog filesystem is classified before the database is created. A volume is classified before its marker is written. | Full power-loss recovery remains open. FAT, exFAT, an unknown type, a read-only mount, and a network catalog are refused. A network payload volume is allowed by policy and was not mounted live. |
 | Network route | Native publisher and updater requests share the [configured route](contracts.md#network-routing). Offline status and settings show the route type without the address. | No probe of the proxy or guarantee of anonymity. Installer scripts run separately. |
