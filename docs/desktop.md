@@ -48,6 +48,8 @@ If the default configuration already exists, the app starts on **Open existing**
 
 ## Library and source events
 
+[View the Library in light mode](assets/desktop-library-light.png) or [dark mode](assets/desktop-library.png).
+
 Open **Library** to refresh the local catalog. The summary shows saved originals, watches and open publisher alerts. Storage shows optional backup counts. **Without backup** counts original plans without a recorded replica. A disconnected or damaged backup may still have a catalog record. Reconnect the disk and verify its files before relying on it.
 
 Filter multiple copies by model, disk, origin, commit or plan. Combine words to narrow the list. Expand a revision for the exact ID. A local import can match its own recorded bytes without publisher verification. Saved models have no automatic expiration.
