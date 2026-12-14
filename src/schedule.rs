@@ -833,12 +833,16 @@ fn write_unit(path: &Path, body: &str) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("schedule unit path has no parent directory"))?;
-    if let Ok(meta) = fs::symlink_metadata(parent)
-        && crate::vault::is_link_or_reparse(&meta)
-    {
-        return Err(io::Error::other(
-            "schedule unit directory cannot be a symlink or reparse point",
-        ));
+    let mut ancestor = PathBuf::new();
+    for component in parent.components() {
+        ancestor.push(component);
+        if let Ok(meta) = fs::symlink_metadata(&ancestor)
+            && crate::vault::is_link_or_reparse(&meta)
+        {
+            return Err(io::Error::other(
+                "schedule unit directory cannot traverse a symlink or reparse point",
+            ));
+        }
     }
     if let Ok(meta) = fs::symlink_metadata(path)
         && crate::vault::is_link_or_reparse(&meta)

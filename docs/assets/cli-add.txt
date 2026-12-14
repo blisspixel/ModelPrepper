@@ -3,9 +3,9 @@ preview  offline, source unchecked
   requested ref  main
   file profile  publisher-safetensors-v1
   network route  direct
-  models  /var/tmp/modelprepper-demo-UQAEii/vault/models
-  downloads  /var/tmp/modelprepper-demo-UQAEii/vault/modelprepper-stage
-  disk free  4.3 GB (4.0 GiB)
+  models  /home/pueo/.cache/tmp/modelprepper-demo-QP2Zlg/vault/models
+  downloads  /home/pueo/.cache/tmp/modelprepp...-QP2Zlg/vault/modelprepper-stage
+  disk free  978.6 GB (911.4 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
   payload size  unknown until review

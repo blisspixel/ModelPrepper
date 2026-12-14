@@ -266,6 +266,7 @@ fn fetch_with_clock(
     let prepared = prepare_locked(&catalog, config, plan_id, kernel)?;
     let stage_root = checked_stage(config, stage)?;
     let plan_stage = stage_root.join(plan_id);
+    check_path(&plan_stage)?;
     if let Some(seal) = recover(&prepared, &catalog)? {
         remove_dir_if_present(&plan_stage)?;
         return Ok(seal);

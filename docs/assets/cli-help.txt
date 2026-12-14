@@ -39,6 +39,10 @@ Local copies:
                   folder
   keep-tools      Preview a local folder of runtime archives and tools. Confirm
                   to keep its bytes
+  link-tools      Link a preserved model plan to a kept tool set, or remove a
+                  link
+  tool-links      List linked model plans and tool sets, optionally verifying
+                  files on disk
   inspect-gguf    Inspect GGUF structure in a saved bundle offline, without
                   running it
   verify-sealed   Hash one preserved plan on its custody volume or a named

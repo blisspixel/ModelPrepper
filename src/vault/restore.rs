@@ -1418,6 +1418,25 @@ fn sealed_status(
     }
 }
 
+pub(super) fn is_tool_kit(row: &CustodyRow) -> Result<bool> {
+    let Some(name) = row.repo.strip_prefix("local-tools/") else {
+        return Ok(false);
+    };
+    let files = parse_manifest(&row.manifest)?;
+    Ok(row.provenance == PROVENANCE_LOCAL_BASELINE
+        && tool_repo(name).ok().as_deref() == Some(row.repo.as_str())
+        && row.revision == tool_revision(&files)?
+        && row.relative == adoption::relative_dir(&row.repo, &row.revision)
+        && baseline_id(&row.repo, &row.revision, &files)? == row.plan_id
+        && !files.is_empty()
+        && files.len() <= 1024
+        && !files.iter().any(|file| {
+            file.path
+                .split('/')
+                .any(|s| s.starts_with('.') || s.eq_ignore_ascii_case(BUNDLE_NAME))
+        }))
+}
+
 pub(super) fn load_custody(catalog: &super::Catalog, plan_id: &str) -> Result<Option<CustodyRow>> {
     match catalog.db.query_row(
         "SELECT plan_id, repo_id, resolved_revision, provenance, volume_label, relative_dir, manifest FROM custody WHERE plan_id = ?1",
