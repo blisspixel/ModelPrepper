@@ -1720,6 +1720,35 @@ pub fn render_collection_list(
     lines.join("\n")
 }
 
+pub fn render_inspection(report: &crate::vault::GgufInspection, columns: usize) -> String {
+    let mut lines = vec![
+        format!("GGUF structure  {} ({})", report.status, report.reason),
+        format!("  bundle  {}", report.bundle_id),
+        field(
+            columns,
+            "coverage",
+            &format!("{} selected, {} skipped", report.selected, report.skipped),
+        ),
+    ];
+    for file in &report.files {
+        lines.push(field(columns, "file", &file.path));
+        lines.push(field(
+            columns,
+            "layout",
+            &format!("{} ({})", file.status, file.reason),
+        ));
+        lines.push(field(columns, "template", file.template_comparison));
+        if let Some(sha) = &file.template_sha256 {
+            lines.push(format!("  SHA-256  {sha}"));
+        }
+    }
+    lines.push(
+        "No integrity check or runtime approval. Verify bytes separately with verify-sealed."
+            .into(),
+    );
+    lines.join("\n")
+}
+
 pub fn render_sealed(
     report: &crate::vault::SealedVerification,
     color: bool,

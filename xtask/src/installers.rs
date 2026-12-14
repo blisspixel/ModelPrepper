@@ -314,6 +314,8 @@ fn installed_cli_recovers_from_the_backup_volume_alone(case: &Case) -> Result<()
     let incoming = case.root.join("incoming");
     fs::create_dir(&incoming).map_err(io("incoming"))?;
     fs::write(incoming.join("weights.txt"), b"native recovery fixture").map_err(io("weights"))?;
+    // A byte-for-byte recovery can still contain an unsupported GGUF.
+    fs::write(incoming.join("sample.gguf"), b"GGUF\x63\0\0\0").map_err(io("sample"))?;
     let revision = "a".repeat(40);
     let custody = case.cli(&[
         "import",
@@ -422,6 +424,20 @@ fn installed_cli_recovers_from_the_backup_volume_alone(case: &Case) -> Result<()
         .join("backup/preserved/local/fixture")
         .join(&revision)
         .join("weights.txt");
+    let bundle = payload
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or("bundle path")?;
+    let checked = case.raw(&["inspect-gguf", "--bundle", bundle])?;
+    ensure!(!checked.ok());
+    let inspection: Value = serde_json::from_str(&checked.stdout).map_err(|e| e.to_string())?;
+    ensure!(
+        inspection["status"] == "unsupported"
+            && inspection["selected"] == 1
+            && inspection["runtime_authorized"] == false
+            && inspection["bundle_id"] == plan.as_str(),
+        "{inspection}"
+    );
     fs::write(&payload, b"damaged").map_err(io("payload"))?;
     let damaged = case.raw(&["verify-sealed", "--config", recovery, "--plan", &plan])?;
     ensure!(!damaged.ok());
