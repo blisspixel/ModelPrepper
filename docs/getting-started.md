@@ -117,9 +117,26 @@ select = ["model-Q4_K_M.gguf"]
 
 The review keeps only the named files plus the repository's license and notice files, and records the profile and selection it used. It shares the vault's catalog, quota, weekly cap and reserve with the originals, and seals into its own folder, so two quants of one commit can sit side by side. Approve and fetch it like any other review. A quantization cannot restore the original weights' precision, so keep the original too. [Inspect the saved GGUF](#inspect-a-saved-gguf) separately before considering an offline task. Changing a watch's `select` list saves a new review that needs its own approval.
 
+## Keep tools offline
+
+A model can outlast the software needed to use it. Start with a task you depend on, such as transcribing a recording on a laptop, and save the pieces needed to repeat it.
+
+1. Collect the exact runtime archive or installer for your operating system and processor, required libraries, offline installation instructions and a small example with an expected result. Keep license terms, original source URLs, release identifiers, trusted checksums and verification material. Test that the installer works without a download. Preserve archives intact because copying unpacked files does not preserve executable bits or symlinks.
+2. Put only the files you intend to keep in a dedicated folder outside the vault, catalog and staging area. Remove secrets. The tool copies every listed file, including scripts, as inert bytes. It does not download, unpack or run them.
+3. Run the following preview. Check its source, destination, size and complete file list. Repeat with the printed `--confirm` digest to save the exact set on the default disk.
+
+```sh
+modelprepper keep-tools --path "/path/to/prepared-folder" --name text-runtime-linux
+```
+
+4. Keep the returned plan ID with your model notes. Use `verify-sealed --plan PLAN_ID` for file integrity. The local label is independent of any publisher claim. Confirm the publisher separately before installing anything.
+5. Restore to a clean environment with networking off. [Run the example](validation-drills.md#offline-task-and-restore) and record the outcome, runtime version and model revision. Repeat after changing either.
+
+Keep a second location for anything irreplaceable if you can. A disconnected drive elsewhere can protect against a lost machine. Two folders on one disk share the same failure risk. Keep a separate private catalog snapshot and configuration. A mirror is a possible source, and it can disappear too. Check rights before sharing anything. ModelPrepper does not seed or publish files.
+
 ## Inspect a saved GGUF
 
-On main, point the CLI at the folder containing `modelprepper-bundle.json` on either disk. Use a stable local folder and stop other writers first. The command does not need a catalog, network or running model.
+Point the CLI at the folder containing `modelprepper-bundle.json` on either disk. Use a stable local folder and stop other writers first. The command does not need a catalog, network or running model.
 
 ```sh
 modelprepper inspect-gguf --bundle "/path/to/saved/folder"
@@ -249,7 +266,7 @@ An empty list is not a live availability check. Read `unknown_upstream_history` 
 
 ## Check timer
 
-On main, preview again after any configuration edit, including a change of watched repositories. Compare the planned starts against download hours. For example, daily at 00:05 UTC misses a 01:00-06:00 window. An hourly check can catch it. Interval timers on macOS have no fixed UTC start. Host delays, clock changes and sleep can affect actual runs. After a failed install, inspect the host scheduler even if the previous timer files were restored.
+Preview again after any configuration edit, including a change of watched repositories. Compare the planned starts against download hours. For example, daily at 00:05 UTC misses a 01:00-06:00 window. An hourly check can catch it. Interval timers on macOS have no fixed UTC start. Host delays, clock changes and sleep can affect actual runs. After a failed install, inspect the host scheduler even if the previous timer files were restored.
 
 `schedule preview` shows the timer that would run one `watch` pass at the configured check frequency (daily by default; `settings set check-frequency hourly|6h|daily|weekly`), including the command, the config path, the stage path, and a digest. `schedule install` writes that timer only when the digest matches. `schedule remove` deletes that timer and no other job. This guide does not install one. The CI fixture injects the host command and does not enable a live scheduler. Approval stays manual per review: run `decide --decision approve` for a proposed plan.
 

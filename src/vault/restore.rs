@@ -653,6 +653,115 @@ fn scan_bundles(config: &Config, catalog: Catalog) -> Result<Rebuild> {
     })
 }
 
+/// A local tool kit is data. Keeping it gives no assurance about execution,
+/// compatibility or publisher provenance.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolReceipt {
+    pub preview: String,
+    pub saved: bool,
+    pub plan_id: String,
+    pub repo_id: String,
+    pub source: PathBuf,
+    pub destination: PathBuf,
+    pub size_bytes: u64,
+    pub files: Vec<String>,
+    pub provenance: &'static str,
+    pub transfer_authorized: bool,
+}
+
+/// With no confirmation, inspect the source and destination without copying.
+/// Recompute the preview under the writer lock before publishing the same set.
+pub fn keep_tools(
+    config: &Config,
+    source: &Path,
+    name: &str,
+    confirmation: Option<&str>,
+) -> Result<ToolReceipt> {
+    let repo = format!("local-tools/{name}");
+    if !name
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        || normalize_repo(&repo).as_deref().ok() != Some(repo.as_str())
+        || crate::validation::validate_file_path(name).is_err()
+    {
+        return Err(Error::new(
+            "invalid_tool_name",
+            "Choose a portable name of up to 96 ASCII characters. Start with a letter or digit and use only letters, digits, dots, hyphens and underscores.",
+        ));
+    }
+    let prepared = prepare_baseline(
+        config,
+        source,
+        repo,
+        BaselineKind::Tools,
+        &config.storage.default_volume,
+    )?;
+    let preview = digest(
+        &serde_json::to_vec(&(
+            "modelprepper.keep-tools.v1",
+            &prepared.plan_id,
+            &prepared.source,
+            &prepared.published,
+            &prepared.vault_id,
+            &prepared.volume.volume_id,
+            &config.catalog_path,
+            digest(&config.canonical_bytes()?),
+        ))
+        .map_err(|error| Error::new("output_failed", error.to_string()))?,
+    );
+    if confirmation.is_some_and(|token| token != preview) {
+        return Err(Error::new(
+            "tool_preview_changed",
+            "The tool folder, vault or policy changed. Review the tool files again.",
+        ));
+    }
+    let receipt = ToolReceipt {
+        preview,
+        saved: confirmation.is_some(),
+        plan_id: prepared.plan_id.clone(),
+        repo_id: prepared.repo.clone(),
+        source: prepared.source.clone(),
+        destination: prepared.published.clone(),
+        size_bytes: prepared.size,
+        files: prepared.files.iter().map(|f| f.path.clone()).collect(),
+        provenance: PROVENANCE_LOCAL_BASELINE,
+        transfer_authorized: false,
+    };
+    if confirmation.is_some() {
+        publish_baseline(config, prepared)?;
+    } else if !directory_exists(&prepared.published)? {
+        check_volume_budget(
+            &prepared.catalog,
+            config,
+            &prepared.volume.label,
+            &prepared.plan_id,
+            prepared.size,
+        )?;
+    }
+    Ok(receipt)
+}
+
+enum BaselineKind<'a> {
+    Import(&'a str),
+    Tools,
+}
+
+struct PreparedBaseline {
+    catalog: Catalog,
+    vault_id: String,
+    volume: super::VolumeStatus,
+    source: PathBuf,
+    repo: String,
+    revision: String,
+    plan_id: String,
+    published: PathBuf,
+    staging: PathBuf,
+    files: Vec<ManifestFile>,
+    sha512s: BTreeMap<String, String>,
+    size: u64,
+}
+
 /// Copy a local folder and record it as a baseline. Upstream proof is not invented.
 pub fn import_baseline(
     config: &Config,
@@ -672,24 +781,57 @@ pub fn import_baseline(
             "a local-baseline revision is a 40-hex label, not an upstream pin",
         ));
     }
+    let prepared = prepare_baseline(
+        config,
+        source,
+        repo,
+        BaselineKind::Import(revision),
+        volume_label,
+    )?;
+    publish_baseline(config, prepared)
+}
+
+fn prepare_baseline(
+    config: &Config,
+    source: &Path,
+    repo: String,
+    kind: BaselineKind<'_>,
+    volume_label: &str,
+) -> Result<PreparedBaseline> {
     let catalog = open_catalog(config, false)?;
-    let current = report(&catalog, config)?;
-    let volume = mounted(&current, volume_label)?;
+    let owner = super::identities(&catalog, config)?;
+    let (identity, path) = owner
+        .volumes
+        .into_iter()
+        .find(|(id, _)| id.label == volume_label)
+        .ok_or_else(|| Error::new("unknown_volume", "the named volume is not in this vault"))?;
+    let volume = super::volume_status(identity, path)?;
+    if volume.state != "mounted" {
+        return Err(Error::new(
+            "volume_unavailable",
+            "connect the configured destination disk with its original identity",
+        ));
+    }
     crate::filesystem::admit(&volume.path, crate::filesystem::Purpose::Payload)?;
     let source = adoption::checked_source(config, source)?;
-    let names = collect_files(&source)?;
+    let tools = matches!(kind, BaselineKind::Tools);
+    if tools
+        && (source.file_name().is_none()
+            || crate::config::paths_overlap(&source, &config.stage_dir()))
+    {
+        return Err(Error::new(
+            "unsafe_tool_source",
+            "Choose a dedicated folder outside the downloads directory.",
+        ));
+    }
+    let names = collect_payload(&source, tools, 1024)?;
     if names.is_empty() {
         return Err(Error::new(
             "empty_revision",
             "a local baseline needs at least one file",
         ));
     }
-    if names.len() > 1024 {
-        return Err(Error::new(
-            "too_many_files",
-            "a local baseline is limited to 1024 files",
-        ));
-    }
+    seal::check_bundle_paths(names.iter().map(String::as_str))?;
     let mut files = Vec::with_capacity(names.len());
     let mut sha512s = BTreeMap::new();
     for name in names {
@@ -723,18 +865,59 @@ pub fn import_baseline(
         });
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
-    let plan_id = baseline_id(&repo, revision, &files)?;
+    let revision = match kind {
+        BaselineKind::Import(revision) => revision.to_owned(),
+        BaselineKind::Tools => {
+            let identity = serde_json::to_vec(&("modelprepper.tools.v1", &files))
+                .map_err(|error| Error::new("output_failed", error.to_string()))?;
+            digest(&identity)[..40].to_owned()
+        }
+    };
+    let plan_id = baseline_id(&repo, &revision, &files)?;
     let size = files
         .iter()
         .try_fold(0_u64, |total, file| total.checked_add(file.size_bytes))
         .ok_or_else(|| Error::new("size_overflow", "baseline size exceeds u64 capacity"))?;
-    volume.require_identity(&current.vault_id)?;
+    volume.require_identity(&owner.vault_id)?;
     let root = fs::canonicalize(&volume.path).map_err(super::io)?;
     check_path(&root)?;
-    let published = adoption::publish_dir(&root, &repo, revision);
+    let published = adoption::publish_dir(&root, &repo, &revision);
     let staging = root.join(".modelprepper-adopt").join(&plan_id);
     check_path(&published)?;
     check_path(&staging)?;
+    Ok(PreparedBaseline {
+        catalog,
+        vault_id: owner.vault_id,
+        volume,
+        source,
+        repo,
+        revision,
+        plan_id,
+        published,
+        staging,
+        files,
+        sha512s,
+        size,
+    })
+}
+
+fn publish_baseline(config: &Config, prepared: PreparedBaseline) -> Result<BaselineImport> {
+    let PreparedBaseline {
+        catalog,
+        vault_id,
+        volume,
+        source,
+        repo,
+        revision,
+        plan_id,
+        published,
+        staging,
+        files,
+        sha512s,
+        size,
+    } = prepared;
+    let volume_label = volume.label.as_str();
+    let revision = revision.as_str();
     let consistent_with = consistent_plan(&catalog, &plan_id, &files)?;
     if directory_exists(&published)? {
         sweep(&published, &files)?;
@@ -747,7 +930,7 @@ pub fn import_baseline(
         {
             return Err(conflict());
         }
-        volume.require_identity(&current.vault_id)?;
+        volume.require_identity(&vault_id)?;
         record_baseline(&catalog, &plan_id, &repo, revision, volume_label, &files)?;
         return Ok(baseline_view(
             plan_id,
@@ -760,7 +943,6 @@ pub fn import_baseline(
         ));
     }
     check_volume_budget(&catalog, config, volume_label, &plan_id, size)?;
-    seal::check_bundle_paths(files.iter().map(|file| file.path.as_str()))?;
     let bundle = baseline_bundle(&plan_id, &repo, revision, &files, &sha512s)?;
     stage_payload_files(
         &source,
@@ -768,13 +950,13 @@ pub fn import_baseline(
         &files,
         &bundle,
         &CopyDisks {
-            vault_id: &current.vault_id,
+            vault_id: &vault_id,
             source: None,
-            destination: volume,
+            destination: &volume,
         },
         config.storage.min_free_bytes,
     )?;
-    volume.require_identity(&current.vault_id)?;
+    volume.require_identity(&vault_id)?;
     if let Some(parent) = published.parent() {
         fs::create_dir_all(parent).map_err(super::io)?;
         adoption::sync_dir(parent)?;
@@ -784,7 +966,7 @@ pub fn import_baseline(
         adoption::sync_dir(parent)?;
     }
     sweep(&published, &files)?;
-    volume.require_identity(&current.vault_id)?;
+    volume.require_identity(&vault_id)?;
     record_baseline(&catalog, &plan_id, &repo, revision, volume_label, &files)?;
     Ok(baseline_view(
         plan_id,
@@ -930,6 +1112,9 @@ fn insert_replica(
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct SealedVerification {
+    /// For a local follow-up inspection only. Do not export private paths.
+    #[serde(skip)]
+    pub bundle_path: Option<PathBuf>,
     pub provenance: String,
     pub verified_payload_bytes: Option<u64>,
     pub target_free_bytes: Option<u64>,
@@ -1091,9 +1276,11 @@ pub fn verify_sealed_on_volume(
         });
     }
     volume.require_identity(&ownership.vault_id)?;
-    Ok(sealed_report(
-        &row, &volume, kind, "verified", matched, checked,
-    ))
+    let mut result = sealed_report(&row, &volume, kind, "verified", matched, checked);
+    if matched && has_bundle {
+        result.bundle_path = Some(directory);
+    }
+    Ok(result)
 }
 
 fn check_bundle_identity(
@@ -1131,6 +1318,7 @@ fn sealed_report(
     };
     let gguf = files.iter().any(|f| crate::readiness::is_gguf(&f.path));
     SealedVerification {
+        bundle_path: None,
         provenance: row.provenance.clone(),
         verified_payload_bytes,
         target_free_bytes: None,
@@ -1778,21 +1966,42 @@ fn mounted<'a>(current: &'a super::Status, label: &str) -> Result<&'a super::Vol
 
 /// Sorted regular payload paths, excluding the root bundle manifest.
 pub(super) fn collect_files(root: &Path) -> Result<Vec<String>> {
+    collect_payload(root, false, usize::MAX)
+}
+
+fn collect_payload(root: &Path, tools: bool, file_limit: usize) -> Result<Vec<String>> {
     let mut files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let mut entries = Vec::new();
         for entry in fs::read_dir(&dir).map_err(super::io)? {
-            entries.push(entry.map_err(super::io)?.path());
-        }
-        entries.sort();
-        for path in entries {
+            let entry = entry.map_err(super::io)?;
+            let path = entry.path();
             let meta = fs::symlink_metadata(&path).map_err(super::io)?;
             if linked(&meta) {
                 return Err(Error::new(
                     "unsafe_path",
                     "payload trees cannot contain links or reparse points",
                 ));
+            }
+            if tools {
+                let name = entry.file_name();
+                let hidden = name.as_encoded_bytes().starts_with(b".");
+                #[cfg(windows)]
+                let hidden = hidden || {
+                    use std::os::windows::fs::MetadataExt;
+                    meta.file_attributes() & 0x2 != 0
+                };
+                if hidden
+                    || (dir == root
+                        && name
+                            .to_str()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(BUNDLE_NAME)))
+                {
+                    return Err(Error::new(
+                        "unsafe_tool_source",
+                        "Choose a dedicated tool folder without hidden entries or a root bundle manifest.",
+                    ));
+                }
             }
             if meta.is_dir() {
                 stack.push(path);
@@ -1820,6 +2029,12 @@ pub(super) fn collect_files(root: &Path) -> Result<Vec<String>> {
             }
             crate::validation::validate_file_path(&text)?;
             files.push(text);
+            if files.len() > file_limit {
+                return Err(Error::new(
+                    "too_many_files",
+                    "a local baseline is limited to 1024 files",
+                ));
+            }
         }
     }
     files.sort();

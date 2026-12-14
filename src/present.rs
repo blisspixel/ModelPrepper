@@ -1333,6 +1333,45 @@ pub fn render_rebuild(rebuild: &crate::vault::Rebuild, color: bool, columns: usi
     lines.join("\n")
 }
 
+pub fn render_tools(report: &crate::vault::ToolReceipt, columns: usize) -> String {
+    let mut lines = vec![
+        if report.saved {
+            "Tool files saved"
+        } else {
+            "Tool files preview"
+        }
+        .to_string(),
+        field(columns, "name", &report.repo_id),
+        field(columns, "source", &report.source.display().to_string()),
+        field(
+            columns,
+            "destination",
+            &report.destination.display().to_string(),
+        ),
+        format!(
+            "  {} files, {} bytes",
+            report.files.len(),
+            report.size_bytes
+        ),
+    ];
+    for file in &report.files {
+        lines.push(format!("  {file}"));
+    }
+    lines.push("Local bytes only. No publisher authentication, installation or execution.".into());
+    if report.saved {
+        lines.push(format!(
+            "Verify with the same configuration and verify-sealed --plan {}",
+            report.plan_id
+        ));
+    } else {
+        lines.push(format!(
+            "Review every file. To copy, repeat with --confirm {}",
+            report.preview
+        ));
+    }
+    lines.join("\n")
+}
+
 pub fn render_import(
     imported: &crate::vault::BaselineImport,
     color: bool,
@@ -3340,6 +3379,7 @@ mod tests {
         assert!(!mismatch_text.contains(r"\\?\"));
 
         let mut sealed_offline = crate::vault::SealedVerification {
+            bundle_path: None,
             provenance: "fixture".into(),
             verified_payload_bytes: None,
             target_free_bytes: None,

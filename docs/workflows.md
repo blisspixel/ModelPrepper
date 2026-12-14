@@ -5,7 +5,7 @@
 | Situation | First screen or command | What matters next |
 | --- | --- | --- |
 | Saving a first model | New vault, then Add model | Choose a disk, preview offline and see where files will go. Review publisher evidence and costs before approving one exact selection. |
-| Returning after a week | Library or `status` | Check disconnected disks, originals without backups and source events. Verify a copy before relying on it. |
+| Returning after a week | Library or `status` | Check saved items, available disks, watches and source events. Verify a copy before relying on it. |
 | Restoring a machine | Open existing, then Missing catalog | Prefer the private catalog snapshot and matching configuration. Explain lost history before a bundle rebuild. Test the restored model in its runtime. |
 | Managing many copies | Filter copies, Settings or CLI | Find a model by name, revision, plan or disk. Check the storage limit and free-space reserve before copying. Understand how changing policy affects grants. |
 | Running a server | CLI, structured output and an optional user timer | Inspect configured watches, preview the exact job, bound transfers, record failures locally and make removal explicit. |
@@ -17,6 +17,8 @@ Use the Rust library for state, validation and permissions. A different client m
 | Operation | CLI and JSON today | Desktop today |
 | --- | --- | --- |
 | Local overview | `status`, `status --json` and `alerts` | Library, Refresh and Source events |
+| Local tool archives | `keep-tools`, then confirm the preview | Library, Keep tools offline, Review files, Copy listed files |
+| GGUF structure | `inspect-gguf --bundle DIRECTORY` | Verify the copy and select Inspect GGUF |
 | Budget and frequency | `settings` and `settings set` | Settings, Review change, Confirm and save |
 | Inspect and keep | `add`, `propose`, `decide` and `fetch` | Add model, Saved reviews and explicit actions |
 | Check an existing folder | `verify-local` and `adopt` | Check against a saved review and copy matches. Moving originals stays in the CLI. |

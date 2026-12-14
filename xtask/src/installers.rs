@@ -286,6 +286,40 @@ fn installed_cli_adds_a_disk_to_an_initialized_vault(case: &Case) -> Result<()> 
             && status["summary"]["automatic_expiration"] == false,
         "{status}"
     );
+    let kit = case.root.join("offline kit");
+    fs::create_dir(&kit).map_err(io("offline kit"))?;
+    let archive = kit.join("runtime.tar");
+    fs::write(&archive, b"tiny archive fixture").map_err(io("local archive"))?;
+    let mut args = vec![
+        "keep-tools",
+        "--config",
+        config,
+        "--path",
+        "offline kit",
+        "--name",
+        "runtime",
+    ];
+    let review = case.cli(&args)?;
+    ensure!(
+        review["saved"] == false && review["transfer_authorized"] == false,
+        "{review}"
+    );
+    args.extend([
+        "--confirm",
+        review["preview"].as_str().ok_or("tool preview")?,
+    ]);
+    fs::write(&archive, b"different content").map_err(io("changed local archive"))?;
+    ensure!(!case.raw(&args)?.ok());
+    fs::write(&archive, b"tiny archive fixture").map_err(io("local archive"))?;
+    let saved = case.cli(&args)?;
+    ensure!(
+        saved["saved"] == true && saved["provenance"] == "local-baseline",
+        "{saved}"
+    );
+    ensure!(read(&archive)? == b"tiny archive fixture");
+    let plan = saved["plan_id"].as_str().ok_or("tool id")?;
+    let checked = case.cli(&["verify-sealed", "--config", config, "--plan", plan])?;
+    ensure!(checked["matched"] == true, "{checked}");
     Ok(())
 }
 
