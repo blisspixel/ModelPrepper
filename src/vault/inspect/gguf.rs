@@ -442,4 +442,70 @@ mod tests {
         }
         assert_eq!(check(&data), Err("unsupported_limit"));
     }
+
+    #[test]
+    fn rejects_ambiguous_metadata_before_reading_weights() {
+        assert_eq!(check(b"fake"), Err("unsupported_format"));
+        assert_eq!(check(&header(0, 0)), Err("unsupported_no_tensors"));
+        for (name, kind, reason) in [
+            ("", 2, "invalid_metadata"),
+            ("hidden\0key", 6, "invalid_metadata"),
+            ("general.alignment", 5, "invalid_alignment"),
+            ("tokenizer.chat_template", 3, "invalid_metadata"),
+            ("unknown", 15, "unsupported_metadata_type"),
+        ] {
+            let mut data = header(1, 1);
+            key(&mut data, name, kind);
+            assert_eq!(check(&data), Err(reason));
+        }
+        for (alignment, reason) in [
+            (0_u32, "invalid_alignment"),
+            (7, "invalid_alignment"),
+            (8192, "unsupported_limit"),
+        ] {
+            let mut data = header(1, 1);
+            key(&mut data, "general.alignment", 4);
+            data.extend(alignment.to_le_bytes());
+            assert_eq!(check(&data), Err(reason));
+        }
+        let mut data = header(1, 1);
+        key(&mut data, "nested", 9);
+        data.extend(9_u32.to_le_bytes());
+        assert_eq!(check(&data), Err("unsupported_nested_array"));
+        let mut data = header(1, 4);
+        for (i, kind) in [2, 5, 11, 7].into_iter().enumerate() {
+            key(&mut data, &format!("array.{i}"), 9);
+            data.extend((kind as u32).to_le_bytes());
+            data.extend(1_u64.to_le_bytes());
+            data.extend(vec![0; [2, 4, 8, 1][i]]);
+        }
+        tensor(&mut data, "a", &[1], 0, 0);
+        data.resize(data.len().next_multiple_of(32) + 4, 0);
+        assert_eq!(check(&data), Ok(None));
+        let mut data = header(1, 1);
+        key(&mut data, "bool", 7);
+        data.push(2);
+        assert_eq!(check(&data), Err("invalid_metadata"));
+    }
+
+    #[test]
+    fn refuses_invalid_shapes_and_duplicate_tensor_names() {
+        for (name, dims, kind, reason) in [
+            ("", &[1_u64][..], 0, "invalid_tensor"),
+            ("a\0b", &[1], 0, "invalid_tensor"),
+            ("a", &[], 0, "invalid_tensor"),
+            ("b", &[1, 0], 0, "invalid_tensor"),
+            ("c", &[1; 5], 0, "unsupported_rank"),
+            ("d", &[1], 1000, "unsupported_tensor_type"),
+        ] {
+            let mut data = header(1, 0);
+            tensor(&mut data, name, dims, kind, 0);
+            assert_eq!(check(&data), Err(reason));
+        }
+        let mut data = header(2, 0);
+        for offset in [0, 32] {
+            tensor(&mut data, "same", &[1], 0, offset);
+        }
+        assert_eq!(check(&data), Err("invalid_tensor"));
+    }
 }

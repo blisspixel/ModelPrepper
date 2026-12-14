@@ -224,3 +224,30 @@ fn refuses_a_link_to_an_otherwise_valid_file_outside_the_bundle() {
     assert!(file["template_sha256"].is_null());
     assert_eq!(fs::read(target).unwrap(), bytes);
 }
+
+#[test]
+fn empty_selection_changed_size_and_non_files_are_never_inspected() {
+    let dir = bundle(&model(None));
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join(MODEL);
+    fs::write(&path, b"changed").unwrap();
+    assert_eq!(
+        inspect(&root, None, "not_inspected")["reason"],
+        "size_changed"
+    );
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(
+        inspect(&root, None, "not_inspected")["reason"],
+        "not_regular"
+    );
+    let manifest = root.join(MANIFEST);
+    let mut doc: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    doc["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| f["path"] != MODEL);
+    fs::write(&manifest, doc.to_string()).unwrap();
+    assert_eq!(report(&root, None, "not_inspected")["reason"], "no_gguf");
+    assert!(!run(&root, Some("invalid"), false).status.success());
+}
