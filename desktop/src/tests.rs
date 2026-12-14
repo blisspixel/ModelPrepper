@@ -204,3 +204,95 @@ fn register_disk_needs_the_current_vault_and_an_explicit_confirmation() {
     assert_eq!(library.volumes.len(), 2);
     assert!(library.replicas.is_empty());
 }
+
+#[test]
+fn library_and_source_events_use_only_local_records_at_all_widths() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("vault.toml");
+    vault::setup(
+        &path,
+        Some(&root.join("store")),
+        Some("5MB"),
+        Some("1MB"),
+        true,
+    )
+    .unwrap();
+    let source = root.join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("file"), b"fixture").unwrap();
+    let config = modelprepper::Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    let first = vault::import_baseline(
+        &config,
+        &source,
+        "example/orchard",
+        &"a".repeat(40),
+        "primary",
+    )
+    .unwrap();
+    vault::import_baseline(
+        &config,
+        &source,
+        "example/field-guide",
+        &"b".repeat(40),
+        "primary",
+    )
+    .unwrap();
+    let run = |job| engine::run(&path, job, |_, _| true).unwrap();
+    let Report::Library(snapshot) = run(Job::Open) else {
+        panic!()
+    };
+    assert_eq!(snapshot.summary.originals_without_backup, 2);
+    assert!(snapshot.summary.next_run.is_none() && snapshot.summary.timer_installed.is_none());
+    let backup = root.join("spare");
+    fs::create_dir(&backup).unwrap();
+    let token = vault::register_volume(&path, "spare", &backup, None)
+        .unwrap()
+        .confirmation;
+    vault::register_volume(&path, "spare", &backup, Some(&token)).unwrap();
+    let config = modelprepper::Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    vault::replica(&config, &first.plan_id, "spare").unwrap();
+    let Report::Library(snapshot) = run(Job::Open) else {
+        panic!()
+    };
+    assert_eq!(snapshot.summary.originals_without_backup, 1);
+    assert_eq!(snapshot.summary.originals, 2);
+    assert_eq!(snapshot.summary.backup_copies, 1);
+    let ctx = Context::default();
+    install(&ctx);
+    let mut app = Desktop::new(false);
+    app.in_vault = true;
+    app.navigate(Page::Report(Box::new(Report::Library(snapshot))));
+    for width in [360., 860., 1190.] {
+        let labels = frame(&mut app, &ctx, width);
+        assert!(
+            labels.iter().any(|s| s.contains("Without backup")),
+            "{labels:?}"
+        );
+        assert!(labels.iter().any(|s| s == "Settings"));
+    }
+    app.forms.filter = "ORCHARD spare".into();
+    let labels = frame(&mut app, &ctx, 1190.);
+    assert!(labels.iter().any(|s| s == "example/orchard"), "{labels:?}");
+    assert!(!labels.iter().any(|s| s == "example/field-guide"));
+    app.forms.filter = "no such name".into();
+    assert!(
+        frame(&mut app, &ctx, 1190.)
+            .iter()
+            .any(|s| s.starts_with("No copies match"))
+    );
+    app.navigate(Page::Report(Box::new(run(Job::Events))));
+    assert!(
+        frame(&mut app, &ctx, 360.)
+            .iter()
+            .any(|s| s == "No access changes recorded")
+    );
+    app.navigate(Page::Report(Box::new(run(Job::Settings))));
+    assert!(
+        frame(&mut app, &ctx, 1190.)
+            .iter()
+            .any(|s| s == "Edit check frequency")
+    );
+    assert!(app.pending.is_none());
+}

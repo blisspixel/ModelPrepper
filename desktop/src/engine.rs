@@ -19,6 +19,9 @@ pub enum Operation {
 }
 
 pub enum Job {
+    Settings,
+    SaveSettings(Box<crate::preferences::Change>),
+    Events,
     PreviewSetup {
         root: String,
         backup_root: String,
@@ -59,11 +62,13 @@ pub enum Job {
 }
 
 pub enum Report {
+    Settings(Box<crate::preferences::Settings>),
+    Events(vault::Status),
     Setup(vault::Setup),
     Volume(Box<vault::VolumeRegistration>),
     Recovery(Box<vault::RecoveryPreview>),
     Rebuilt(Box<vault::Rebuild>),
-    Library(vault::Status),
+    Library(Box<vault::Overview>),
     Backup(vault::CatalogBackup),
     Preview(Box<Intent>),
     Review(Box<Reviewed>),
@@ -575,7 +580,12 @@ fn execute(
         Job::Recover(preview) => vault::recover_missing(&load()?.0, &preview)
             .map(Box::new)
             .map(Report::Rebuilt),
-        Job::Open => vault::status(&load()?.0).map(Report::Library),
+        Job::Settings => crate::preferences::load(path).map(Report::Settings),
+        Job::SaveSettings(change) => crate::preferences::save(path, *change).map(Report::Settings),
+        Job::Events => vault::status(&load()?.0).map(Report::Events),
+        Job::Open => vault::overview(&load()?.0)
+            .map(Box::new)
+            .map(Report::Library),
         Job::Preview {
             source,
             revision,

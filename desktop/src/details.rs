@@ -1,9 +1,11 @@
 //! Saved decisions and fresh disk checks are separate observations.
 use crate::{
     engine::{Operation, Reviewed},
-    style::{action, bytes, card, note, row, title, warning},
+    style::{GREEN, INK, action, bytes, card, note, row, section, title, warning},
 };
-use eframe::egui::{Button, Ui};
+use eframe::egui::{
+    Button, CollapsingHeader, Color32, Label, RichText, ScrollArea, TextWrapMode, Ui,
+};
 use modelprepper::{
     inventory::EvidenceStatus,
     plan::Blocker,
@@ -65,89 +67,140 @@ fn guidance(blocker: Blocker) -> Option<&'static str> {
     })
 }
 
+fn files_label(count: usize) -> String {
+    if count == 1 {
+        "1 file".into()
+    } else {
+        format!("{count} files")
+    }
+}
+
+fn fact(ui: &mut Ui, label: &str, value: &str) {
+    note(ui, label);
+    ui.add(Label::new(RichText::new(value).size(18.).strong().color(INK)).wrap());
+}
+
+fn overview(ui: &mut Ui, p: &Proposal) {
+    let r = &p.review;
+    let count = files_label(r.selected_files.len());
+    let amount = bytes(r.payload_bytes);
+    if ui.available_width() >= 540. {
+        ui.columns(3, |columns| {
+            fact(&mut columns[0], "Selection", &count);
+            fact(&mut columns[1], "Total size", &amount);
+            fact(&mut columns[2], "Destination", &r.volume_label);
+        });
+    } else {
+        row(ui, "Selection", &format!("{count}, {amount}"));
+        row(ui, "Destination", &r.volume_label);
+    }
+    for file in &r.selection {
+        row(ui, "Selected GGUF", file);
+    }
+}
+
+fn ids(ui: &mut Ui, p: &Proposal) {
+    row(ui, "Commit", &p.review.inventory.source.resolved_revision);
+    row(ui, "Plan", &p.plan_id);
+    row(ui, "Vault ID", &p.review.vault_id);
+    row(ui, "Disk ID", &p.review.volume_id);
+}
+
+fn evidence(ui: &mut Ui, p: &Proposal) {
+    let r = &p.review;
+    let license = &r.inventory.license;
+    let status = match license.status {
+        EvidenceStatus::Matched => "License text matched",
+        EvidenceStatus::Unreviewed => "Unreviewed",
+        EvidenceStatus::Conflicting => "Conflicting evidence",
+        EvidenceStatus::NoticePresent => "Notice requires review",
+    };
+    section(ui, "LICENSE AND TERMS");
+    row(ui, "License", &license.license_id);
+    row(ui, "Evidence", status);
+    for item in &r.evidence {
+        CollapsingHeader::new(format!("Read saved text from {}", item.path))
+            .id_salt(("evidence", &item.path))
+            .wrap_mode(TextWrapMode::Wrap)
+            .show(ui, |ui| {
+                row(ui, "SHA-256", &item.sha256);
+                note(
+                    ui,
+                    "Publisher text follows. Check separate terms and local rules before use.",
+                );
+                ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                    ui.add(Label::new(&item.text).wrap().selectable(true));
+                });
+            });
+    }
+    if !r.terms_not_captured.is_empty() {
+        warning(
+            ui,
+            "Some publisher terms are missing from this review. Check them before approving.",
+        );
+        pages(
+            ui,
+            "Terms without saved text",
+            &r.terms_not_captured,
+            |ui, term| {
+                row(ui, &term.reason, &term.path);
+            },
+        );
+    }
+}
+
 pub fn review(ui: &mut Ui, p: &Proposal) {
     let r = &p.review;
     let source = &r.inventory.source;
-    let license = &r.inventory.license;
-    title(ui, "Source review");
-    card(ui, |ui| {
-        ui.strong(&source.repo_id);
-        row(ui, "Commit", &source.resolved_revision);
-        row(ui, "Plan", &p.plan_id);
-        row(ui, "Destination", &r.volume_label);
-        row(ui, "Selected files", &bytes(r.payload_bytes));
-        row(ui, "Keep free", &bytes(r.min_free_bytes));
-        note(
-            ui,
-            "Temporary space is extra. This review does not verify a local copy.",
-        );
-    });
-    card(ui, |ui| {
-        let decision = match p.decision {
-            Decision::Pending => "Awaiting a decision",
-            Decision::Approved => "Approval recorded",
-            Decision::Rejected => "Rejected",
-        };
-        row(ui, "Saved decision", decision);
-        if p.decision == Decision::Approved {
-            note(
-                ui,
-                "The vault checks the saved permission again before downloading.",
-            );
-        }
-        if !p.policy_current {
-            warning(ui, "Vault policy has changed. Request a new review.");
-        }
-        for reason in r.blockers.iter().copied().filter_map(guidance) {
-            warning(ui, reason);
-        }
-        let evidence = match license.status {
-            EvidenceStatus::Matched => "License text matched",
-            EvidenceStatus::Unreviewed => "Unreviewed",
-            EvidenceStatus::Conflicting => "Conflicting evidence",
-            EvidenceStatus::NoticePresent => "Notice requires review",
-        };
-        row(ui, "License", &license.license_id);
-        row(ui, "Evidence", evidence);
-        for item in &r.evidence {
-            ui.push_id((&p.plan_id, &item.path), |ui| {
-                ui.collapsing(format!("Read saved text from {}", item.path), |ui| {
-                    row(ui, "SHA-256", &item.sha256);
-                    note(
-                        ui,
-                        "Publisher text follows. Check separate terms and local rules before use.",
-                    );
-                    eframe::egui::ScrollArea::vertical()
-                        .max_height(240.)
-                        .show(ui, |ui| {
-                            ui.add(eframe::egui::Label::new(&item.text).wrap().selectable(true));
-                        });
-                });
-            });
-        }
-        ui.push_id(("terms", &p.plan_id), |ui| {
-            pages(
-                ui,
-                "Terms without saved text",
-                &r.terms_not_captured,
-                |ui, term| {
-                    row(ui, &term.reason, &term.path);
-                },
-            );
-        });
-    });
-    ui.push_id(&p.plan_id, |ui| {
+    section(ui, "SOURCE REVIEW");
+    title(ui, &source.repo_id);
+    ui.push_id(("review", &p.plan_id), |ui| {
         card(ui, |ui| {
-            if r.selected_files.is_empty() {
-                note(ui, "No files selected.");
+            let decision = match p.decision {
+                Decision::Pending => "Awaiting your decision",
+                Decision::Approved => "Approval recorded",
+                Decision::Rejected => "Rejected",
+            };
+            ui.strong(decision);
+            if !p.policy_current {
+                warning(ui, "Vault policy has changed. Request a new review.");
             }
-            pages(ui, "Files to keep", &r.selected_files, |ui, file| {
-                row(ui, &bytes(file.size_bytes), &file.path);
+            for reason in r.blockers.iter().copied().filter_map(guidance) {
+                warning(ui, reason);
+            }
+            overview(ui, p);
+            row(ui, "Requested version", &source.requested_revision);
+            row(ui, "Pinned commit", &source.resolved_revision);
+            ui.collapsing("Plan and disk identifiers", |ui| {
+                row(ui, "Plan", &p.plan_id);
+                row(ui, "Vault ID", &r.vault_id);
+                row(ui, "Disk ID", &r.volume_id);
             });
-            pages(ui, "Excluded files", &r.excluded_files, |ui, path| {
-                ui.label(path);
-            });
+            if r.selected_files.is_empty() {
+                warning(ui, "No files selected.");
+            } else {
+                ui.collapsing(
+                    format!("Inspect {}", files_label(r.selected_files.len())),
+                    |ui| {
+                        pages(ui, "Files to keep", &r.selected_files, |ui, file| {
+                            row(ui, &bytes(file.size_bytes), &file.path);
+                        });
+                    },
+                );
+            }
+            if !r.excluded_files.is_empty() {
+                ui.collapsing(
+                    format!("Excluded files ({})", r.excluded_files.len()),
+                    |ui| {
+                        pages(ui, "Excluded files", &r.excluded_files, |ui, path| {
+                            ui.add(Label::new(path).wrap());
+                        });
+                    },
+                );
+            }
+            note(ui, "A saved review does not verify a local copy.");
         });
+        card(ui, |ui| evidence(ui, p));
     });
 }
 
@@ -182,16 +235,20 @@ fn offered(decision: Decision, held: bool, op: Operation) -> bool {
     }
 }
 
-fn location(ui: &mut Ui, p: &Reviewed) {
+fn folders(ui: &mut Ui, p: &Reviewed) {
     row(ui, "Models", &p.destination.display().to_string());
     row(ui, "Temporary files", &p.staging.display().to_string());
+    row(ui, "Network route", p.route);
+}
+
+fn limits(ui: &mut Ui, p: &Reviewed) {
     row(ui, "Storage limit", &bytes(p.storage_limit));
+    row(ui, "Keep free", &bytes(p.review.min_free_bytes));
     row(
         ui,
         "Weekly limit",
         &modelprepper::settings::format_size(p.weekly_limit),
     );
-    row(ui, "Network route", p.route);
 }
 
 pub fn controls(ui: &mut Ui, p: &Reviewed) -> Option<Operation> {
@@ -202,19 +259,24 @@ pub fn controls(ui: &mut Ui, p: &Reviewed) -> Option<Operation> {
     let hold = transfer_hold(p);
     let mut next = None;
     card(ui, |ui| {
-        ui.strong("Current settings");
-        location(ui, p);
+        section(ui, "TRANSFER SETTINGS");
+        folders(ui, p);
+        ui.collapsing("Storage and weekly limits", |ui| limits(ui, p));
+        note(ui, "Allow extra disk space for temporary files.");
+        ui.separator();
         if let Some(reason) = hold {
             warning(ui, reason);
         } else if p.decision == Decision::Approved {
+            ui.strong("Download approved files");
             note(
                 ui,
-                "If connection limits changed, refresh approval before retrying.",
+                "The vault checks your permission again before downloading. Refresh approval if connection limits changed.",
             );
         } else {
+            ui.strong("Allow future downloads?");
             note(
                 ui,
-                "Approval lets the command line and matching watches download these files.",
+                "Approval lets the desktop, command line and matching watches download these files. You will confirm your choice next.",
             );
         }
         ui.horizontal_wrapped(|ui| {
@@ -230,17 +292,18 @@ pub fn controls(ui: &mut Ui, p: &Reviewed) -> Option<Operation> {
                 ),
                 (Operation::Reject, "Reject..."),
             ] {
-                if offered(p.decision, hold.is_some(), op) {
-                    let primary = op == Operation::Fetch
-                        || (op == Operation::Approve && p.decision == Decision::Pending);
-                    let clicked = if primary {
-                        action(ui, label)
-                    } else {
-                        ui.button(label).clicked()
-                    };
-                    if clicked {
-                        next = Some(op);
-                    }
+                if !offered(p.decision, hold.is_some(), op) {
+                    continue;
+                }
+                let primary = op == Operation::Fetch
+                    || (op == Operation::Approve && p.decision == Decision::Pending);
+                let clicked = if primary {
+                    action(ui, label)
+                } else {
+                    ui.button(label).clicked()
+                };
+                if clicked {
+                    next = Some(op);
                 }
             }
         });
@@ -261,46 +324,14 @@ pub fn confirm(ui: &mut Ui, p: &Reviewed, op: Operation) -> bool {
         Operation::Reject => ("Reject this review permanently?", "Reject permanently"),
         Operation::Fetch => ("Download the approved files?", "Start download"),
     };
-    title(ui, heading);
     let r = &p.review;
-    card(ui, |ui| {
-        ui.strong(&r.inventory.source.repo_id);
-        row(ui, "Commit", &r.inventory.source.resolved_revision);
-        row(ui, "Plan", &p.plan_id);
-        row(
-            ui,
-            "File profile",
-            p.profile
-                .as_deref()
-                .unwrap_or("Unknown under the current policy"),
-        );
-        for file in &r.selection {
-            row(ui, "GGUF selection", file);
-        }
-        row(ui, "Vault ID", &r.vault_id);
-        row(ui, "Disk", &r.volume_label);
-        row(ui, "Disk ID", &r.volume_id);
-        row(ui, "License", &r.inventory.license.license_id);
-        row(ui, "Files selected", &r.selected_files.len().to_string());
-        let mut size = bytes(r.payload_bytes);
-        if r.payload_bytes >= 1000 {
-            size.push_str(&format!(" ({} bytes)", r.payload_bytes));
-        }
-        row(ui, "Selected size", &size);
-        if op != Operation::Reject {
-            location(ui, p);
-            row(ui, "Keep free", &bytes(r.min_free_bytes));
-            note(
-                ui,
-                "Downloads require extra temporary space. Total space and network usage can exceed the selected file size.",
-            );
-        }
-    });
+    section(ui, "CONFIRM YOUR DECISION");
+    title(ui, heading);
     match op {
         Operation::Approve => {
             warning(
                 ui,
-                "This gives the desktop app, command line and matching watches permission to download this exact selection. A watch can use it while this window is closed.",
+                "Approval lets the desktop, command line and matching watches download this exact selection. A watch can run while this window is closed.",
             );
             note(
                 ui,
@@ -313,31 +344,73 @@ pub fn confirm(ui: &mut Ui, p: &Reviewed, op: Operation) -> bool {
         ),
         Operation::Fetch => warning(
             ui,
-            "This can contact Hugging Face and its download hosts using the route shown above. The app will check the grant, reuse verified work and verify the selected files before publication.",
+            "This may contact Hugging Face and its download hosts using the route below. The app rechecks your permission and verifies the selected files before saving the copy.",
         ),
     }
-    ui.push_id(("confirm", &p.plan_id, button), |ui| action(ui, button))
-        .inner
+    card(ui, |ui| {
+        ui.heading(&r.inventory.source.repo_id);
+        overview(ui, p);
+        row(ui, "License", &r.inventory.license.license_id);
+        row(
+            ui,
+            "File profile",
+            p.profile
+                .as_deref()
+                .unwrap_or("Unknown under the current policy"),
+        );
+        row(ui, "Exact size", &format!("{} bytes", r.payload_bytes));
+        if !r.terms_not_captured.is_empty() && op != Operation::Reject {
+            warning(
+                ui,
+                "This review is missing some publisher terms. Check them before continuing.",
+            );
+        }
+        ui.separator();
+        ids(ui, p);
+    });
+    if op != Operation::Reject {
+        card(ui, |ui| {
+            section(ui, "DESTINATION AND LIMITS");
+            folders(ui, p);
+            limits(ui, p);
+            note(
+                ui,
+                "Downloads require extra temporary space. Disk and network usage can exceed the selected file size.",
+            );
+        });
+    }
+    ui.push_id(("confirm", &p.plan_id, button), |ui| {
+        if op == Operation::Reject {
+            ui.add(
+                Button::new(RichText::new(button).strong().color(Color32::WHITE))
+                    .fill(Color32::from_rgb(151, 44, 44))
+                    .corner_radius(7),
+            )
+            .clicked()
+        } else {
+            action(ui, button)
+        }
+    })
+    .inner
 }
 
 pub fn verified(ui: &mut Ui, v: &SealedVerification) {
-    title(ui, "File verification");
+    section(ui, "FILE VERIFICATION");
+    title(ui, &v.repo_id);
     card(ui, |ui| {
-        ui.strong(&v.repo_id);
-        row(ui, "Location", &v.volume_label);
-        row(ui, "Disk state", v.volume_state);
-        row(ui, "Source", &v.provenance);
-        row(ui, "Commit", &v.resolved_revision);
-        row(ui, "Plan", &v.plan_id);
         if v.action == "offline" {
             warning(
                 ui,
                 "No files checked. Reconnect this disk or verify another copy.",
             );
         } else if v.matched {
-            ui.strong("All recorded files matched on this disk.");
+            ui.label(
+                RichText::new("All recorded files matched on this disk.")
+                    .strong()
+                    .color(GREEN),
+            );
             if let Some(size) = v.verified_payload_bytes {
-                row(ui, "Verified files", &bytes(size));
+                row(ui, "Verified size", &bytes(size));
             }
         } else {
             warning(
@@ -348,6 +421,11 @@ pub fn verified(ui: &mut Ui, v: &SealedVerification) {
                 row(ui, file.status, &file.path);
             }
         }
+        row(ui, "Disk", &v.volume_label);
+        row(ui, "Disk state", v.volume_state);
+        row(ui, "Source", &v.provenance);
+        row(ui, "Commit", &v.resolved_revision);
+        row(ui, "Plan", &v.plan_id);
         if v.readiness_profile == "unsupported_gguf" {
             note(ui, "The readiness checker does not support GGUF yet.");
         }

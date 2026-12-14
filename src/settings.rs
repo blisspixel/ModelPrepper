@@ -118,7 +118,7 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-fn finite_size(bytes: u64) -> String {
+pub(crate) fn finite_size(bytes: u64) -> String {
     const UNITS: [(u64, &str); 5] = [
         (1_000_000_000_000_000, "PB"),
         (1_000_000_000_000, "TB"),
@@ -469,7 +469,7 @@ pub fn view(config_path: &Path, located: &Config, stored_bytes: Option<u64>) -> 
             label: "check schedule",
             value: crate::schedule::Frequency::parse(&located.schedule.frequency).map_or_else(
                 |_| located.schedule.frequency.clone(),
-                |frequency| format!("{} ({} UTC)", frequency.as_str(), frequency.calendar()),
+                |frequency| if cfg!(target_os = "macos") {frequency.as_str().into()} else {format!("{} ({} UTC)", frequency.as_str(), frequency.calendar())},
             ),
             default: Some("daily".into()),
             note: Some(
@@ -523,8 +523,36 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
+    apply_setting(config_path, name, raw, None)
+}
+
+/// Commit an edit only if it still describes the same configuration and vault.
+pub fn set_if_unchanged(
+    config_path: &Path,
+    name: &str,
+    raw: &str,
+    expected_digest: &str,
+    vault_id: &str,
+) -> Result<SettingChange> {
+    apply_setting(config_path, name, raw, Some((expected_digest, vault_id)))
+}
+
+fn apply_setting(
+    config_path: &Path,
+    name: &str,
+    raw: &str,
+    expected: Option<(&str, &str)>,
+) -> Result<SettingChange> {
     let key = find_key(name)?;
     let text = crate::cli::read_text(config_path)?;
+    if let Some((expected_digest, _)) = expected
+        && crate::plan::digest(text.as_bytes()) != expected_digest
+    {
+        return Err(Error::new(
+            "settings_changed",
+            "The configuration changed. Review it again.",
+        ));
+    }
     let before = Config::parse(&text)?;
     let (value_toml, shown) = match key.kind {
         Kind::Size { unlimited } => {
@@ -621,7 +649,14 @@ pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
         }
     }
     let policy_changed = before.canonical_bytes()? != after.canonical_bytes()?;
-    let _writer = crate::vault::lock_settings(&before, config_path)?;
+    let _writer = match expected {
+        Some((_, vault)) => Some(crate::vault::lock_reviewed_settings(
+            &before,
+            config_path,
+            vault,
+        )?),
+        None => crate::vault::lock_settings(&before, config_path)?,
+    };
     if crate::cli::read_text(config_path)? != text {
         return Err(Error::new(
             "config_changed",

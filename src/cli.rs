@@ -870,9 +870,9 @@ pub(crate) fn execute_with(
         Command::Setup(SetupCommand::Status { config }) => {
             let loaded = Config::parse(&read_text(&config)?)?;
             let located = crate::vault::locate(&loaded, &config)?;
-            let status = crate::vault::status(&located)?;
+            let status = crate::vault::overview(&located)?;
             show(&view, &status, true, |status| {
-                crate::present::render_status(status, view.color, view.columns)
+                crate::present::render_overview(status, view.color, view.columns)
             })
         }
         Command::Setup(SetupCommand::Update {
