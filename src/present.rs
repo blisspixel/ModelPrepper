@@ -489,6 +489,36 @@ fn next_for(error: &Error) -> String {
     }
 }
 
+pub fn render_brief(r: &crate::vault::Brief, color: bool, columns: usize) -> String {
+    let free = r
+        .default_free_bytes
+        .map(human_pair)
+        .unwrap_or_else(|| "unknown".into());
+    [
+        verdict(color, columns, CYAN, "brief", "  Local records only"),
+        field(columns, "originals", &r.recorded_originals.to_string()),
+        field(columns, "watches", &r.configured_watches.to_string()),
+        field(columns, "undecided", &r.pending_reviews.to_string()),
+        field(columns, "open alerts", &r.open_alerts.to_string()),
+        field(
+            columns,
+            "last open",
+            r.latest_open_observation_utc.as_deref().unwrap_or("none"),
+        ),
+        field(columns, "history gaps", &r.history_gaps.to_string()),
+        field(
+            columns,
+            "unavailable",
+            &format!("{} disk(s)", r.unavailable_volumes),
+        ),
+        field(columns, "default disk", &r.default_disk.replace('_', " ")),
+        field(columns, "free", &free),
+        field(columns, "reserve", &human_pair(r.reserve_bytes)),
+        field(columns, "next", r.next),
+    ]
+    .join("\n")
+}
+
 pub fn render_alerts(report: &crate::vault::Alerts, color: bool, columns: usize) -> String {
     let mut lines = vec![verdict(
         color,

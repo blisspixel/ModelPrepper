@@ -249,6 +249,8 @@ An optional Omarchy bar widget in [plugins/omarchy-presence](../plugins/omarchy-
 
 With bytes remaining, fetch checks before reserving and again at each segment boundary including retries. A closed window yields `download_window_closed` and a paused watch entry. A previously reserved charge and committed bytes stay available under normal retry rules. A segment in progress may finish. Metadata, local verification and sealing of staged bytes are unaffected.
 
+`brief` returns a schema 1 local snapshot. It counts custody records, configured watches, undecided proposals, open publisher events, repositories with recovery history gaps and volumes without a mounted identity. The latest observation is the maximum last-seen time among open events or null. The default disk compares measured free space with the configured reserve independently of the storage quota. Unavailable disks have null free space. The report omits identifiers, paths, event details and model names. Success indicates a completed report even when a disk needs attention. Normal catalog opening rules apply.
+
 `alerts` reads unresolved watch events offline. `--fail-on-open` sets `ok` false when the report contains open events. Counts of copies are repository-wide and include other revisions. Recovered gaps are listed separately. A successful new resolution clears earlier access alerts for the corresponding watch. A transport error never establishes loss.
 
 ## Scheduler preview

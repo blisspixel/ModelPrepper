@@ -181,6 +181,12 @@ pub enum SetupCommand {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
     },
+    /// Summarize local disk conditions, reviews and alerts without model names or paths.
+    Brief {
+        /// Vault configuration file.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+    },
     /// List unresolved publisher access changes from the local catalog.
     Alerts {
         /// Vault configuration file.
@@ -899,6 +905,12 @@ pub(crate) fn execute_with(
                 })
             }
         },
+        Command::Setup(SetupCommand::Brief { config }) => {
+            let report = crate::vault::brief(&located_config(&config)?)?;
+            show(&view, &report, true, |r| {
+                crate::present::render_brief(r, view.color, view.columns)
+            })
+        }
         Command::Setup(SetupCommand::Alerts {
             config,
             fail_on_open,

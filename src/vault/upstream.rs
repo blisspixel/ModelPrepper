@@ -166,18 +166,20 @@ pub(super) fn mark_gap(db_handle: &Connection, repo_id: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn has_gap_table(conn: &Connection) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+        WHERE type='table' AND name='recovery_history_gaps')",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(db)
+}
+
 /// Older catalogs and vaults without a bundle reconstruction have no annotations.
 /// An empty list makes no assertion about access before this catalog existed.
 pub(super) fn gaps(db_handle: &Connection) -> Result<Vec<String>> {
-    let annotated: bool = db_handle
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema
-            WHERE type='table' AND name='recovery_history_gaps')",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(db)?;
-    if !annotated {
+    if !has_gap_table(db_handle)? {
         return Ok(Vec::new());
     }
     let mut query = db_handle

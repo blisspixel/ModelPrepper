@@ -2192,7 +2192,15 @@ fn alerts_require_publisher_evidence_and_clear_after_a_successful_watch() {
     let active = check();
     assert_eq!(active["ok"], false);
     assert_eq!(active["open_count"], 1);
+    let brief = crate::vault::brief(&config).unwrap();
+    assert_eq!(brief.open_alerts, 1);
     let report = crate::vault::alerts(&config).unwrap();
+    assert_eq!(
+        brief.latest_open_observation_utc.as_ref(),
+        Some(&report.alerts[0].last_seen)
+    );
+    let text = crate::present::render_brief(&brief, false, 80);
+    assert!(text.contains("open alerts") && !text.contains(&report.alerts[0].repo_id));
     assert_eq!(report.open_count, 1);
     assert_eq!(report.alerts[0].observations, 2);
     assert_eq!(
@@ -2204,6 +2212,12 @@ fn alerts_require_publisher_evidence_and_clear_after_a_successful_watch() {
     assert!(shown.contains("no local copy"));
     pass(None);
     assert_eq!(check()["open_count"], 0);
+    assert_eq!(
+        crate::vault::brief(&config)
+            .unwrap()
+            .latest_open_observation_utc,
+        None
+    );
     assert_eq!(crate::vault::alerts(&config).unwrap().open_count, 0);
     assert_eq!(crate::vault::status(&config).unwrap().upstream.len(), 1);
 }
