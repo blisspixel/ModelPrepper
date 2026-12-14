@@ -19,6 +19,16 @@ pub enum Operation {
 }
 
 pub enum Job {
+    Inspect {
+        bundle: PathBuf,
+        plan: String,
+        reference: Option<String>,
+    },
+    Tools {
+        path: PathBuf,
+        name: String,
+        confirm: Option<String>,
+    },
     Settings,
     PreviewSchedule(PathBuf),
     SaveSettings(Box<crate::preferences::Change>),
@@ -63,6 +73,8 @@ pub enum Job {
 }
 
 pub enum Report {
+    Inspection(vault::GgufInspection),
+    Tools(vault::ToolReceipt),
     Settings(Box<crate::preferences::Settings>),
     Events(vault::Status),
     Setup(vault::Setup),
@@ -675,6 +687,33 @@ fn execute(
                     LocalCheck::report(check.0.reviewed, check.0.source, report)
                 }
             }
+        }
+        Job::Inspect {
+            bundle,
+            plan,
+            reference,
+        } => {
+            let report = vault::inspect_gguf(&bundle, reference.as_deref())?;
+            if report.bundle_id != plan {
+                return Err(Error::new(
+                    "bundle_changed",
+                    "This folder now identifies another selection. Verify the copy again.",
+                ));
+            }
+            Ok(Report::Inspection(report))
+        }
+        Job::Tools {
+            path,
+            name,
+            confirm,
+        } => {
+            if !path.is_absolute() {
+                return Err(Error::new(
+                    "invalid_tool_folder",
+                    "Choose a local folder using its full path.",
+                ));
+            }
+            vault::keep_tools(&load()?.0, &path, &name, confirm.as_deref()).map(Report::Tools)
         }
         Job::Verify { plan, volume } => {
             vault::verify_sealed_on_volume(&load()?.0, &plan, Some(&volume)).map(Report::Verified)

@@ -1,18 +1,18 @@
 # Roadmap
 
-The [v0.13.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.13.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+The [v0.14.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.14.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
 
-## Current delivery sequence
+## Delivered in v0.14.0
 
 1. Preview the intended schedule from Settings and the CLI, catch download hours that miss every planned start and preserve timer files on failed replacement. Preview is available on main. Verify installed state separately.
-2. Inspect a retained GGUF selection offline ([#188](https://github.com/blisspixel/ModelPrepper/issues/188)). On main, the [bounded CLI inspection](getting-started.md#inspect-a-saved-gguf) accounts for selected files and compares template digests without interpreting instructions. Keep structural findings separate from hashes and runtime tests.
-3. Bring inspection to desktop and agent workflows. Check agreement on unsupported layouts, missing copies and changed templates. Verify published archives and provenance before using them in recovery drills.
+2. Inspect a retained GGUF selection offline ([#188](https://github.com/blisspixel/ModelPrepper/issues/188)). The [bounded CLI inspection](getting-started.md#inspect-a-saved-gguf) accounts for selected files and compares template digests without interpreting instructions. Keep structural findings separate from hashes and runtime tests.
+3. Use the same inspector in desktop and CLI workflows. Keep local tools with a reviewed copy step. Prioritize preserved originals and access changes in Library. Stage service downloads on the data disk by default in the headless example.
 
 ## Shared interface priorities
 
 [User workflows and interface coverage](workflows.md) define the common outcomes. Library, CLI status and JSON now share one local overview. Desktop settings use the same policy checks as the CLI. Keep these decisions in the Rust library as terminal and agent clients grow.
 
-1. Make scheduled checks visible and reversible. Preview the actual CLI executable, watches, limits and host job. Distinguish installed state and next run from configuration. Cover pause, remove, restart and missed checks.
+1. Finish the scheduling workflow after preview. Distinguish installed state and next run from configuration. Cover pause, remove, restart and missed checks.
 2. Add explicit protection for exact revisions across clients and recovery before retention previews. Keep every saved model by default.
 3. Build a keyboard-first terminal view and read-only agent tools on the same reports. Extend to reviewed writes only after comparing their confirmation and refusal paths with the desktop and CLI.
 

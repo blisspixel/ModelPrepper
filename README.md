@@ -22,10 +22,11 @@ You are responsible for what you download, keep, run, and share, and for the law
 
 - **Verify and keep.** Pin a model to an exact commit, check its license evidence, approve it, and ModelPrepper downloads it in resumable segments, checks every file against the publisher's hashes, and seals it as an ordinary self-contained folder.
 - **Watch.** Check for new commits on demand or set up a schedule. If a repository becomes unavailable, a revision goes missing, or access is restricted, ModelPrepper records the event and shows which copies it protects.
-- **Back up and rebuild.** Keep a verified second copy on another disk, and rebuild the catalog from your disks with the internet unreachable.
+- **Keep what makes it usable.** [Save local runtime installers, dependencies and instructions](docs/getting-started.md#keep-tools-offline) alongside your models. Verify the files and try a real task offline.
+- **Recover.** Saved models stay on disk when a publisher disappears or storage fills up. ModelPrepper does not automatically delete them. You can rebuild the catalog offline or keep an optional second copy elsewhere.
 - **Stay in control.** `modelprepper settings` shows the quota, free-space reserve, weekly download cap, downloads folder, and check frequency in plain words, and `settings set quota 400GB` changes one. Model payload transfers need approval. Source reviews retrieve metadata and supporting evidence. There is no sharing service.
 
-You can [install the v0.13.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
+You can [install the v0.14.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
 
 ## Desktop preview
 
@@ -33,9 +34,9 @@ You can [install the v0.13.0 preview](docs/installation.md#install-a-preview) on
 
 Choose **System**, **Light** or **Dark**. [Compare storage layouts](docs/storage-layouts.md) for a small removable drive, a laptop, a NAS or a large archive.
 
-**Library** shows the copies in your catalog, which originals lack a recorded backup and how much of your default disk's storage limit is in use. Filter by model, disk, revision or plan. These examples use small local test files on Linux.
+**Library** shows what you have saved, what you watch, publisher alerts and space used on the default disk. Filter by model, disk, revision or plan. These examples use small local test files on Linux.
 
-![Library in dark mode with three local originals and their backup status](docs/assets/desktop-library.png)
+![Dark Library with two example models, one offline tool set and storage usage](docs/assets/desktop-library.png)
 
 [View the same library in light mode](docs/assets/desktop-library-light.png)
 
@@ -43,7 +44,11 @@ Choose **System**, **Light** or **Dark**. [Compare storage layouts](docs/storage
 
 ![Creating a vault with a folder picker and storage limits](docs/assets/desktop-setup.png)
 
-Choose a second disk during setup or [add one later](docs/desktop.md#add-a-backup-disk) to [keep a verified replica](docs/desktop.md#keep-a-second-model-copy). [Back up the catalog](docs/desktop.md#back-up-the-catalog) separately to keep your reviews and decisions. If the database is lost, [rebuild offline](docs/desktop.md#recover-a-missing-catalog) from your disks.
+Choose [Keep tools offline](docs/desktop.md#keep-tools-offline) to review a folder of installers, licenses and recovery instructions. Keep the original archives intact. Nothing is run during intake.
+
+![Preparing a local tool folder for review](docs/assets/desktop-tools.png)
+
+For an optional extra copy, choose a second disk during setup or [add one later](docs/desktop.md#add-a-backup-disk) to [keep a verified replica](docs/desktop.md#keep-a-second-model-copy). [Back up the catalog](docs/desktop.md#back-up-the-catalog) separately to keep your reviews and decisions. If the database is lost, [rebuild offline](docs/desktop.md#recover-a-missing-catalog) from your disks.
 
 ![Verifying a local test copy without running the model](docs/assets/desktop-verify.png)
 
@@ -53,7 +58,7 @@ Choose a second disk during setup or [add one later](docs/desktop.md#add-a-backu
 
 You can [choose a network route](docs/getting-started.md#choose-a-network-route) before contacting a publisher. [Privacy on disk](docs/storage.md#privacy-on-disk) explains what the vault records locally.
 
-**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.13.0 use catalog schema 9. Opening an earlier catalog upgrades it. Keep the backup if you need to return to an older version.
+**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.14.0 use catalog schema 9. Opening an earlier catalog upgrades it. Keep the backup if you need to return to an older version.
 
 For a new vault, install the preview and run `modelprepper setup`. On first launch in an interactive terminal, `modelprepper` alone also opens the preview. You can see where files would go and how much space is free before anything is written. To use a different disk, include `--root` with an empty folder on that disk.
 
@@ -74,7 +79,7 @@ To contact Hugging Face and save a [source review](docs/source-reviews.md), repe
 
     modelprepper add Qwen/Qwen2.5-0.5B-Instruct --review
 
-A verified copy tells you the selected files match. A [readiness check](docs/getting-started.md#check-offline-readiness) inspects a local recipe. Only an offline task run tests a particular model and runtime together. The current recipe checker accepts publisher safetensors text models. A preserved GGUF needs its own separate test.
+A verified copy tells you the selected files match. A [readiness check](docs/getting-started.md#check-offline-readiness) inspects a local recipe. Only an offline task run tests a particular model and runtime together. The current recipe checker accepts publisher safetensors text models. You can also [inspect GGUF structure and template digests](docs/getting-started.md#inspect-a-saved-gguf) without running the model. A preserved GGUF still needs its own offline test.
 
 [Getting started](docs/getting-started.md) covers adopting a folder you already have, replicas, offline rebuild, watches, and the timer. [Installation](docs/installation.md) covers the native installers.
 

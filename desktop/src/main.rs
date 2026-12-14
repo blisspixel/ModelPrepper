@@ -3,6 +3,7 @@
 mod appearance;
 mod details;
 mod engine;
+mod inspection;
 mod local;
 mod navigation;
 mod pages;
@@ -10,6 +11,7 @@ mod preferences;
 mod recovery;
 mod replica;
 mod style;
+mod tools;
 mod transfer;
 
 use eframe::egui::{self, *};
@@ -77,6 +79,7 @@ struct Forms {
     backup_root: String,
     local: String,
     filter: String,
+    tools: tools::Input,
     disk_label: String,
     disk_folder: String,
 }
@@ -85,6 +88,7 @@ struct Forms {
 enum Page {
     #[default]
     Start,
+    Tools,
     Add,
     Report(Box<Report>),
     Confirm(Box<Reviewed>, Operation),
@@ -146,6 +150,9 @@ impl Desktop {
             }
             Job::SaveSettings(_) => "Saving the reviewed setting",
             Job::Create(_) => "Creating the vault",
+            Job::Inspect { .. } => "Checking GGUF structure without loading the model",
+            Job::Tools { confirm: None, .. } => "Measuring and hashing local tool files",
+            Job::Tools { .. } => "Rechecking and saving the reviewed tool files",
             Job::Verify { .. } => "Hashing files on disk. Large models can take a while.",
             Job::Review(_) => "Requesting evidence from Hugging Face",
             _ => "Reading local storage",
@@ -354,6 +361,7 @@ impl Desktop {
                     submit = Some(Job::Show(plan.clone()));
                 }
             }
+            Page::Tools => tools::form(ui, &mut self.forms.tools, &mut submit),
             Page::Start => self.start(ui, &mut submit),
             Page::Add => self.add(ui, &mut submit),
             Page::Report(report) => {
@@ -411,6 +419,7 @@ impl Desktop {
                         }
                     }
                 }
+                Proceed::Tools => self.navigate(Page::Tools),
                 Proceed::Disk(id) => self.navigate(Page::Disk(id)),
                 Proceed::Register => {
                     if let Page::Report(report) = std::mem::take(&mut self.page)
@@ -644,11 +653,14 @@ fn report_page(
                 *submit = Some(Job::Open);
             }
         }
-        Report::Verified(v) => details::verified(ui, v),
+        Report::Verified(v) => details::verified(ui, v, submit),
+        Report::Inspection(report) => inspection::show(ui, report),
+        Report::Tools(report) => tools::show(ui, report, submit, go),
     }
 }
 
 enum Proceed {
+    Tools,
     Disk(String),
     Register,
     Recover,

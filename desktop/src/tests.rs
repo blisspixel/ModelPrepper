@@ -266,12 +266,32 @@ fn library_and_source_events_use_only_local_records_at_all_widths() {
     app.navigate(Page::Report(Box::new(Report::Library(snapshot))));
     for width in [360., 860., 1190.] {
         let labels = frame(&mut app, &ctx, width);
+        for metric in ["Saved originals", "Watches", "Publisher alerts"] {
+            assert!(labels.iter().any(|s| s.starts_with(metric)), "{labels:?}");
+        }
+        assert!(labels.iter().any(|s| s == "Keep tools offline"));
+        assert!(
+            labels
+                .iter()
+                .any(|s| s.contains("never deletes them automatically"))
+        );
+        assert!(labels.iter().any(|s| s == "Backup copies   1"));
         assert!(
             labels.iter().any(|s| s.contains("Without backup")),
             "{labels:?}"
         );
+        if width > 1000. {
+            assert!(labels.iter().any(|s| s == "Add backup disk"));
+        }
         assert!(labels.iter().any(|s| s == "Settings"));
     }
+    app.forms.filter = "field-guide".into();
+    let labels = frame(&mut app, &ctx, 1190.);
+    assert!(
+        labels
+            .iter()
+            .any(|s| s == "Check original for a second copy")
+    );
     app.forms.filter = "ORCHARD spare".into();
     let labels = frame(&mut app, &ctx, 1190.);
     assert!(labels.iter().any(|s| s == "example/orchard"), "{labels:?}");

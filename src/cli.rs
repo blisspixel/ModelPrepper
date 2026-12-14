@@ -360,6 +360,20 @@ pub enum LocalCopiesCommand {
         #[arg(long)]
         path: PathBuf,
     },
+    /// Preview a local folder of runtime archives and tools. Confirm to keep its bytes.
+    KeepTools {
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Dedicated local folder containing only the files you intend to keep.
+        #[arg(long)]
+        path: PathBuf,
+        /// Short name for this set of tools, for example text-runtime-linux.
+        #[arg(long)]
+        name: String,
+        /// Copy the exact set shown in a previous preview using its digest.
+        #[arg(long)]
+        confirm: Option<String>,
+    },
     /// Inspect GGUF structure in a saved bundle offline, without running it.
     InspectGguf {
         /// Directory containing modelprepper-bundle.json.
@@ -941,6 +955,22 @@ pub(crate) fn execute_with(
             revision,
             path,
         }) => verify_local(&view, quiet, config, plan, repo, revision, path),
+        Command::LocalCopies(LocalCopiesCommand::KeepTools {
+            config,
+            path,
+            name,
+            confirm,
+        }) => {
+            let report = crate::vault::keep_tools(
+                &located_config(&config)?,
+                &path,
+                &name,
+                confirm.as_deref(),
+            )?;
+            show(&view, &report, true, |report| {
+                crate::present::render_tools(report, view.columns)
+            })
+        }
         Command::LocalCopies(LocalCopiesCommand::InspectGguf {
             bundle,
             template_sha256,

@@ -16,7 +16,7 @@ These helpers produce a configured guest, not qualification evidence. The drills
 | Example path | Writer | What to keep there |
 | --- | --- | --- |
 | `/var/lib/modelprepper/config.toml`, `/var/lib/modelprepper/catalog` | Vault operator | Config and local SQLite catalog on the system disk |
-| `/var/lib/modelprepper/stage` | Vault operator | Local checkpoint and partial-file workspace if exercising granted HTTPS fetches. Size this filesystem separately. |
+| `/srv/model-data/stage` | Vault operator only | Checkpoints and partial downloads beside the vault on the mounted data disk. Leave room for staging and publication. |
 | `/srv/model-data/vault` | Vault operator only | Empty directory on the attached data filesystem for the primary volume |
 | `/srv/model-data/incoming` | Intake account | External client's partial and completed files. Give the vault operator read access to completed files. |
 | Separately mounted backup medium | Backup operator or vault writer during replication | Verified bundles, retained configuration and consistent catalog backup |
@@ -74,6 +74,8 @@ The binding stops the service when the mount unit becomes inactive. The conditio
 ## Prepared system service profile
 
 The repository includes a reviewable [system service](../deploy/systemd/modelprepper-vault.service) and [daily timer](../deploy/systemd/modelprepper-vault.timer) for the paths above. They are preparation artifacts; this work installs no VM service. The system service runs one `watch` pass as the dedicated `modelprepper` account, writes only the catalog/stage and vault paths, uses the journal, and has a twelve-hour execution timeout without automatic restart. It requires the data mount and checks its expected UUID before launching. Unlike a skipped condition, a failed pre-start UUID check fails the service. ModelPrepper still checks its own volume markers. See [systemd execution settings](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) and [mount dependencies](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html).
+
+On a machine with a small system disk, the sample service keeps partial downloads on the data disk. Create the private `stage` directory only after verifying the mount. Match manual commands to the service with `modelprepper settings --config /var/lib/modelprepper/config.toml set downloads-folder /srv/model-data/stage`. Compare `schedule preview` with the service arguments and check both paths in `ReadWritePaths`. The system service supplies its own explicit `--stage`, which takes precedence. If upgrading, stop writers and finish or account for any partial transfers in the old directory first. A path change does not migrate them.
 
 When the VM is ready, the administrator must create the unprivileged account and intended directories, install the reviewed native executable at `/usr/local/bin/modelprepper`, substitute the recorded filesystem UUID, and review storage limits and watches. Initialize the vault explicitly as that account after the mount check. The template does not initialize a missing disk. Add any separately approved extra volume to both configuration and writable service paths. Do not run this system timer alongside the per-user timer from `schedule install`.
 

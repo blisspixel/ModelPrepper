@@ -151,6 +151,14 @@ Exactly one directory must be complete. None, several, or one failing any check 
 
 `tokenizer_directory`, `rights.policy_paths`, and the plan's `tokenizer_directory` are omitted when empty, so the inventory, evidence, plan id, review, and bundle bytes of a release without terms files or a separate tokenizer directory are unchanged. `terms_not_captured` is likewise omitted when empty. A release that has them gets new roles and a new plan id. An older binary rejects these fields and roles as unknown. A copy sealed before terms files were selected is not changed. For such a release, `watch` saves a new review whose file set includes the terms file. After approval, `fetch` seals that set as a separate copy of the commit, transferring the whole model again.
 
+## Keeping local tools
+
+`keep-tools --name NAME --path DIRECTORY` previews a dedicated folder. Repeating with `--confirm DIGEST` rehashes the files before copying to the default volume. The confirmation binds the plan, source, destination, catalog location, vault and volume identities and policy. Neither operation downloads or executes a file. As with other catalog operations, opening the catalog can upgrade it. Preview does not publish a copy. A refused confirmation leaves the originals alone.
+
+Use a portable name of up to 96 ASCII characters starting with a letter or digit. Only letters, digits, hyphens, underscores and dots are accepted. Reserved filenames and consecutive or trailing dots are invalid. Choose a folder outside managed paths with 1 to 1024 regular files, portable relative paths, no links, no dot entries, no Windows hidden entries and no root bundle manifest. Review the whole list. The check cannot identify private data inside ordinary files.
+
+The receipt contains `saved`, `preview`, `files`, `source`, `destination`, `size_bytes`, `plan_id`, `repo_id`, `provenance` and `transfer_authorized`. A saved set uses a local label under `local-tools/` and a 40-hex content label derived from the sorted manifest. It counts toward storage and saved originals. Verify or rebuild it like other local baselines. No original executable permissions or empty directories are promised. The confirmation does not authenticate a publisher or authorize a transfer.
+
 ## GGUF structure inspection
 
 `inspect-gguf --bundle DIRECTORY [--template-sha256 HEX] --json` uses the existing schema 1 bundle reader (1 MiB manifest, at most 1024 listed files). It trusts no publisher identity from that document. It uses the manifest only for selection, expected lengths and the reported ID. Unlisted files and completeness across split models are outside coverage. Use a quiescent local folder. Component checks reject observed links and reparse points but cannot prevent concurrent substitution.
@@ -243,7 +251,7 @@ With bytes remaining, fetch checks before reserving and again at each segment bo
 
 ## Scheduler preview
 
-On main, `schedule preview` includes `watch_count`, `download_window_utc` and `window_advice`. The v2 preview digest binds the configuration text read for the preview as well as the generated job. An edit before install requires another preview. A later watch reads the configuration anew. The digest does not authenticate an executable. Desktop uses the same renderer with an explicitly selected CLI and default staging path.
+`schedule preview` includes `watch_count`, `download_window_utc` and `window_advice`. The v2 preview digest binds the configuration text read for the preview as well as the generated job. An edit before install requires another preview. A later watch reads the configuration anew. The digest does not authenticate an executable. Desktop uses the same renderer with an explicitly selected CLI and default staging path.
 
 An install failure attempts to restore previous timer file contents or remove newly created files, skipping files observed to have changed since writing. Existing files must be regular UTF-8 text of at most 1 MiB. This recovery is best effort. It cannot undo host commands, guarantee metadata preservation or arbitrate concurrent edits. No preview queries the host scheduler.
 

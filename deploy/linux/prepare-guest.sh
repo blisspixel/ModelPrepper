@@ -6,7 +6,7 @@
 #   - one UUID line in /etc/fstab for the data mountpoint
 #   - the bare mountpoint (root-owned, immutable while unmounted)
 #   - a system account and its state directory
-#   - the vault and incoming directories on the mounted data disk
+#   - the vault, stage and incoming directories on the mounted data disk
 #   - /usr/local/bin/modelprepper when --binary is given
 #   - the system service and timer when --units is given (the timer is never enabled)
 #
@@ -21,7 +21,7 @@ usage: prepare-guest.sh --data-device DEVICE [options]
   --format               create ext4 on DEVICE; refused if DEVICE has any signature
   --mountpoint PATH      data mountpoint (default /srv/model-data)
   --account NAME         unprivileged vault account (default modelprepper)
-  --state PATH           config, catalog and stage directory (default /var/lib/modelprepper)
+  --state PATH           config and catalog directory (default /var/lib/modelprepper)
   --intake-owner USER    let USER write incoming/ and the vault account read it (default: vault account)
   --binary PATH          install this executable as /usr/local/bin/modelprepper
   --units DIR            install DIR/modelprepper-vault.{service,timer} with the data UUID filled in
@@ -115,6 +115,7 @@ if ! id "$account" >/dev/null 2>&1; then
 fi
 install -d -o "$account" -g "$account" -m 0700 "$state"
 install -d -o "$account" -g "$account" -m 0700 "$mountpoint/vault"
+install -d -o "$account" -g "$account" -m 0700 "$mountpoint/stage"
 if [ -n "$intake_owner" ]; then
 	id "$intake_owner" >/dev/null 2>&1 || die "no such user: $intake_owner"
 	# setgid keeps new intake files in the vault account's group so adoption can read them.
@@ -146,5 +147,6 @@ Record the UUID with your configuration backup. Next, as $account:
   (set storage limits in the config)
   modelprepper config check --config $state/config.toml
   modelprepper init --config $state/config.toml
+  modelprepper settings --config $state/config.toml set downloads-folder $mountpoint/stage
 The timer is installed only with --units and is never enabled by this script.
 EOF

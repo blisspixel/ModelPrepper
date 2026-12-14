@@ -1,6 +1,6 @@
 //! Saved decisions and fresh disk checks are separate observations.
 use crate::{
-    engine::{Operation, Reviewed},
+    engine::{Job, Operation, Reviewed},
     style::{action, bytes, card, colors, note, row, section, title, warning},
 };
 use eframe::egui::{
@@ -402,7 +402,7 @@ pub fn confirm(ui: &mut Ui, p: &Reviewed, op: Operation) -> bool {
     .inner
 }
 
-pub fn verified(ui: &mut Ui, v: &SealedVerification) {
+pub fn verified(ui: &mut Ui, v: &SealedVerification, submit: &mut Option<Job>) {
     section(ui, "FILE VERIFICATION");
     title(ui, &v.repo_id);
     card(ui, |ui| {
@@ -442,6 +442,7 @@ pub fn verified(ui: &mut Ui, v: &SealedVerification) {
             "Verification does not run the model or test offline use.",
         );
     });
+    crate::inspection::offer(ui, v, submit);
     if !v.files.is_empty() {
         ui.push_id((&v.plan_id, &v.volume_label), |ui| {
             card(ui, |ui| {

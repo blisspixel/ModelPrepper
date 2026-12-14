@@ -6,19 +6,19 @@ Read [first steps](start.md) in your language. Open `START-HERE.txt` next to the
 
 ## Download the preview
 
-Choose a desktop archive from [v0.13.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.13.0). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.14.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.14.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.13.0/modelprepper-v0.13.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.13.0/modelprepper-v0.13.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.13.0/modelprepper-v0.13.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.13.0/modelprepper-v0.13.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.14.0/modelprepper-v0.14.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.14.0/modelprepper-v0.14.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.14.0/modelprepper-v0.14.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.14.0/modelprepper-v0.14.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
 These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and [build from source](#run-from-a-checkout) if needed. Linux requires a graphical session and OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.13.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.14.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -48,11 +48,19 @@ If the default configuration already exists, the app starts on **Open existing**
 
 ## Library and source events
 
-Open **Library** to refresh the local catalog. The summary counts originals and backup copies separately. **Without backup** counts original plans without a recorded replica. A disconnected or damaged backup may still have a catalog record. Reconnect the disk and verify its files before relying on it.
+Open **Library** to refresh the local catalog. The summary shows saved originals, watches and open publisher alerts. Storage shows optional backup counts. **Without backup** counts original plans without a recorded replica. A disconnected or damaged backup may still have a catalog record. Reconnect the disk and verify its files before relying on it.
 
 Filter multiple copies by model, disk, origin, commit or plan. Combine words to narrow the list. Expand a revision for the exact ID. A local import can match its own recorded bytes without publisher verification. Saved models have no automatic expiration.
 
 Open Library or select **Refresh** to see unresolved publisher alerts. Choose **Review source alerts** for details. **Source events** reads the access changes recorded by `watch`. Open events, resolved events and gaps after recovery have different meanings. An empty event list cannot tell you whether the publisher still has the model. Opening the page makes no network request.
+
+## Keep tools offline
+
+Choose **Keep tools offline** in Library. Select a dedicated folder of local runtime archives, dependencies, checksums and instructions. Give the set a short name. **Review files** hashes the contents. Check every path and the destination before **Copy listed files**. The original stays in place. These files appear under `local-tools/` with local-baseline provenance. ModelPrepper does not execute them. [Plan and test the complete kit](getting-started.md#keep-tools-offline).
+
+## Inspect GGUF files
+
+After **Verify files on this disk** matches a GGUF copy with a bundle manifest, choose **Inspect GGUF**. You can enter a trusted template digest before inspecting. Read the layout and template result for each file. A verified copy can still have a changed template. [What inspection covers](getting-started.md#inspect-a-saved-gguf).
 
 ## Settings and scheduled checks
 
@@ -62,7 +70,7 @@ Use **Settings** to change the storage limit per disk, free-space reserve, weekl
 
 ![Editing storage and check preferences in a local Linux vault](assets/desktop-settings.png)
 
-On main, choose **Show schedule preview** and select the installed CLI executable. **Preview schedule** shows the proposed calendar, watch count, UTC download hours and timing advice. Expand **Paths and proposed files** to check the exact locations. The preview checks the file path without executing or authenticating the binary. Use a trusted CLI of the same version for installation.
+Choose **Show schedule preview** and select the installed CLI executable. **Preview schedule** shows the proposed calendar, watch count, UTC download hours and timing advice. Expand **Paths and proposed files** to check the exact locations. The preview checks the file path without executing or authenticating the binary. Use a trusted CLI of the same version for installation.
 
 The Library shows the configured frequency and how many watches are in the configuration. It does not inspect a live scheduler. Use the separate CLI to [preview, install or remove the scheduled check](getting-started.md#check-timer). Reinstall after changing frequency. An installed job can run while the window is closed. A foreground desktop download still needs the window to stay open.
 

@@ -192,42 +192,34 @@ pub(super) fn library(
         }
     }
 
-    if ui.available_width() > 460. {
+    let library_actions = |ui: &mut Ui| {
+        if action(ui, "Add a model") {
+            *go = Some(Proceed::Add);
+        }
+        if ui.button("Keep tools offline").clicked() {
+            *go = Some(Proceed::Tools);
+        }
+        if ui.button("Refresh").clicked() {
+            *submit = Some(Job::Open);
+        }
+    };
+    if ui.available_width() >= 540. {
         ui.horizontal(|ui| {
             title(ui, "Library");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if action(ui, "Add a model") {
-                    *go = Some(Proceed::Add);
-                }
-                if ui.button("Refresh").clicked() {
-                    *submit = Some(Job::Open);
-                }
-            });
+            ui.with_layout(Layout::right_to_left(Align::Center), library_actions);
         });
     } else {
-        ui.horizontal_wrapped(|ui| {
-            title(ui, "Library");
-            if action(ui, "Add a model") {
-                *go = Some(Proceed::Add);
-            }
-            if ui.button("Refresh").clicked() {
-                *submit = Some(Job::Open);
-            }
-        });
+        title(ui, "Library");
+        ui.horizontal_wrapped(library_actions);
     }
     ui.add_space(5.);
-    let missing = status.summary.originals_without_backup;
     let metrics = [
-        ("Originals", status.summary.originals, colors(ui).ink),
+        ("Saved originals", status.summary.originals, colors(ui).ink),
+        ("Watches", status.summary.watch_count, colors(ui).ink),
         (
-            "Backup copies",
-            status.summary.backup_copies,
-            colors(ui).ink,
-        ),
-        (
-            "Without backup",
-            missing,
-            if missing > 0 {
+            "Publisher alerts",
+            status.summary.open_alerts,
+            if status.summary.open_alerts > 0 {
                 colors(ui).caution
             } else {
                 colors(ui).ink
@@ -239,7 +231,7 @@ pub(super) fn library(
             for (i, (col, (label, count, color))) in cols.iter_mut().zip(metrics).enumerate() {
                 card(col, |ui| {
                     let start = ui.cursor().min;
-                    if ui.available_width() >= 175. {
+                    if ui.available_width() >= 185. {
                         metric_icon(ui, start + vec2(ui.available_width() - 24., 30.), i, count);
                     }
                     note(ui, label);
@@ -260,7 +252,7 @@ pub(super) fn library(
     }
     note(
         ui,
-        "Catalog records only. Verify files to check a copy now. Saved models do not expire automatically.",
+        "ModelPrepper keeps saved models even if publisher access changes. It never deletes them automatically.",
     );
     for repo in &status.unknown_upstream_history {
         warning(
@@ -273,10 +265,7 @@ pub(super) fn library(
     if status.summary.open_alerts > 0 {
         warning(
             ui,
-            &format!(
-                "Publisher alerts   {}. A publisher reported an access change. Keep your local copies.",
-                status.summary.open_alerts
-            ),
+            "A publisher reported an access change. Verify your local copies.",
         );
         if ui.button("Review source alerts").clicked() {
             *submit = Some(Job::Events);
@@ -297,11 +286,13 @@ pub(super) fn library(
             ui.vertical(|ui| {
                 ui.set_width(280.);
                 storage(ui, status, go);
+                schedule(ui, status);
             });
         });
     } else {
         storage(ui, status, go);
         copies(ui, status, submit, go, filter);
+        schedule(ui, status);
     }
 
     fn storage(ui: &mut Ui, status: &vault::Overview, go: &mut Option<Proceed>) {
@@ -381,6 +372,19 @@ pub(super) fn library(
                 }
             });
             ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                note(
+                    ui,
+                    &format!("Backup copies   {}", status.summary.backup_copies),
+                );
+                note(
+                    ui,
+                    &format!(
+                        "Without backup   {}",
+                        status.summary.originals_without_backup
+                    ),
+                );
+            });
             ui.vertical(|ui| {
                 if ui
                     .add(Button::new("Back up catalog").min_size(vec2(ui.available_width(), 36.)))
@@ -396,15 +400,14 @@ pub(super) fn library(
                 }
             });
         });
+    }
 
+    fn schedule(ui: &mut Ui, status: &vault::Overview) {
         section(ui, "CHECK SCHEDULE");
         card(ui, |ui| {
             ui.label(
-                RichText::new(format!(
-                    "{}   /   {} watched",
-                    status.summary.check_frequency, status.summary.watch_count
-                ))
-                .family(emphasis()),
+                RichText::new(format!("Frequency   {}", status.summary.check_frequency))
+                    .family(emphasis()),
             );
             note(
                 ui,
@@ -433,25 +436,26 @@ pub(super) fn library(
         if empty {
             card(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                if ui.available_width() >= 320. {
-                    glyph(ui, "", 64.);
-                }
-                ui.vertical(|ui| {
-                    ui.heading("No models saved yet");
-                    note(ui, "Start with a model name or a Hugging Face link. Your first preview stays on this computer.");
-                    if action(ui, "Preview a model") {
-                        *go = Some(Proceed::Add);
+                    if ui.available_width() >= 320. {
+                        glyph(ui, "", 64.);
                     }
+                    ui.vertical(|ui| {
+                        ui.heading("No models saved yet");
+                        note(ui, "Start with a model name or a Hugging Face link. Your first preview stays on this computer.");
+                        if action(ui, "Preview a model") {
+                            *go = Some(Proceed::Add);
+                        }
+                    });
                 });
             });
-            });
-        }
-
-        if empty {
             return;
         }
 
         section(ui, "SAVED COPIES");
+        note(
+            ui,
+            "These are catalog records. Verify files on disk to check a copy now.",
+        );
 
         if status.preserved.len() + status.replicas.len() > 1 || !filter.is_empty() {
             input(
@@ -801,11 +805,11 @@ fn metric_icon(ui: &Ui, center: Pos2, kind: usize, count: usize) {
             }
         }
         1 => {
-            for d in [-3., 3.] {
-                let r = Rect::from_center_size(center + Vec2::splat(d), Vec2::splat(14.));
-                p.rect_filled(r, 3, fill);
-                p.rect_stroke(r, 3, stroke, StrokeKind::Middle);
-            }
+            p.circle_stroke(center, 10., stroke);
+            p.add(Shape::line(
+                vec![center - vec2(0., 6.), center, center + vec2(5., 2.)],
+                stroke,
+            ));
         }
         _ => {
             p.circle_stroke(center, 10., stroke);

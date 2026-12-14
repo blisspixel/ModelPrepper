@@ -2215,3 +2215,165 @@ fn missing_catalog_preview_is_read_only_and_rechecks_settings_disks_and_database
         "catalog_exists"
     );
 }
+
+#[test]
+fn tool_preview_is_bound_to_exact_files_source_name_disk_vault_and_policy() {
+    let (_dir, mut config, stage) = setup();
+    let source = stage.with_file_name("offline-tools");
+    fs::create_dir_all(source.join("bin")).unwrap();
+    let binary = source.join("bin/runtime");
+    fs::write(&binary, b"original").unwrap();
+    fs::write(source.join("README"), b"instructions").unwrap();
+    let name = "runtime-1.0_x64";
+    let plan = keep_tools(&config, &source, name, None).unwrap();
+    assert!(!plan.saved && !plan.transfer_authorized);
+    assert_eq!(plan.repo_id, "local-tools/runtime-1.0_x64");
+    assert_eq!(plan.source, source);
+    assert_eq!(plan.files, ["README", "bin/runtime"]);
+    assert_eq!(plan.size_bytes, 20);
+    assert_eq!(plan.provenance, PROVENANCE_LOCAL_BASELINE);
+    let token = Some(plan.preview.as_str());
+    let refused = |config: &Config, source: &Path, name: &str| {
+        failure(
+            keep_tools(config, source, name, token),
+            "tool_preview_changed",
+        )
+    };
+    fs::write(&binary, b"modified").unwrap();
+    refused(&config, &source, name);
+    assert_ne!(
+        keep_tools(&config, &source, name, None).unwrap().plan_id,
+        plan.plan_id
+    );
+    fs::write(&binary, b"original").unwrap();
+    let added = source.join("extra");
+    fs::write(&added, b"").unwrap();
+    refused(&config, &source, name);
+    fs::remove_file(added).unwrap();
+    let other = source.with_file_name("same-bytes");
+    fs::rename(&source, &other).unwrap();
+    refused(&config, &other, name);
+    fs::rename(other, &source).unwrap();
+    refused(&config, &source, "another");
+    config.storage.min_free_bytes += 1;
+    refused(&config, &source, name);
+    config.storage.min_free_bytes -= 1;
+    let mut backup = config.clone();
+    backup.storage.default_volume = "backup".into();
+    refused(&backup, &source, name);
+    let (_other_dir, other_config, _) = setup();
+    refused(&other_config, &source, name);
+    for volume in config.volumes.iter().chain(&other_config.volumes) {
+        assert!(!volume.path.join(".modelprepper-adopt").exists());
+        assert!(!volume.path.join("preserved").exists());
+    }
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 0);
+    let saved = keep_tools(&config, &source, name, token).unwrap();
+    assert!(saved.saved && !saved.transfer_authorized);
+    assert_eq!(saved.preview, plan.preview);
+    assert_eq!(saved.destination, plan.destination);
+    assert_eq!(fs::read(&binary).unwrap(), b"original");
+    let target = saved.destination.join("bin/runtime");
+    assert_eq!(fs::read(&target).unwrap(), b"original");
+    let verified = verify_sealed(&config, &saved.plan_id).unwrap();
+    assert!(verified.matched);
+    assert_eq!(verified.provenance, PROVENANCE_LOCAL_BASELINE);
+    assert_eq!(verified.resolved_revision.len(), 40);
+    assert_eq!(
+        verified.bundle_path.as_deref(),
+        Some(saved.destination.as_path())
+    );
+    assert!(
+        serde_json::to_value(&verified)
+            .unwrap()
+            .get("bundle_path")
+            .is_none()
+    );
+    assert_eq!(
+        keep_tools(&config, &source, name, token).unwrap().plan_id,
+        saved.plan_id
+    );
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM grants"), 0);
+    let replica = replica(&config, &saved.plan_id, "backup").unwrap();
+    let backup_check = verify_sealed_on_volume(&config, &saved.plan_id, Some("backup")).unwrap();
+    assert_eq!(backup_check.bundle_path, Some(replica.path));
+    fs::write(&target, b"modified").unwrap();
+    let mismatch = verify_sealed(&config, &saved.plan_id).unwrap();
+    assert!(!mismatch.matched && mismatch.bundle_path.is_none());
+    fs::write(&target, b"original").unwrap();
+    fs::remove_file(saved.destination.join(BUNDLE_NAME)).unwrap();
+    let unbundled = verify_sealed(&config, &saved.plan_id).unwrap();
+    assert!(unbundled.matched && unbundled.bundle_path.is_none());
+}
+
+#[test]
+fn tool_sources_need_a_portable_name_a_dedicated_folder_and_room_on_disk() {
+    let (_dir, mut config, stage) = setup();
+    let source = stage.with_file_name("tools");
+    fs::create_dir(&source).unwrap();
+    for name in [
+        "",
+        "A/B",
+        "A/",
+        "..",
+        "CON",
+        "nul.zip",
+        "Bad.",
+        "a..b",
+        "not portable",
+        "Δ",
+        "-flag",
+        &"a".repeat(97),
+    ] {
+        failure(
+            keep_tools(&config, &source, name, None),
+            "invalid_tool_name",
+        );
+    }
+    let preview = |root: &Path| keep_tools(&config, root, "runtime", None);
+    failure(preview(&source), "empty_revision");
+    failure(preview(&config.volumes[0].path), "overlapping_vault_paths");
+    fs::create_dir_all(config.stage_dir()).unwrap();
+    failure(preview(&config.stage_dir()), "unsafe_tool_source");
+    fs::write(source.join("app"), b"binary").unwrap();
+    for name in [BUNDLE_NAME, "ModelPrepper-Bundle.JSON", ".env"] {
+        let hidden = source.join(name);
+        fs::write(&hidden, b"private").unwrap();
+        failure(preview(&source), "unsafe_tool_source");
+        assert_eq!(fs::read(&hidden).unwrap(), b"private");
+        fs::remove_file(hidden).unwrap();
+    }
+    let hidden = source.join("subdir/.hidden");
+    fs::create_dir_all(&hidden).unwrap();
+    failure(preview(&source), "unsafe_tool_source");
+    fs::remove_dir(&hidden).unwrap();
+    #[cfg(unix)]
+    {
+        let link = source.join("alias");
+        std::os::unix::fs::symlink(source.join("app"), &link).unwrap();
+        failure(preview(&source), "unsafe_path");
+        fs::remove_file(link).unwrap();
+    }
+    config.storage.max_stored_bytes = 5;
+    failure(
+        keep_tools(&config, &source, "runtime", None),
+        "storage_ceiling_reached",
+    );
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 0);
+}
+
+#[test]
+fn too_many_tool_files_are_refused_before_publishing() {
+    let (_dir, config, stage) = setup();
+    let source = stage.with_file_name("tools");
+    fs::create_dir(&source).unwrap();
+    for i in 0..1025 {
+        fs::write(source.join(format!("tool-{i}")), b"").unwrap();
+    }
+    failure(
+        keep_tools(&config, &source, "runtime", None),
+        "too_many_files",
+    );
+    assert!(!config.volumes[0].path.join(".modelprepper-adopt").exists());
+}
