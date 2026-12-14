@@ -5,7 +5,7 @@ The [v0.13.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0
 ## Current delivery sequence
 
 1. Preview the intended schedule from Settings and the CLI, catch download hours that miss every planned start and preserve timer files on failed replacement. Preview is available on main. Verify installed state separately.
-2. Inspect a retained GGUF selection offline ([#188](https://github.com/blisspixel/ModelPrepper/issues/188)). Bound parsing, account for each file and compare template digests without interpreting instructions. Keep structural findings separate from hashes and runtime tests.
+2. Inspect a retained GGUF selection offline ([#188](https://github.com/blisspixel/ModelPrepper/issues/188)). On main, the [bounded CLI inspection](getting-started.md#inspect-a-saved-gguf) accounts for selected files and compares template digests without interpreting instructions. Keep structural findings separate from hashes and runtime tests.
 3. Bring inspection to desktop and agent workflows. Check agreement on unsupported layouts, missing copies and changed templates. Verify published archives and provenance before using them in recovery drills.
 
 ## Shared interface priorities

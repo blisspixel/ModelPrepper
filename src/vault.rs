@@ -20,6 +20,8 @@ const PENDING: &str = ".modelprepper-volume.pending";
 #[path = "vault/adopt.rs"]
 mod adoption;
 mod backup;
+mod inspect;
+pub use inspect::{GgufFile, GgufInspection, inspect_gguf};
 mod register;
 pub(crate) use register::lock_settings;
 pub use register::{VolumeRegistration, register_volume};

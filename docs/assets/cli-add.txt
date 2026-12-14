@@ -3,8 +3,8 @@ preview  offline, source unchecked
   requested ref  main
   file profile  publisher-safetensors-v1
   network route  direct
-  models  /var/tmp/modelprepper-demo-XCbJ45/vault/models
-  downloads  /var/tmp/modelprepper-demo-XCbJ45/vault/modelprepper-stage
+  models  /var/tmp/modelprepper-demo-4dQ2IM/vault/models
+  downloads  /var/tmp/modelprepper-demo-4dQ2IM/vault/modelprepper-stage
   disk free  4.3 GB (4.0 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)

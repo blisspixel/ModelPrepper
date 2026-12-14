@@ -115,7 +115,23 @@ profile = "selected-gguf-v1"
 select = ["model-Q4_K_M.gguf"]
 ```
 
-The review keeps only the named files plus the repository's license and notice files, and records the profile and selection it used. It shares the vault's catalog, quota, weekly cap and reserve with the originals, and seals into its own folder, so two quants of one commit can sit side by side. Approve and fetch it like any other review. A quantization cannot restore the original weights' precision, so keep the original too. A practical copy is not proof that it runs on your machine; check that separately. Changing a watch's `select` list saves a new review that needs its own approval.
+The review keeps only the named files plus the repository's license and notice files, and records the profile and selection it used. It shares the vault's catalog, quota, weekly cap and reserve with the originals, and seals into its own folder, so two quants of one commit can sit side by side. Approve and fetch it like any other review. A quantization cannot restore the original weights' precision, so keep the original too. [Inspect the saved GGUF](#inspect-a-saved-gguf) separately before considering an offline task. Changing a watch's `select` list saves a new review that needs its own approval.
+
+## Inspect a saved GGUF
+
+On main, point the CLI at the folder containing `modelprepper-bundle.json` on either disk. Use a stable local folder and stop other writers first. The command does not need a catalog, network or running model.
+
+```sh
+modelprepper inspect-gguf --bundle "/path/to/saved/folder"
+```
+
+A result of `inspected` means the supported structures fit their declared layout. Read each file's template result. To compare the default chat template against one you independently reviewed, add `--template-sha256` followed by the 64 lowercase hex characters of its SHA-256. Use the exact bytes, including whitespace. Do not take the reference from the file under inspection.
+
+- **Review needed** can mean unexplained bytes, an incomplete check or a different template. Keep the original unchanged. Check the source and review the difference before using it.
+- **Unsupported** means the reader does not cover this format or size. **Not inspected** means no selected file could be checked. Check the manifest and reconnect missing disks.
+- Compare the reported bundle ID with the plan you intended to check. Run `verify-sealed` separately to check file integrity. A successful inspection cannot establish safety, license rights or offline usability.
+
+For limits and structured output see [the inspection contract](contracts.md#gguf-structure-inspection).
 
 ## Verify a copy you already have
 

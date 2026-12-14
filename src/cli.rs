@@ -360,6 +360,15 @@ pub enum LocalCopiesCommand {
         #[arg(long)]
         path: PathBuf,
     },
+    /// Inspect GGUF structure in a saved bundle offline, without running it.
+    InspectGguf {
+        /// Directory containing modelprepper-bundle.json.
+        #[arg(long)]
+        bundle: PathBuf,
+        /// Lowercase SHA-256 of a separately reviewed chat template.
+        #[arg(long)]
+        template_sha256: Option<String>,
+    },
     /// Hash one preserved plan on its custody volume or a named replica.
     VerifySealed {
         /// Compare verified payload with a target disk allowance such as 20GB.
@@ -932,6 +941,15 @@ pub(crate) fn execute_with(
             revision,
             path,
         }) => verify_local(&view, quiet, config, plan, repo, revision, path),
+        Command::LocalCopies(LocalCopiesCommand::InspectGguf {
+            bundle,
+            template_sha256,
+        }) => {
+            let report = crate::vault::inspect_gguf(&bundle, template_sha256.as_deref())?;
+            show(&view, &report, report.status == "inspected", |report| {
+                crate::present::render_inspection(report, view.columns)
+            })
+        }
         Command::LocalCopies(LocalCopiesCommand::VerifySealed {
             config,
             plan,
