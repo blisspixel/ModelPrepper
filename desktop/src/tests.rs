@@ -147,3 +147,60 @@ fn recovery_preview_waits_for_confirmation_and_reports_a_damaged_bundle() {
     assert!(labels.iter().any(|s| s.contains("No models recovered")));
     assert_eq!(fs::read(copy.path.join("file")).unwrap(), b"changed");
 }
+
+#[test]
+fn register_disk_needs_the_current_vault_and_an_explicit_confirmation() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("config.toml");
+    let config = vault::setup(
+        &path,
+        Some(&root.join("vault")),
+        Some("2MB"),
+        Some("1MB"),
+        true,
+    )
+    .unwrap();
+    let folder = root.join("second");
+    fs::create_dir(&folder).unwrap();
+    let run = |job| engine::run(&path, job, |_, _| true);
+    let preview = |vault_id: String| {
+        run(Job::PreviewVolume {
+            vault_id,
+            label: "second".into(),
+            folder: folder.clone(),
+        })
+    };
+    assert!(preview("wrong".into()).is_err());
+    let mut app = Desktop::new(false);
+    app.in_vault = true;
+    let preview = preview(config.vault_id.unwrap()).unwrap();
+    app.navigate(Page::Report(Box::new(preview)));
+    let context = Context::default();
+    install(&context);
+    for width in [360., 960.] {
+        let labels = frame(&mut app, &context, width);
+        assert!(
+            labels.iter().any(|s| s.contains("Shares a filesystem")),
+            "{labels:?}"
+        );
+        assert!(labels.iter().any(|s| s == "Register backup disk"));
+        assert!(fs::read_dir(&folder).unwrap().next().is_none());
+    }
+    let Page::Report(page) = app.page else {
+        panic!()
+    };
+    let Report::Volume(plan) = *page else {
+        panic!()
+    };
+    let Report::Volume(done) = run(Job::Register(plan)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(done.status, "volume_registered");
+    let Report::Library(library) = run(Job::Open).unwrap() else {
+        panic!()
+    };
+    assert_eq!(library.volumes.len(), 2);
+    assert!(library.replicas.is_empty());
+}

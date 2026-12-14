@@ -223,6 +223,14 @@ status is offline, acquires the writer lock, opens only an existing catalog, and
 
 An optional Omarchy bar widget in [plugins/omarchy-presence](../plugins/omarchy-presence/README.md) projects this status object. It is not part of the CLI, it is not installed with the binary, and it is not a second custody verdict. Its only command is `status`. A refresh passes `--json`. Open inspection uses the same command without `--json` and shows that output as a transcript, not as a new snapshot. A transcript does not clear a failed status or turn text into a malformed snapshot. A timed-out or capped inspection likewise leaves the snapshot and its failure in place. The projection keeps writer-busy, missing config, invalid config, malformed output, timeout, and stale data distinct, and it labels catalog rows as historical provenance. An Omarchy session has not validated the widget.
 
+## Backup disk registration
+
+`add-volume` opens an initialized catalog offline under the writer lock. The configuration must accept an appended `[[volumes]]` table. Inline volume arrays are unsupported. Use a unique name of 1 to 64 ASCII letters, digits, underscores or hyphens and an absolute path to an empty folder below the disk root. The preview reports shared filesystems among connected volumes. It cannot establish physical independence.
+
+The confirmation binds the vault, config path and bytes, label, folder path and identity, any matching pending marker and the shared filesystem list. Free space can fluctuate. Registration preserves policy and existing grants, allocates no payload space and authorizes no transfers.
+
+Confirmation records intent, writes and checks the marker, records the verified volume list, replaces the configuration and commits the catalog row. Before replacement, retry with the same disk, folder and label and a fresh preview. After replacement, opening the catalog finishes a matching verified intent even if that disk is disconnected. Normal volume checks still apply. These writes span filesystems and are not a single atomic transaction. Keep mounts stable and avoid concurrent manual edits. Keep the updated configuration with a new private catalog snapshot.
+
 ## Future manifest contract
 
 The [source review contract](source-reviews.md) describes propose, proposals list/show, and decide. Reviews bind original evidence in a distinct identity domain. Approval records a grant for that exact review; rejection cancels it. Rejected reviews are retained. A source review is not the future executable transfer plan or a manifest.

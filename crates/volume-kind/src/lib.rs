@@ -107,3 +107,34 @@ pub fn probe(path: &Path) -> std::io::Result<WindowsVolume> {
         "the volume probe is only built on windows",
     ))
 }
+
+/// Identify a directory across preview and confirmation, including on ReFS.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn directory_id(path: &Path) -> std::io::Result<(u64, [u8; 16])> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FileIdInfo,
+        GetFileInformationByHandleEx,
+    };
+
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: dir owns the handle throughout this call. FileIdInfo writes
+    // exactly one FILE_ID_INFO into the supplied, aligned output buffer.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            dir.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+}

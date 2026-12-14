@@ -27,6 +27,12 @@ pub enum Job {
     },
     Create(Box<vault::Setup>),
     Open,
+    PreviewVolume {
+        vault_id: String,
+        label: String,
+        folder: PathBuf,
+    },
+    Register(Box<vault::VolumeRegistration>),
     PreviewRecovery,
     Recover(Box<vault::RecoveryPreview>),
     Backup {
@@ -54,6 +60,7 @@ pub enum Job {
 
 pub enum Report {
     Setup(vault::Setup),
+    Volume(Box<vault::VolumeRegistration>),
     Recovery(Box<vault::RecoveryPreview>),
     Rebuilt(Box<vault::Rebuild>),
     Library(vault::Status),
@@ -542,6 +549,25 @@ fn execute(
                 ));
             }
             vault::backup_catalog_for(&load()?.0, &output, Some(&vault_id)).map(Report::Backup)
+        }
+        Job::PreviewVolume {
+            vault_id,
+            label,
+            folder,
+        } => {
+            let plan = vault::register_volume(path, &label, &folder, None)?;
+            if plan.vault_id != vault_id {
+                return Err(Error::new(
+                    "vault_changed",
+                    "Open the correct library before adding a disk.",
+                ));
+            }
+            Ok(Report::Volume(Box::new(plan)))
+        }
+        Job::Register(plan) => {
+            vault::register_volume(path, &plan.label, &plan.path, Some(&plan.confirmation))
+                .map(Box::new)
+                .map(Report::Volume)
         }
         Job::PreviewRecovery => vault::preview_recovery(&load()?.0)
             .map(Box::new)

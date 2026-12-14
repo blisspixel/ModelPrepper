@@ -20,6 +20,9 @@ const PENDING: &str = ".modelprepper-volume.pending";
 #[path = "vault/adopt.rs"]
 mod adoption;
 mod backup;
+mod register;
+pub(crate) use register::lock_settings;
+pub use register::{VolumeRegistration, register_volume};
 mod measurement;
 pub use backup::{CatalogBackup, backup_catalog, backup_catalog_for};
 pub use measurement::PayloadReads;
@@ -603,10 +606,14 @@ fn open_catalog_mode(
             )
             .map_err(db)?;
     }
-    Ok(Catalog {
+    let catalog = Catalog {
         db: connection,
         _writer: writer,
-    })
+    };
+    if !new {
+        register::finish_pending(&catalog, config)?;
+    }
+    Ok(catalog)
 }
 
 fn recovered_identities(config: &Config) -> Result<Vec<Identity>> {

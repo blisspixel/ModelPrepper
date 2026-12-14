@@ -16,7 +16,7 @@ pub struct Setup {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_root: Option<PathBuf>,
     #[serde(skip)]
-    backup_identity: Option<(u64, u64)>,
+    backup_identity: Option<(u64, [u8; 16])>,
     #[serde(skip)]
     pub shared_filesystem: bool,
     pub staging: PathBuf,
@@ -40,21 +40,16 @@ impl Setup {
 }
 
 // Keep the observed identity only in the first-run preview, never in exports.
-fn folder_identity(path: &Path) -> Result<(u64, u64)> {
+pub(super) fn folder_identity(path: &Path) -> Result<(u64, [u8; 16])> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let meta = fs::metadata(path).map_err(io)?;
-        Ok((meta.dev(), meta.ino()))
+        Ok((meta.dev(), u128::from(meta.ino()).to_le_bytes()))
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        let serial = volume_kind::probe(path).map_err(io)?.serial;
-        Ok((
-            u64::from(serial),
-            fs::metadata(path).map_err(io)?.creation_time(),
-        ))
+        volume_kind::directory_id(path).map_err(io)
     }
     #[cfg(not(any(unix, windows)))]
     {

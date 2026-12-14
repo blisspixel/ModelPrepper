@@ -46,7 +46,7 @@ pub fn offer(
     if status.volumes.len() < 2 {
         note(
             ui,
-            "Only one volume configured. Keep an independent backup on another disk.",
+            "Choose Add backup disk in Library to register a second disk.",
         );
     } else if status
         .volumes
