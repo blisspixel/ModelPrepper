@@ -501,6 +501,7 @@ pub(super) fn library(
                 ui.push_id((kind, &copy.plan_id, &copy.volume_label), |ui| {
                     card(ui, |ui| {
                         let disk = status.volumes.iter().find(|v| v.label == copy.volume_label);
+                        let tools = restore::is_tool(&copy.repo_id, &copy.provenance);
                         ui.horizontal_top(|ui| {
                             if ui.available_width() >= 230. {
                                 glyph(ui, &copy.repo_id, 48.);
@@ -523,6 +524,7 @@ pub(super) fn library(
                                     &format!("{kind}   /   {}   /   {state}", copy.volume_label),
                                 );
                                 let origin = match copy.provenance.as_str() {
+                                    _ if tools => "Saved tools without publisher verification",
                                     vault::PROVENANCE_LOCAL_BASELINE => {
                                         "Local import without publisher verification"
                                     }
@@ -545,6 +547,9 @@ pub(super) fn library(
                         });
                         if disk.is_some_and(|v| v.state == "mounted") {
                             ui.horizontal_wrapped(|ui| {
+                                if tools && kind == "Preserved" {
+                                    restore::offer(ui, &copy.repo_id, &copy.plan_id, go);
+                                }
                                 if ui
                                     .button("Verify files on this disk")
                                     .on_hover_text(format!(
@@ -563,7 +568,7 @@ pub(super) fn library(
                                 }
                             });
                         } else {
-                            note(ui, "Reconnect this disk and refresh to verify the files.");
+                            note(ui, "Reconnect this disk and refresh to use the files.");
                         }
                     });
                 });

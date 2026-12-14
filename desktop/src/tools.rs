@@ -1,5 +1,6 @@
 //! Explicit, copy-only preservation of a curated local folder.
 use super::*;
+use modelprepper::tool_guide::{GUIDES, Guide};
 use std::path::PathBuf;
 
 #[derive(Default)]
@@ -8,23 +9,84 @@ pub(super) struct Input {
     folder: String,
 }
 
+fn valid_name(name: &str) -> bool {
+    let repo = format!("local-tools/{name}");
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && modelprepper::validation::normalize_repo(&repo)
+            .as_deref()
+            .ok()
+            == Some(repo.as_str())
+        && modelprepper::validation::validate_file_path(name).is_ok()
+}
+
+fn guide_details(ui: &mut Ui, guide: &Guide) {
+    ui.strong("Files to keep");
+    for &file in guide.files {
+        ui.horizontal_top(|ui| {
+            ui.label("•");
+            ui.add(Label::new(file).wrap());
+        });
+    }
+    row(ui, "Offline test", guide.test);
+    row(ui, "Fallback", guide.fallback);
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Sources");
+        if ui.small_button("Copy addresses").clicked() {
+            ui.ctx().copy_text(guide.sources.join("\n"));
+        }
+    });
+    for &source in guide.sources {
+        ui.add(Label::new(source).wrap().selectable(true));
+    }
+}
+
+fn guides(ui: &mut Ui) {
+    let response = ui.collapsing("What should I save?", |ui| {
+        note(ui, "Keep original archives intact to preserve permissions and links. A web installer may still need a connection.");
+        for guide in GUIDES {
+            CollapsingHeader::new(guide.title)
+                .id_salt(("tool_guide", guide.id))
+                .wrap_mode(TextWrapMode::Wrap)
+                .show(ui, |ui| guide_details(ui, guide));
+        }
+    });
+    if response.body_response.is_none() {
+        note(
+            ui,
+            "Running models, agents, coding, model changes and recovery",
+        );
+    }
+}
+
 pub(super) fn form(ui: &mut Ui, input: &mut Input, submit: &mut Option<Job>) {
     section(ui, "OFFLINE USE");
     title(ui, "Keep tools offline");
     note(
         ui,
-        "Save the installers and instructions you would need to run your models without internet access.",
+        "Pick one task you want to repeat without internet access. Gather the software, setup notes and a small test in one folder.",
     );
+    let mut ready = false;
     card(ui, |ui| {
-        let label = ui.label("Tool set name");
+        guides(ui);
+        ui.separator();
+        let label = ui.strong("Tool set name");
         ui.add(
             TextEdit::singleline(&mut input.name)
-                .char_limit(96)
+                .char_limit(97)
                 .desired_width(f32::INFINITY)
-                .hint_text("text-runtime-linux")
+                .hint_text("transcription-linux-x64")
                 .margin(vec2(10., 9.)),
         )
         .labelled_by(label.id);
+        let name_ok = valid_name(&input.name);
+        if !input.name.is_empty() && !name_ok {
+            warning(
+                ui,
+                "Start with a letter or digit. Use up to 96 ASCII letters, digits, dots, hyphens or underscores. Try transcription-linux-x64.",
+            );
+        }
         path_input(
             ui,
             "Prepared folder",
@@ -34,15 +96,16 @@ pub(super) fn form(ui: &mut Ui, input: &mut Input, submit: &mut Option<Job>) {
         );
         note(
             ui,
-            "Include the runtime archive for your platform, dependencies, checksums, license and setup notes. Leave out credentials, private settings and unrelated files.",
+            "Choose a dedicated folder outside your vault and ModelPrepper downloads folder. Remove passwords, keys and private files.",
         );
         note(
             ui,
-            "Files are stored as data. Nothing is installed or run. Keep the original archives to preserve permissions and folder layout.",
+            "The review lists and hashes every file. Nothing is copied until you confirm.",
         );
+        ready = name_ok && !input.folder.trim().is_empty();
     });
     ui.horizontal_wrapped(|ui| {
-        ui.add_enabled_ui(!input.name.is_empty() && !input.folder.is_empty(), |ui| {
+        ui.add_enabled_ui(ready, |ui| {
             if action(ui, "Review files") {
                 *submit = Some(Job::Tools {
                     name: input.name.clone(),
@@ -79,27 +142,56 @@ pub(super) fn show(
         row(
             ui,
             "Total",
-            &format!("{} files, {}", r.files.len(), bytes(r.size_bytes)),
+            &format!(
+                "{} {}, {}",
+                r.files.len(),
+                if r.files.len() == 1 { "file" } else { "files" },
+                bytes(r.size_bytes)
+            ),
         );
-        ui.separator();
-        for file in &r.files {
-            ui.add(Label::new(file).wrap());
+        if r.saved {
+            row(ui, "Plan", &r.plan_id);
+        } else {
+            note(
+                ui,
+                "Check the full list for private or unrelated files. Copying saves every listed file, including scripts. Nothing is installed or run.",
+            );
         }
     });
-    note(
-        ui,
-        "These are local files. Check their publisher and license separately. Saving them does not prove the tools will run.",
-    );
+    let files = |ui: &mut Ui| {
+        ui.push_id(("tools", &r.preview, r.saved), |ui| {
+            details::pages(ui, "Files", &r.files, |ui, file| {
+                ui.add(Label::new(file).wrap());
+            });
+        });
+    };
     if r.saved {
-        row(ui, "Plan", &r.plan_id);
-        note(
-            ui,
-            "Test a restore offline with a task you need. Keep your original folder until you have checked the result.",
-        );
+        card(ui, |ui| {
+            section(ui, "TRY A RESTORE");
+            ui.label("In Library, choose Restore tools on the original copy of this set. Select an existing parent folder, then choose Review restore.");
+            note(
+                ui,
+                "Keep the source folder. Check the publisher before installing anything. Test the restored tools with your model offline and compare the result with your example.",
+            );
+            ui.collapsing("Saved files", files);
+        });
         if action(ui, "View library") {
             *submit = Some(Job::Open);
         }
     } else {
+        card(ui, |ui| {
+            files(ui);
+            ui.separator();
+            ui.strong("Anything missing?");
+            note(
+                ui,
+                "Check for the full installer, dependencies, license, publisher checksums, setup notes and a test with an expected result. ModelPrepper cannot confirm the source or completeness.",
+            );
+            note(
+                ui,
+                "To change the list, edit the source folder, then choose Back to edit and review it again.",
+            );
+        });
         ui.horizontal_wrapped(|ui| {
             if action(ui, "Copy listed files") {
                 *submit = Some(Job::Tools {
@@ -119,6 +211,96 @@ pub(super) fn show(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn compact_guides_show_offline_steps_and_plain_source_addresses() {
+        let ctx = Context::default();
+        install(&ctx);
+        for guide in GUIDES {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(360., 3200.))),
+                ..Default::default()
+            };
+            let mut frame = ctx.run_ui(input, |ui| guide_details(ui, guide));
+            frame.textures_delta.clear();
+            assert!(
+                !frame
+                    .platform_output
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, OutputCommand::OpenUrl(_)))
+            );
+            let labels: Vec<_> = frame
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            for expected in guide.files.iter().chain(guide.sources).copied().chain([
+                guide.test,
+                guide.fallback,
+                "Copy addresses",
+            ]) {
+                assert!(
+                    labels.contains(&expected),
+                    "missing {expected} for {}",
+                    guide.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn name_feedback_catches_invalid_and_reserved_names() {
+        assert!(valid_name("transcription-linux-x64"));
+        assert!(valid_name(&"a".repeat(96)));
+        assert!(!valid_name(&"a".repeat(97)));
+        for name in ["", "two words", "aux", "tool/", ".cache", "x..y", "_test"] {
+            assert!(!valid_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn compact_review_and_receipt_offer_distinct_next_steps() {
+        let ctx = Context::default();
+        install(&ctx);
+        for saved in [false, true] {
+            let receipt = vault::ToolReceipt {
+                preview: "a".repeat(64),
+                saved,
+                plan_id: "b".repeat(64),
+                repo_id: "local-tools/transcription-linux-x64".into(),
+                source: "tools".into(),
+                destination: "vault".into(),
+                size_bytes: 1024,
+                files: (1..=20).map(|i| format!("part-{i}.zip")).collect(),
+                provenance: "local",
+                transfer_authorized: false,
+            };
+            let mut submit = None;
+            let mut go = None;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(360., 2600.))),
+                ..Default::default()
+            };
+            let mut frame = ctx.run_ui(input, |ui| show(ui, &receipt, &mut submit, &mut go));
+            frame.textures_delta.clear();
+            let has = |text: &str| {
+                frame.shapes.iter().any(|shape| {
+                matches!(&shape.shape, Shape::Text(t) if t.galley.text().contains(text))
+            })
+            };
+            assert_eq!(has("Restore tools"), saved);
+            assert_eq!(has("View library"), saved);
+            assert_eq!(has("Copy listed files"), !saved);
+            assert_eq!(has("Anything missing?"), !saved);
+            assert_eq!(has("Page 1 of 2"), !saved);
+            assert!(submit.is_none() && go.is_none());
+        }
+    }
+
     #[test]
     fn tool_review_rechecks_bytes_and_preserves_the_source() {
         let dir = tempfile::tempdir().unwrap();

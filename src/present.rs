@@ -1363,7 +1363,63 @@ pub fn render_rebuild(rebuild: &crate::vault::Rebuild, color: bool, columns: usi
     lines.join("\n")
 }
 
-pub fn render_tools(report: &crate::vault::ToolReceipt, columns: usize) -> String {
+pub fn render_tool_guide(report: &crate::tool_guide::GuideReport) -> String {
+    let mut lines = vec!["Offline preparation checklist. No vault or network access.".to_owned()];
+    for guide in report.guides {
+        lines.push(format!("\n{} ({})", guide.title, guide.id));
+        for item in guide.files {
+            lines.push(format!("  - {item}"));
+        }
+        lines.push(format!("  Test: {}", guide.test));
+        lines.push(format!("  Fallback: {}", guide.fallback));
+        for source in guide.sources {
+            lines.push(format!("  {source}"));
+        }
+    }
+    lines.push(
+        "\nPrepare a dedicated folder. See modelprepper keep-tools --help for the preview command."
+            .into(),
+    );
+    lines.join("\n")
+}
+
+pub fn render_tool_restore(r: &crate::vault::ToolRestore) -> String {
+    let mut lines = vec![
+        if r.restored {
+            "Tool files restored"
+        } else {
+            "Review tool restore"
+        }
+        .to_owned(),
+        format!("  Plan  {}", r.plan_id),
+        format!(
+            "  Source  {}",
+            sanitize_terminal(&r.source.display().to_string())
+        ),
+        format!(
+            "  New folder  {}",
+            sanitize_terminal(&r.destination.display().to_string())
+        ),
+        format!("  {} files, {} bytes", r.files.len(), r.size_bytes),
+    ];
+    lines.extend(
+        r.files
+            .iter()
+            .map(|f| format!("  {}", sanitize_terminal(f))),
+    );
+    lines.push("Local file contents only. Nothing installed or executed.".into());
+    if r.restored {
+        lines.push("Verify publisher and license before use. Test with networking off.".into());
+    } else {
+        lines.push(format!(
+            "Review the destination and files. Repeat with --confirm {}",
+            r.preview
+        ));
+    }
+    lines.join("\n")
+}
+
+pub fn render_tools(report: &crate::vault::ToolReceipt) -> String {
     let mut lines = vec![
         if report.saved {
             "Tool files saved"
@@ -1371,12 +1427,14 @@ pub fn render_tools(report: &crate::vault::ToolReceipt, columns: usize) -> Strin
             "Tool files preview"
         }
         .to_string(),
-        field(columns, "name", &report.repo_id),
-        field(columns, "source", &report.source.display().to_string()),
-        field(
-            columns,
-            "destination",
-            &report.destination.display().to_string(),
+        format!("  Name  {}", sanitize_terminal(&report.repo_id)),
+        format!(
+            "  Source  {}",
+            sanitize_terminal(&report.source.display().to_string())
+        ),
+        format!(
+            "  Destination  {}",
+            sanitize_terminal(&report.destination.display().to_string())
         ),
         format!(
             "  {} files, {} bytes",
@@ -1385,12 +1443,16 @@ pub fn render_tools(report: &crate::vault::ToolReceipt, columns: usize) -> Strin
         ),
     ];
     for file in &report.files {
-        lines.push(format!("  {file}"));
+        lines.push(format!("  {}", sanitize_terminal(file)));
     }
     lines.push("Local bytes only. No publisher authentication, installation or execution.".into());
     if report.saved {
         lines.push(format!(
             "Verify with the same configuration and verify-sealed --plan {}",
+            report.plan_id
+        ));
+        lines.push(format!(
+            "Preview recovery with restore-tools --plan {} --parent PATH",
             report.plan_id
         ));
     } else {

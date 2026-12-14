@@ -29,6 +29,11 @@ pub enum Job {
         name: String,
         confirm: Option<String>,
     },
+    RestoreTools {
+        plan: String,
+        parent: PathBuf,
+        confirm: Option<String>,
+    },
     Settings,
     PreviewSchedule(PathBuf),
     SaveSettings(Box<crate::preferences::Change>),
@@ -75,6 +80,7 @@ pub enum Job {
 pub enum Report {
     Inspection(vault::GgufInspection),
     Tools(vault::ToolReceipt),
+    ToolRestore(vault::ToolRestore),
     Settings(Box<crate::preferences::Settings>),
     Events(vault::Status),
     Setup(vault::Setup),
@@ -714,6 +720,20 @@ fn execute(
                 ));
             }
             vault::keep_tools(&load()?.0, &path, &name, confirm.as_deref()).map(Report::Tools)
+        }
+        Job::RestoreTools {
+            plan,
+            parent,
+            confirm,
+        } => {
+            if !parent.is_absolute() {
+                return Err(Error::new(
+                    "invalid_tool_folder",
+                    "Choose an existing parent folder using its full path.",
+                ));
+            }
+            vault::restore_tools(&load()?.0, &plan, &parent, confirm.as_deref())
+                .map(Report::ToolRestore)
         }
         Job::Verify { plan, volume } => {
             vault::verify_sealed_on_volume(&load()?.0, &plan, Some(&volume)).map(Report::Verified)

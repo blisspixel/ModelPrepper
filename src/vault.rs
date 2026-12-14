@@ -52,9 +52,9 @@ pub(crate) use collection::{
 pub use grant::{Grant, current_grant, record_grant};
 pub use restore::{
     BaselineImport, PROVENANCE_LOCAL_BASELINE, PROVENANCE_UNRECORDED, Rebuild, RecoveryPreview,
-    Replica, ReplicaExpectation, ReplicaStop, SealedVerification, ToolReceipt, import_baseline,
-    keep_tools, preview_recovery, rebuild, recover_missing, replica, replica_for, verify_sealed,
-    verify_sealed_on_volume,
+    Replica, ReplicaExpectation, ReplicaStop, SealedVerification, ToolReceipt, ToolRestore,
+    import_baseline, keep_tools, preview_recovery, rebuild, recover_missing, replica, replica_for,
+    restore_tools, verify_sealed, verify_sealed_on_volume,
 };
 pub use review::{
     AddPreview, Decision, Proposal, ProposalPage, decide, preview_add, proposals, propose,

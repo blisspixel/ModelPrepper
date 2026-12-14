@@ -6,19 +6,19 @@ Read [first steps](start.md) in your language. Open `START-HERE.txt` next to the
 
 ## Download the preview
 
-Choose a desktop archive from [v0.15.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.15.0). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.16.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.16.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.15.0/modelprepper-v0.15.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.15.0/modelprepper-v0.15.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.15.0/modelprepper-v0.15.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.15.0/modelprepper-v0.15.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.16.0/modelprepper-v0.16.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.16.0/modelprepper-v0.16.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.16.0/modelprepper-v0.16.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.16.0/modelprepper-v0.16.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
 These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and [build from source](#run-from-a-checkout) if needed. Linux requires a graphical session and OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.15.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.16.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -58,7 +58,11 @@ Open Library or select **Refresh** to see unresolved publisher alerts. Choose **
 
 ## Keep tools offline
 
-Choose **Keep tools offline** in Library. Select a dedicated folder of local runtime archives, dependencies, checksums and instructions. Give the set a short name. **Review files** hashes the contents. Check every path and the destination before **Copy listed files**. The original stays in place. These files appear under `local-tools/` with local-baseline provenance. ModelPrepper does not execute them. [Plan and test the complete kit](getting-started.md#keep-tools-offline).
+Choose **Keep tools offline** in Library. Expand **What should I save?** for five built-in checklists. The [outage guide](offline-tools.md) also covers partially available services. Select a dedicated folder of local runtime archives, dependencies, checksums and instructions. Give the set a short name. **Review files** hashes the contents. Check every path and the destination before **Copy listed files**. The original stays in place. These files appear under `local-tools/` with local-baseline provenance. ModelPrepper does not execute them. [Plan and test the complete kit](getting-started.md#keep-tools-offline).
+
+### Restore tools
+
+Find the original tool set in Library. Choose **Restore tools** and pick a parent folder outside the managed locations. **Review restore** checks the saved files and shows the new destination. Check the full list before **Create folder and copy files**. Only use a successfully restored folder. An interrupted copy may leave an incomplete folder. Choose a different parent to retry. Check publisher provenance and test offline before relying on an installer.
 
 ## Inspect GGUF files
 

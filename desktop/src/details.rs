@@ -402,7 +402,13 @@ pub fn confirm(ui: &mut Ui, p: &Reviewed, op: Operation) -> bool {
     .inner
 }
 
-pub fn verified(ui: &mut Ui, v: &SealedVerification, submit: &mut Option<Job>) {
+pub(super) fn verified(
+    ui: &mut Ui,
+    v: &SealedVerification,
+    submit: &mut Option<Job>,
+    go: &mut Option<crate::Proceed>,
+) {
+    let tools = crate::restore::is_tool(&v.repo_id, &v.provenance);
     section(ui, "FILE VERIFICATION");
     title(ui, &v.repo_id);
     card(ui, |ui| {
@@ -432,15 +438,29 @@ pub fn verified(ui: &mut Ui, v: &SealedVerification, submit: &mut Option<Job>) {
         row(ui, "Disk", &v.volume_label);
         row(ui, "Disk state", v.volume_state);
         row(ui, "Source", &v.provenance);
-        row(ui, "Commit", &v.resolved_revision);
+        row(
+            ui,
+            if tools { "Local revision" } else { "Commit" },
+            &v.resolved_revision,
+        );
         row(ui, "Plan", &v.plan_id);
         if v.readiness_profile == "unsupported_gguf" {
             note(ui, "The readiness checker does not support GGUF yet.");
         }
-        note(
-            ui,
-            "Verification does not run the model or test offline use.",
-        );
+        if tools {
+            note(
+                ui,
+                "This check compares local files. It does not verify the publisher or run the tools.",
+            );
+            if v.copy_kind == "custody" && v.matched && v.action == "verified" {
+                crate::restore::offer(ui, &v.repo_id, &v.plan_id, go);
+            }
+        } else {
+            note(
+                ui,
+                "Verification does not run the model or test offline use.",
+            );
+        }
     });
     crate::inspection::offer(ui, v, submit);
     if !v.files.is_empty() {

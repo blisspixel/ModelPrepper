@@ -1,0 +1,55 @@
+# Six months with unreliable internet
+
+Pick a job you would miss tomorrow. Start with one small local model and one task you can repeat. Save a working version before upgrading. Keep the original model in Library, the tools in a separate set and private data in its own protected location.
+
+Open **Keep tools offline** and expand **What should I save?** or use `modelprepper tool-guide` without a vault. Choose one topic with `modelprepper tool-guide agent`. The checklists ship inside the clients. Source addresses are for manual review when online. ModelPrepper never retrieves software from these lists.
+
+## Choose a working combination
+
+These are examples to investigate. Compatibility depends on the exact release, model, hardware and license. Start with the tools you already use. Test each combination locally before counting on it.
+
+| Job | What to collect | What to demonstrate |
+| --- | --- | --- |
+| Ask questions | A supported GGUF with [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), a local [Ollama distribution](https://docs.ollama.com/linux) and imported model, or a compatible [Transformers environment](https://huggingface.co/docs/transformers/installation) for original weights. [LM Studio engines](https://lmstudio.ai/docs/app/offline) can require a separate download. | Open a local path after clearing disposable caches. Try a prompt in the language you need. Record memory use, working context and time to first answer. |
+| Run a local agent | A client such as [Hermes Agent](https://hermes-agent.nousresearch.com/docs/user-guide/configuration/), its dependencies, a compatible server, [tool-call template and parser](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md), skills, local tool servers and sanitized settings. | With only loopback available, use a read-only tool to find a fresh random value in a test file. Check the call log and answer. Refuse a second tool and verify the agent cannot use it. A chat response alone proves little here. |
+| Work on software | A client such as [Aider](https://aider.chat/docs/llms/ollama.html), local Git history, submodules, large files, toolchain, SDK, test data, docs and actual packages such as [vendored Rust crates](https://doc.rust-lang.org/cargo/commands/cargo-vendor.html). | Make a small change in a disposable project. Review the diff and build and test with registries and remote runners unreachable. |
+| Search local documents | Source files, reader, OCR and language packs, embedding and reranking models, index format and rebuild procedure. Check [separate model roles](https://docs.continue.dev/customize/models). | Rebuild a tiny index and answer using a citation to a specific local page. Check that summaries and embeddings work without external APIs. |
+| Change a model | Original checkpoint, tokenizer, configuration, compatible editor, environment, data and evaluation examples. See [editing and conversion](#editing-and-conversion). | Produce a separate small derivative, reopen it, repeat a task and compare the result with the unchanged base. |
+| Transcribe audio | A compatible [whisper.cpp](https://github.com/ggml-org/whisper.cpp) build, its expected model format, audio converter, public sample and expected transcript. | Convert a recording from your usual device and check the transcript. |
+
+### Editing and conversion
+
+Decide whether you need an inference copy, a conversion, an adapter, or changed weights. Keep the original upstream revision even when you prefer a smaller derivative for daily use. Keep its shard index, every required shard, tokenizer, processor and template. For an adapter, retain the matching base and loading configuration. Check terms for the base, derivative, data and tools separately.
+
+For an editing workflow such as abliteration, check model architecture support in the specific [Heretic release](https://github.com/p-e-w/heretic) you plan to keep. Review its [configuration](https://github.com/p-e-w/heretic/blob/master/config.default.toml) for dataset references and [package requirements](https://github.com/p-e-w/heretic/blob/master/pyproject.toml). Save that release's own files. A future default branch can change. Preserve permitted local data, splits, settings and evaluation inputs. Record the exact model revision, seed, measured memory, workspace and output digest. A quantized inference copy may not be a supported input. Treat edits as experimental. Recheck task quality, failures and unintended behavior before giving a derivative access to tools.
+
+For Python, keep the interpreter installer and a tested set of [locally installable packages](https://pip.pypa.io/en/stable/cli/pip_download/) for the right OS, architecture, interpreter, ABI and accelerator. A dependency list cannot supply missing bytes. Include build tools if a package must compile. Test installation from an empty environment with package indexes unavailable. If using containers, retain the engine, [image archives for the target platform](https://docs.docker.com/reference/cli/docker/image/save/), deployment files and any external data required at startup.
+
+## Rehearse partial outages
+
+| Disconnect one dependency | Check the result |
+| --- | --- |
+| Publisher or model hub | Start from the saved revision. Keep it when remote access fails. Record when access was last observed. |
+| Hosted model or login service | Route the client and any helper models to local engines. Disable paid fallback. Test startup after logout in a disposable profile. |
+| Public internet, LAN still up | Run the server on a trusted private network. Check authentication, local addressing and client configuration without public DNS or identity providers. |
+| LAN or NAS | Run one small model and an essential task from a directly attached disk. Record what becomes unavailable. |
+| Search, news or package registry | Mark the last successful refresh date. Retain source documents and tool dependencies. Do not present old evidence as current news. |
+| GPU or driver | Repeat a smaller task on CPU. Keep drivers and the runtime libraries for the actual system, including any required [Windows redistributables](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/). |
+
+Keep a separate path back into the vault. Save the ModelPrepper archive, checksum files, verification tools, offline instructions, an extractor, the configuration and a catalog snapshot somewhere accessible before installing ModelPrepper. Store recovery keys separately. A bootable installer can still have [online requirements](https://support.apple.com/en-us/101578). Check starts after reboot, expiring credentials, storage and power. Repeat the important tests after each update and periodically during a long outage.
+
+## Write a short recovery note
+
+Include a plain text file in each set. Keep credentials, private prompts, access tokens and personal documents out of the folder. Check licenses before copying.
+
+```text
+Task and minimum useful result
+Machine, OS, CPU, RAM, GPU, driver and free space
+Model plan, revision, representation and companions
+Tool versions, source addresses, licenses and verified digests
+Offline install order, local paths, launch command and allowed tools
+Which services can fail and which functions stop working
+Test input, expected result, date, actual result and remaining gaps
+```
+
+[Save and restore the folder](getting-started.md#keep-tools-offline). A successful copy verifies file contents. Run the [separate offline task](validation-drills.md#offline-task-and-restore) to test usability.

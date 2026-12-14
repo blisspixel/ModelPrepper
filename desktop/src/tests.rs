@@ -439,3 +439,121 @@ fn both_palettes_keep_readable_text_on_neutral_and_status_surfaces() {
         }
     }
 }
+
+#[test]
+fn restore_tools_requires_an_original_and_a_reviewed_new_folder() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("config.toml");
+    let setup = vault::setup(
+        &path,
+        Some(&root.join("vault")),
+        Some("5MB"),
+        Some("1MB"),
+        true,
+    )
+    .unwrap();
+    let source = root.join("source");
+    let parent = root.join("restore here");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&parent).unwrap();
+    fs::write(source.join("notes.txt"), b"offline").unwrap();
+    let run = |job| engine::run(&path, job, |_, _| true);
+    let keep = |confirm| {
+        run(Job::Tools {
+            name: "sample".into(),
+            path: source.clone(),
+            confirm,
+        })
+        .unwrap()
+    };
+    let Report::Tools(plan) = keep(None) else {
+        panic!()
+    };
+    let Report::Tools(saved) = keep(Some(plan.preview)) else {
+        panic!()
+    };
+    assert!(!restore::is_tool(
+        "org/model",
+        vault::PROVENANCE_LOCAL_BASELINE
+    ));
+    assert!(!restore::is_tool(
+        &saved.repo_id,
+        vault::PROVENANCE_RANGED_HTTPS
+    ));
+    let ctx = Context::default();
+    install(&ctx);
+    let mut app = Desktop::new(false);
+    app.in_vault = true;
+    app.forms.config = path.display().to_string();
+    app.navigate(Page::Report(Box::new(run(Job::Open).unwrap())));
+    assert!(
+        frame(&mut app, &ctx, 1190.)
+            .iter()
+            .any(|s| s == "Restore tools")
+    );
+
+    let verified = run(Job::Verify {
+        plan: saved.plan_id.clone(),
+        volume: "primary".into(),
+    })
+    .unwrap();
+    app.navigate(Page::Report(Box::new(verified)));
+    assert!(
+        frame(&mut app, &ctx, 1190.)
+            .iter()
+            .any(|s| s == "Restore tools")
+    );
+    let restore = |target: &std::path::Path, confirm| {
+        run(Job::RestoreTools {
+            plan: saved.plan_id.clone(),
+            parent: target.to_path_buf(),
+            confirm,
+        })
+    };
+    assert!(restore(std::path::Path::new("relative"), None).is_err());
+    assert!(restore(&setup.models, None).is_err());
+    assert!(restore(&parent.join("missing"), None).is_err());
+    let Report::ToolRestore(review) = restore(&parent, None).unwrap() else {
+        panic!()
+    };
+    assert!(!review.restored && !review.transfer_authorized);
+    assert_eq!(review.destination.parent(), Some(parent.as_path()));
+    let output = review.destination.clone();
+    let token = review.preview.clone();
+    app.navigate(Page::Report(Box::new(Report::ToolRestore(review))));
+    for width in [360., 1190.] {
+        let labels = frame(&mut app, &ctx, width);
+        assert!(labels.iter().any(|s| s == "Review restore"));
+        assert!(labels.iter().any(|s| s == "New folder"));
+        assert!(labels.iter().any(|s| s == "notes.txt"));
+        if width > 1000. {
+            assert!(labels.iter().any(|s| s == "Create folder and copy files"));
+        }
+    }
+    assert!(app.pending.is_none() && !output.exists());
+    assert!(restore(&parent, Some("stale".into())).is_err());
+    assert!(!output.exists());
+    let stored_notes = saved.destination.join("notes.txt");
+    fs::write(&stored_notes, b"changed").unwrap();
+    assert!(restore(&parent, Some(token.clone())).is_err());
+    assert!(!output.exists());
+    fs::write(&stored_notes, b"offline").unwrap();
+    let Report::ToolRestore(receipt) = restore(&parent, Some(token.clone())).unwrap() else {
+        panic!()
+    };
+    assert!(receipt.restored && !receipt.transfer_authorized);
+    assert_eq!(fs::read(output.join("notes.txt")).unwrap(), b"offline");
+    assert_eq!(
+        fs::read(saved.destination.join("notes.txt")).unwrap(),
+        b"offline"
+    );
+    app.navigate(Page::Report(Box::new(Report::ToolRestore(receipt))));
+    let labels = frame(&mut app, &ctx, 1190.);
+    assert!(labels.iter().any(|s| s == "Tool files restored"));
+    assert!(!labels.iter().any(|s| s == "Create folder and copy files"));
+    fs::write(output.join("notes.txt"), b"mine").unwrap();
+    assert!(restore(&parent, Some(token)).is_err());
+    assert_eq!(fs::read(output.join("notes.txt")).unwrap(), b"mine");
+}

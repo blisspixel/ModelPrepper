@@ -32,6 +32,10 @@ Update relevant docs and CLI captures when public behavior changes. Do not label
 
 Explain the problem, resulting behavior, validation, and material limitations in a pull request. Small coherent changes are easier to review than unrelated cleanup.
 
+## Help test offline use
+
+Platform reports, translations and corrections to the [tool guides](docs/offline-tools.md) are welcome. Share the platform, software versions, missing dependency and a small public example when possible. Remove credentials, private paths and model inventories. Development and automated checks can continue independently of volunteer availability.
+
 ## Licensing
 
 Contributions to the project's code and documentation are offered under the existing [MIT license](LICENSE). Do not contribute third-party artifacts without their required rights and notices. Model licenses remain separate from the software license.

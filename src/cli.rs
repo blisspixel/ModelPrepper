@@ -366,6 +366,25 @@ pub enum LocalCopiesCommand {
         #[arg(long)]
         path: PathBuf,
     },
+    /// Read offline checklists for running, using or modifying local models.
+    ToolGuide {
+        /// Choose run, agent, coding, modify or recover. Omit for all five.
+        topic: Option<String>,
+    },
+    /// Preview a verified tool set. Confirm to restore it to a new folder.
+    RestoreTools {
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Exact saved local tool plan from keep-tools or status.
+        #[arg(long)]
+        plan: String,
+        /// Existing absolute folder outside the vault where a new folder will be created.
+        #[arg(long)]
+        parent: PathBuf,
+        /// Repeat the preview with its digest to copy the reviewed files.
+        #[arg(long)]
+        confirm: Option<String>,
+    },
     /// Preview a local folder of runtime archives and tools. Confirm to keep its bytes.
     KeepTools {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
@@ -967,6 +986,24 @@ pub(crate) fn execute_with(
             revision,
             path,
         }) => verify_local(&view, quiet, config, plan, repo, revision, path),
+        Command::LocalCopies(LocalCopiesCommand::ToolGuide { topic }) => {
+            let report = crate::tool_guide::report(topic.as_deref())?;
+            show(&view, &report, true, crate::present::render_tool_guide)
+        }
+        Command::LocalCopies(LocalCopiesCommand::RestoreTools {
+            config,
+            plan,
+            parent,
+            confirm,
+        }) => {
+            let report = crate::vault::restore_tools(
+                &located_config(&config)?,
+                &plan,
+                &parent,
+                confirm.as_deref(),
+            )?;
+            show(&view, &report, true, crate::present::render_tool_restore)
+        }
         Command::LocalCopies(LocalCopiesCommand::KeepTools {
             config,
             path,
@@ -980,7 +1017,7 @@ pub(crate) fn execute_with(
                 confirm.as_deref(),
             )?;
             show(&view, &report, true, |report| {
-                crate::present::render_tools(report, view.columns)
+                crate::present::render_tools(report)
             })
         }
         Command::LocalCopies(LocalCopiesCommand::InspectGguf {
