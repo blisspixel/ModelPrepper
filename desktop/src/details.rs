@@ -1,7 +1,7 @@
 //! Saved decisions and fresh disk checks are separate observations.
 use crate::{
     engine::{Operation, Reviewed},
-    style::{GREEN, INK, action, bytes, card, note, row, section, title, warning},
+    style::{action, bytes, card, colors, note, row, section, title, warning},
 };
 use eframe::egui::{
     Button, CollapsingHeader, Color32, Label, RichText, ScrollArea, TextWrapMode, Ui,
@@ -77,7 +77,15 @@ fn files_label(count: usize) -> String {
 
 fn fact(ui: &mut Ui, label: &str, value: &str) {
     note(ui, label);
-    ui.add(Label::new(RichText::new(value).size(18.).strong().color(INK)).wrap());
+    ui.add(
+        Label::new(
+            RichText::new(value)
+                .size(18.)
+                .strong()
+                .color(colors(ui).ink),
+        )
+        .wrap(),
+    );
 }
 
 fn overview(ui: &mut Ui, p: &Proposal) {
@@ -407,7 +415,7 @@ pub fn verified(ui: &mut Ui, v: &SealedVerification) {
             ui.label(
                 RichText::new("All recorded files matched on this disk.")
                     .strong()
-                    .color(GREEN),
+                    .color(colors(ui).good),
             );
             if let Some(size) = v.verified_payload_bytes {
                 row(ui, "Verified size", &bytes(size));

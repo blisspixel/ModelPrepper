@@ -20,7 +20,7 @@ modelprepper status
 
 With the default locations and reserve, the preview prints a complete confirmation command when it fits the terminal. If you chose custom paths or a reserve, repeat the original command with the displayed budget and confirmation flags. Keep your original folder and config arguments.
 
-The preview suggests half of free space after the reserve, rounded down to whole GB or MB and capped at 500 GB. Choose a smaller budget on a smaller disk. `--reserve` changes the default 20 GB to keep free. The storage limit applies to preserved payload. Temporary downloads and publication require extra space. No space is preallocated.
+The preview suggests half of free space after the reserve, rounded down to whole GB or MB and capped at 500 GB. Choose a smaller budget on a smaller disk. When omitted, the reserve is 10% of the space available at setup, capped at 20 GB. Pass `--reserve` to choose a fixed amount. See [storage layouts](storage-layouts.md). The storage limit applies to preserved payload. Temporary downloads and publication require extra space. No space is preallocated.
 
 Keep the same `--root`, `--reserve` and `--config` options you used for the preview. Set the budget once and append `--yes` to create the vault. The program checks the disk again. `--yes` creates an empty vault and config only. It never authorizes a model, schedules a task or tests a runtime. Use `settings` to inspect the weekly transfer cap before approving anything. If config creation succeeded but initialization stopped, check the disk and run `init` with the saved config.
 
@@ -68,7 +68,7 @@ modelprepper settings set keep-free 50GB
 modelprepper settings set downloads-folder /data/modelprepper-stage
 ```
 
-`settings` lists the models folder, quota and how much of it is used, the free-space reserve, the downloads folder, the weekly cap, approval, kept file types, licenses, watched models, the check schedule, and retention, each with a one-line explanation and the command that changes it. `settings set` accepts sizes like `400GB`, `1.5TB`, or `20 GB`, keeps your comments in the file, and checks the whole file before saving it. Changing the quota, reserve, or weekly cap changes the vault policy: reviews saved before the change need approval again before they download, while copies already saved stay saved and are still recognized by `watch`. Defaults: 500 GB quota, 20 GB kept free, 5 TB per week, downloads in `modelprepper-stage` beside the models folder, and every saved revision kept.
+`settings` lists the models folder, quota and how much of it is used, the free-space reserve, the downloads folder, the weekly cap, approval, kept file types, licenses, watched models, the check schedule, and retention, each with a one-line explanation and the command that changes it. `settings set` accepts sizes like `400GB`, `1.5TB`, or `20 GB`, keeps your comments in the file, and checks the whole file before saving it. Changing the quota, reserve, or weekly cap changes the vault policy: reviews saved before the change need approval again before they download, while copies already saved stay saved and are still recognized by `watch`. The manual configuration starts with a 500 GB quota, 20 GB kept free, 5 TB per week, downloads in `modelprepper-stage` beside the models folder, and every saved revision kept.
 
 ## Inspect a source
 
@@ -206,6 +206,30 @@ cargo run --locked --release -- collection remove --config config.local.toml --n
 - `collection remove` deletes only that stored list and leaves archived model revisions untouched.
 - `discover --file examples/discovery.toml` searches only the embedded reviewed source catalog by explicit `role`, `status`, or `id` in catalog order (no hub search, no ranking, no network).
 - `verify-sealed --config config.local.toml --plan <plan_id>` hashes one sealed custody plan (or add `--volume <label>` for a recorded replica) without following directory symlinks or reading other plans.
+
+## Download hours
+
+To start new download segments only between 22:00 and 06:00 UTC every day, run the following with your vault configuration.
+
+```sh
+modelprepper settings set download-window 22:00-06:00
+modelprepper status
+```
+
+The start minute is included and the end minute excluded. Convert local hours to UTC and check again after daylight saving changes. Restore unrestricted hours with `modelprepper settings set download-window always`.
+
+This applies to `fetch`, desktop downloads and `watch`. A running job keeps its starting configuration. A segment already in flight can finish. Retry during the next window with the same downloads folder. Source reviews and metadata checks can still contact publishers. Choose a [check frequency](#check-timer) that falls inside the window if using scheduled downloads. A window alone never starts a job or grants approval.
+
+## Publisher alerts
+
+```sh
+modelprepper alerts
+modelprepper alerts --json --fail-on-open
+```
+
+Read unresolved access changes in the local catalog. The second command exits unsuccessfully on open alerts so a monitor can notify you. Check for a valid report and `open_count` to distinguish an alert from a command failure. A missing revision, inaccessible repository or restricted access says nothing about the publisher's motives. Network errors alone create no alerts. A later successful watch of that source and revision clears the alert. History stays in `status --json`.
+
+An empty list is not a live availability check. Read `unknown_upstream_history` after recovery and check the last watch result separately. No email or external notification is sent.
 
 ## Check timer
 

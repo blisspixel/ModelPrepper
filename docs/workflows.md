@@ -16,16 +16,16 @@ Use the Rust library for state, validation and permissions. A different client m
 
 | Operation | CLI and JSON today | Desktop today |
 | --- | --- | --- |
-| Local overview | `status` and `status --json` | Library, Refresh and Source events |
+| Local overview | `status`, `status --json` and `alerts` | Library, Refresh and Source events |
 | Budget and frequency | `settings` and `settings set` | Settings, Review change, Confirm and save |
 | Inspect and keep | `add`, `propose`, `decide` and `fetch` | Add model, Saved reviews and explicit actions |
 | Check an existing folder | `verify-local` and `adopt` | Check against a saved review and copy matches. Moving originals stays in the CLI. |
 | Register and copy | `add-volume`, `replica` and `verify-sealed` | Add backup disk, check the original, copy and verify |
 | Catalog recovery | `catalog-backup` and `rebuild` | Back up catalog and preview a missing-catalog rebuild |
-| Scheduled work | `schedule preview`, `schedule install`, `schedule remove` and `watch` | Configure frequency and read saved access changes. Use the CLI to manage the job. |
+| Scheduled work | `schedule preview`, `schedule install`, `schedule remove` and `watch` | Configure frequency and UTC download hours and read saved access changes. Use the CLI to manage the job. |
 | Collections, runtime readiness and updates | CLI | Planned |
 
-The JSON interface is usable from scripts. A full-screen terminal client and a dedicated agent server are future clients. Start agent access with local read operations. Actions involving network requests, transfers, timers or deletion need separate authority. Never expose unrestricted command execution as an agent tool.
+Scripts can use JSON. [Agent skills](agent-skills.md) guide a local inspection or a separate public news check. A full-screen terminal client and a dedicated agent server are future clients. Start agent access with local read operations. Actions involving network requests, transfers, timers or deletion need separate authority. Never expose unrestricted command execution as an agent tool.
 
 ## Next acceptance tests
 

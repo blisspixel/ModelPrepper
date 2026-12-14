@@ -822,6 +822,7 @@ impl std::ops::Deref for Overview {
 
 #[derive(Debug, Serialize)]
 pub struct Summary {
+    pub open_alerts: usize,
     pub originals: usize,
     pub backup_copies: usize,
     pub originals_without_backup: usize,
@@ -829,6 +830,7 @@ pub struct Summary {
     pub recorded_bytes: Option<u64>,
     pub storage_limit_bytes: u64,
     pub watch_count: usize,
+    pub download_window_utc: String,
     pub check_frequency: &'static str,
     pub timer_installed: Option<bool>,
     pub next_run: Option<String>,
@@ -841,6 +843,7 @@ pub fn overview(config: &Config) -> Result<Overview> {
     let volume = &config.storage.default_volume;
     let backed: BTreeSet<_> = status.replicas.iter().map(|copy| &copy.plan_id).collect();
     let summary = Summary {
+        open_alerts: status.upstream.iter().filter(|e| e.open).count(),
         originals: status.preserved.len(),
         backup_copies: status.replicas.len(),
         originals_without_backup: status
@@ -852,6 +855,7 @@ pub fn overview(config: &Config) -> Result<Overview> {
         recorded_bytes: restore::volume_usage(&catalog, volume, None).ok(),
         storage_limit_bytes: config.storage.max_stored_bytes,
         watch_count: config.watches.len(),
+        download_window_utc: config.schedule.download_window_utc.clone(),
         check_frequency: crate::schedule::Frequency::parse(&config.schedule.frequency)?.as_str(),
         timer_installed: None,
         next_run: None,
@@ -876,6 +880,30 @@ pub(crate) fn lock_reviewed_settings(
         ));
     }
     Ok(catalog._writer)
+}
+
+/// Current publisher access alerts, with replica counts for the whole repository.
+#[derive(Debug, Serialize)]
+pub struct Alerts {
+    pub schema_version: u32,
+    pub vault_id: String,
+    pub open_count: usize,
+    pub alerts: Vec<UpstreamEvent>,
+    pub unknown_upstream_history: Vec<String>,
+}
+
+pub fn alerts(config: &Config) -> Result<Alerts> {
+    let catalog = open_catalog(config, false)?;
+    let vault_id = identities(&catalog, config)?.vault_id;
+    let mut alerts = upstream::events(&catalog)?;
+    alerts.retain(|event| event.open);
+    Ok(Alerts {
+        schema_version: 1,
+        vault_id,
+        open_count: alerts.len(),
+        alerts,
+        unknown_upstream_history: upstream::gaps(&catalog.db)?,
+    })
 }
 
 pub fn status(config: &Config) -> Result<Status> {

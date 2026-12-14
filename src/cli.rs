@@ -133,7 +133,7 @@ pub enum SetupCommand {
         /// Storage quota such as 400GB. Required when creating a vault.
         #[arg(long)]
         budget: Option<String>,
-        /// Space to keep free on this disk. Default 20GB.
+        /// Space to keep free on this disk. Default up to 20GB, scaled to free space.
         #[arg(long)]
         reserve: Option<String>,
         /// Create only the empty vault and config. Never approve a transfer.
@@ -180,6 +180,15 @@ pub enum SetupCommand {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
+    },
+    /// List unresolved publisher access changes from the local catalog.
+    Alerts {
+        /// Vault configuration file.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Return a failing exit status if any publisher alerts are open.
+        #[arg(long)]
+        fail_on_open: bool,
     },
     /// See every setting, or change one: settings set quota 400GB.
     Settings {
@@ -645,7 +654,7 @@ pub enum LocalCommand {
 #[command(term_width = 80)]
 pub enum SettingsAction {
     /// Change one setting: quota, keep-free, weekly-cap, downloads-folder or
-    /// check-frequency. Sizes read like 400GB, 1.5TB or 20 GB; weekly-cap also
+    /// check-frequency, download-window (UTC HH:MM-HH:MM or always). Sizes read like 400GB, 1.5TB or 20 GB; weekly-cap also
     /// takes unlimited; check-frequency takes hourly, 6h, daily or weekly.
     Set {
         /// Setting name.
@@ -867,6 +876,18 @@ pub(crate) fn execute_with(
                 })
             }
         },
+        Command::Setup(SetupCommand::Alerts {
+            config,
+            fail_on_open,
+        }) => {
+            let report = crate::vault::alerts(&located_config(&config)?)?;
+            show(
+                &view,
+                &report,
+                !fail_on_open || report.open_count == 0,
+                |r| crate::present::render_alerts(r, view.color, view.columns),
+            )
+        }
         Command::Setup(SetupCommand::Status { config }) => {
             let loaded = Config::parse(&read_text(&config)?)?;
             let located = crate::vault::locate(&loaded, &config)?;

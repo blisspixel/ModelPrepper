@@ -1,12 +1,65 @@
 use eframe::egui::{self, *};
 
-pub const INK: Color32 = Color32::from_rgb(21, 36, 56);
-pub const SOFT: Color32 = Color32::from_rgb(75, 94, 116);
-pub const GREEN: Color32 = Color32::from_rgb(4, 112, 101);
-pub const PAPER: Color32 = Color32::from_rgb(245, 248, 251);
-pub const EDGE: Color32 = Color32::from_rgb(210, 221, 232);
-const MINT: Color32 = Color32::from_rgb(135, 235, 211);
-const AMBER: Color32 = Color32::from_rgb(253, 182, 97);
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub ink: Color32,
+    pub muted: Color32,
+    pub canvas: Color32,
+    pub sidebar: Color32,
+    pub panel: Color32,
+    pub edge: Color32,
+    pub hover: Color32,
+    pub selected: Color32,
+    pub focus: Color32,
+    pub good: Color32,
+    pub good_fill: Color32,
+    pub caution: Color32,
+    pub caution_fill: Color32,
+}
+
+impl Palette {
+    pub fn new(dark: bool) -> Self {
+        let gray = Color32::from_gray;
+        let rgb = Color32::from_rgb;
+        if dark {
+            Self {
+                ink: gray(244),
+                muted: gray(180),
+                canvas: gray(28),
+                sidebar: gray(20),
+                panel: gray(36),
+                edge: gray(63),
+                hover: gray(49),
+                selected: gray(62),
+                focus: rgb(150, 185, 255),
+                good: rgb(142, 218, 162),
+                good_fill: rgb(37, 62, 44),
+                caution: rgb(255, 202, 127),
+                caution_fill: rgb(67, 49, 30),
+            }
+        } else {
+            Self {
+                ink: gray(25),
+                muted: gray(96),
+                canvas: gray(255),
+                sidebar: gray(248),
+                panel: gray(255),
+                edge: gray(226),
+                hover: gray(241),
+                selected: gray(231),
+                focus: rgb(50, 90, 179),
+                good: rgb(36, 107, 60),
+                good_fill: rgb(230, 246, 233),
+                caution: rgb(137, 70, 8),
+                caution_fill: rgb(255, 242, 221),
+            }
+        }
+    }
+}
+
+pub fn colors(ui: &Ui) -> Palette {
+    Palette::new(ui.visuals().dark_mode)
+}
 
 pub fn emphasis() -> FontFamily {
     FontFamily::Name("emphasis".into())
@@ -73,20 +126,28 @@ fn typography(ctx: &Context) {
 
 pub fn install(ctx: &Context) {
     typography(ctx);
-    ctx.set_theme(Theme::Light);
-    ctx.global_style_mut(|s| {
+    ctx.options_mut(|o| o.fallback_theme = Theme::Light);
+    ctx.all_styles_mut(|s| {
+        let c = Palette::new(s.visuals.dark_mode);
         s.spacing.item_spacing = vec2(10., 10.);
         s.spacing.button_padding = vec2(15., 9.);
         s.spacing.interact_size.y = 36.;
-        s.visuals.override_text_color = Some(INK);
-        s.visuals.extreme_bg_color = Color32::WHITE;
-        s.visuals.selection.bg_fill = MINT;
-        s.visuals.widgets.inactive.bg_fill = Color32::WHITE;
-        s.visuals.widgets.inactive.weak_bg_fill = Color32::WHITE;
-        s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(227, 245, 242);
-        s.visuals.widgets.active.weak_bg_fill = MINT;
-        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., EDGE);
-        s.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1., SOFT);
+        s.visuals.override_text_color = Some(c.ink);
+        s.visuals.panel_fill = c.canvas;
+        s.visuals.window_fill = c.panel;
+        s.visuals.window_stroke = Stroke::new(1., c.edge);
+        s.visuals.extreme_bg_color = c.canvas;
+        s.visuals.faint_bg_color = c.hover;
+        s.visuals.selection.bg_fill = c.selected;
+        s.visuals.selection.stroke = Stroke::new(1.5, c.ink);
+        s.visuals.hyperlink_color = c.focus;
+        s.visuals.widgets.inactive.bg_fill = c.panel;
+        s.visuals.widgets.inactive.weak_bg_fill = c.panel;
+        s.visuals.widgets.active.weak_bg_fill = c.selected;
+        s.visuals.widgets.active.bg_fill = c.selected;
+        s.visuals.widgets.hovered.weak_bg_fill = c.hover;
+        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., c.edge);
+        s.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1., c.muted);
         for state in [
             &mut s.visuals.widgets.inactive,
             &mut s.visuals.widgets.hovered,
@@ -96,13 +157,13 @@ pub fn install(ctx: &Context) {
             state.corner_radius = CornerRadius::same(7);
             state.expansion = 0.;
         }
-        s.visuals.weak_text_color = Some(Color32::from_rgb(95, 111, 131));
+        s.visuals.weak_text_color = Some(c.muted);
         s.text_styles
             .insert(TextStyle::Heading, FontId::new(18., emphasis()));
-        s.visuals.widgets.inactive.bg_stroke = Stroke::new(1., EDGE);
-        s.visuals.widgets.hovered.bg_fill = MINT;
-        s.visuals.widgets.hovered.bg_stroke = Stroke::new(2., GREEN);
-        s.visuals.widgets.active.bg_stroke = Stroke::new(2., GREEN);
+        s.visuals.widgets.inactive.bg_stroke = Stroke::new(1., c.edge);
+        s.visuals.widgets.hovered.bg_fill = c.hover;
+        s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.5, c.focus);
+        s.visuals.widgets.active.bg_stroke = Stroke::new(1.5, c.focus);
         for t in [TextStyle::Body, TextStyle::Button] {
             s.text_styles.insert(t, FontId::proportional(14.));
         }
@@ -116,15 +177,19 @@ pub fn window_icon() -> IconData {
         for x in 0..64_i32 {
             let dy = (y - 21).abs().min((y - 43).abs());
             let pixel = if (x - 45).pow(2) + dy.pow(2) <= 9 {
-                if y < 32 { INK } else { AMBER }
+                if y < 32 {
+                    Color32::from_gray(24)
+                } else {
+                    Color32::from_gray(112)
+                }
             } else if (16..=32).contains(&x) && dy <= 1 {
-                INK
+                Color32::from_gray(24)
             } else if (9..=54).contains(&x) && dy <= 8 {
-                MINT
+                Color32::WHITE
             } else if (x - x.clamp(12, 51)).pow(2) + (y - y.clamp(12, 51)).pow(2) > 144 {
                 Color32::TRANSPARENT
             } else {
-                INK
+                Color32::from_gray(24)
             };
             rgba.extend(pixel.to_array());
         }
@@ -159,25 +224,25 @@ pub fn title(ui: &mut Ui, text: &str) {
             .size(29.)
             .family(emphasis())
             .strong()
-            .color(INK),
+            .color(colors(ui).ink),
     );
 }
 pub fn note(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).color(SOFT));
+    ui.label(RichText::new(text).color(colors(ui).muted));
 }
 pub fn warning(ui: &mut Ui, text: &str) {
     Frame::new()
-        .fill(Color32::from_rgb(255, 240, 214))
+        .fill(colors(ui).caution_fill)
         .inner_margin(12)
         .corner_radius(7)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(text).color(Color32::from_rgb(113, 53, 5)));
+            ui.label(RichText::new(text).color(colors(ui).caution));
         });
 }
 pub fn row(ui: &mut Ui, key: &str, value: &str) {
     if ui.available_width() < 420. {
-        ui.label(RichText::new(key).size(14.).color(SOFT));
+        ui.label(RichText::new(key).size(14.).color(colors(ui).muted));
         ui.add(egui::Label::new(value).wrap());
     } else {
         ui.horizontal_top(|ui| {
@@ -192,8 +257,8 @@ pub fn row(ui: &mut Ui, key: &str, value: &str) {
 
 pub fn card(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
     Frame::new()
-        .fill(Color32::WHITE)
-        .stroke(Stroke::new(1., EDGE))
+        .fill(colors(ui).panel)
+        .stroke(Stroke::new(1., colors(ui).edge))
         .corner_radius(12)
         .inner_margin(if ui.available_width() > 460. { 22 } else { 13 })
         .show(ui, |ui| {
@@ -208,16 +273,17 @@ pub fn action(ui: &mut Ui, text: &str) -> bool {
             RichText::new(text)
                 .family(emphasis())
                 .strong()
-                .color(Color32::WHITE),
+                .color(colors(ui).canvas),
         )
-        .fill(GREEN)
+        .fill(colors(ui).ink)
+        .stroke(Stroke::NONE)
         .corner_radius(7),
     );
     if response.has_focus() || response.hovered() {
         ui.painter().rect_stroke(
             response.rect.expand(2.),
             8,
-            Stroke::new(2., INK),
+            Stroke::new(2., colors(ui).focus),
             StrokeKind::Outside,
         );
     }
@@ -241,20 +307,24 @@ pub fn brand(ui: &mut Ui) {
     let p = ui.painter();
     for y in [2., 18.] {
         let corner = rect.min + vec2(0., y);
-        p.rect_filled(Rect::from_min_size(corner, vec2(32., 13.)), 3, MINT);
+        p.rect_filled(
+            Rect::from_min_size(corner, vec2(32., 13.)),
+            3,
+            colors(ui).ink,
+        );
         p.line_segment(
             [corner + vec2(5., 6.5), corner + vec2(16., 6.5)],
-            Stroke::new(2., INK),
+            Stroke::new(2., colors(ui).sidebar),
         );
-        p.circle_filled(corner + vec2(25., 6.5), 2.6, INK);
+        p.circle_filled(corner + vec2(25., 6.5), 2.6, colors(ui).sidebar);
     }
-    p.circle_filled(rect.min + vec2(25., 24.5), 1.8, AMBER);
+    p.circle_filled(rect.min + vec2(25., 24.5), 1.8, colors(ui).muted);
     ui.label(
         RichText::new("ModelPrepper")
             .size(17.)
             .family(emphasis())
             .strong()
-            .color(Color32::WHITE),
+            .color(colors(ui).ink),
     );
 }
 
@@ -265,7 +335,7 @@ pub fn section(ui: &mut Ui, text: &str) {
             .size(11.5)
             .family(emphasis())
             .strong()
-            .color(GREEN)
+            .color(colors(ui).muted)
             .extra_letter_spacing(1.1),
     );
 }
@@ -344,11 +414,7 @@ fn illustration(ui: &mut Ui) {
     let point = |x, y| center + vec2(x, y);
     for x in -7..=7 {
         for y in -5..=5 {
-            p.circle_filled(
-                point(x as f32 * 10., y as f32 * 10.),
-                1.,
-                Color32::from_rgb(189, 209, 219),
-            );
+            p.circle_filled(point(x as f32 * 10., y as f32 * 10.), 1., colors(ui).edge);
         }
     }
     for y in [12., -6., -24.] {
@@ -356,31 +422,33 @@ fn illustration(ui: &mut Ui) {
             p.add(Shape::convex_polygon(
                 pts.map(|(dx, dy)| point(dx, dy + y)).to_vec(),
                 fill,
-                Stroke::new(1.4, PAPER),
+                Stroke::new(1.4, colors(ui).canvas),
             ));
         };
         poly(
             [(-53., 0.), (0., -22.), (53., 0.), (0., 22.)],
             if y < -20. {
-                Color32::from_rgb(109, 221, 199)
+                Color32::from_gray(173)
             } else {
-                SLATE_BLUE
+                Color32::from_gray(81)
             },
         );
-        poly([(-53., 0.), (0., 22.), (0., 36.), (-53., 14.)], INK);
+        poly(
+            [(-53., 0.), (0., 22.), (0., 36.), (-53., 14.)],
+            Color32::from_gray(34),
+        );
         poly(
             [(0., 22.), (53., 0.), (53., 14.), (0., 36.)],
-            if y < -20. { GREEN } else { SLATE_BLUE },
+            if y < -20. {
+                Color32::from_gray(120)
+            } else {
+                Color32::from_gray(81)
+            },
         );
-        p.circle_filled(
-            point(-11., y + 24.),
-            2.,
-            if y == 12. { AMBER } else { MINT },
-        );
+        p.circle_filled(point(-11., y + 24.), 2., Color32::WHITE);
         p.line_segment(
             [point(-45., y + 10.), point(-25., y + 18.)],
-            Stroke::new(2., MINT),
+            Stroke::new(2., Color32::WHITE),
         );
     }
 }
-const SLATE_BLUE: Color32 = Color32::from_rgb(54, 90, 118);

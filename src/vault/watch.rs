@@ -303,7 +303,10 @@ fn one_watch(
             requested,
             Some(resolved_revision),
             Some(plan_id),
-            if error.code == "period_budget_exhausted" {
+            if matches!(
+                error.code,
+                "period_budget_exhausted" | "download_window_closed"
+            ) {
                 "paused"
             } else {
                 "fetch_failed"

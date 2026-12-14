@@ -1,8 +1,8 @@
 preview  no files written
-  models  /var/tmp/modelprepper-demo-XkKFd0/vault/models
-  catalog  /var/tmp/modelprepper-demo-XkKFd0/vault/catalog
-  downloads  /var/tmp/modelprepper-demo-XkKFd0/vault/modelprepper-stage
-  config  /var/tmp/modelprepper-demo-XkKFd0/config.toml
+  models  /var/tmp/modelprepper-demo-pi8HtN/vault/models
+  catalog  /var/tmp/modelprepper-demo-pi8HtN/vault/catalog
+  downloads  /var/tmp/modelprepper-demo-pi8HtN/vault/modelprepper-stage
+  config  /var/tmp/modelprepper-demo-pi8HtN/config.toml
   disk free  4.3 GB (4.0 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)

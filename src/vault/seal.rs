@@ -227,8 +227,31 @@ fn fetch_in_period_with_progress(
     plan_id: &str,
     stage: &Path,
     io: &watch::WatchIo<'_>,
-    mut progress: impl FnMut(u64, u64) -> bool,
+    progress: impl FnMut(u64, u64) -> bool,
 ) -> Result<Seal> {
+    fetch_with_clock(config, plan_id, stage, io, progress, watch::unix_now)
+}
+
+fn fetch_with_clock(
+    config: &Config,
+    plan_id: &str,
+    stage: &Path,
+    io: &watch::WatchIo<'_>,
+    mut progress: impl FnMut(u64, u64) -> bool,
+    mut clock: impl FnMut() -> Result<u64>,
+) -> Result<Seal> {
+    let window = &config.schedule.download_window_utc;
+    let mut check_window = || {
+        if crate::download_window::allows(window, clock()?)? {
+            return Ok(());
+        }
+        Err(Error::new(
+            "download_window_closed",
+            format!(
+                "Downloads paused outside {window} UTC. Retry this plan during the window to reuse staged bytes."
+            ),
+        ))
+    };
     let watch::WatchIo {
         now,
         http,
@@ -266,6 +289,7 @@ fn fetch_in_period_with_progress(
         let session = RevisionStage::open(&plan_stage, &prepared.source, &files)?;
         let remaining_bytes = session.remaining_bytes()?;
         if remaining_bytes > 0 {
+            check_window()?;
             workspace_admission_fits(
                 same_device,
                 stage_available,
@@ -290,6 +314,9 @@ fn fetch_in_period_with_progress(
         }
         session
     } else {
+        if prepared.payload_bytes > 0 {
+            check_window()?;
+        }
         workspace_admission_fits(
             same_device,
             stage_available,
@@ -354,6 +381,7 @@ fn fetch_in_period_with_progress(
         if remaining == 0 {
             break;
         }
+        check_window()?;
         steps += 1;
         super::measurement::begin(config, &period, plan_id)?;
         #[cfg(test)]

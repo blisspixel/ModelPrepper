@@ -21,7 +21,7 @@ pub struct Config {
     pub volumes: Vec<Volume>,
     #[serde(default)]
     pub watches: Vec<Watch>,
-    /// How often the installed timer checks watches. Not part of the policy.
+    /// Watch frequency and daily payload window. Neither changes review identity.
     #[serde(default)]
     pub schedule: ScheduleSettings,
 }
@@ -33,16 +33,20 @@ pub struct Network {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct ScheduleSettings {
     /// hourly, 6h, daily or weekly.
     pub frequency: String,
+    /// Daily UTC restriction on payload requests, independent of watch frequency.
+    #[serde(skip_serializing_if = "crate::download_window::is_always")]
+    pub download_window_utc: String,
 }
 
 impl Default for ScheduleSettings {
     fn default() -> Self {
         Self {
             frequency: "daily".into(),
+            download_window_utc: crate::download_window::ALWAYS.into(),
         }
     }
 }
@@ -265,6 +269,8 @@ impl Config {
         }
         crate::schedule::Frequency::parse(&self.schedule.frequency)
             .map_err(|error| Error::new("invalid_config", error.message))?;
+        crate::download_window::validate(&self.schedule.download_window_utc)
+            .map_err(|error| Error::new("invalid_config", error.message))?;
         if self.transfer.period != "utc-week" || self.approval.mode != "manual" {
             return Err(Error::new(
                 "unsupported_policy",
@@ -366,7 +372,7 @@ impl Config {
 
     /// Deterministic encoding for policy identity (`modelprepper.policy.v2`).
     /// Covers only fields that can change a plan's selection, blockers, or
-    /// destination. `watches`, `catalog_path`, non-default `volumes`, and
+    /// destination. `schedule`, `watches`, `catalog_path`, non-default `volumes`, and
     /// reserved `transfer.max_parallel_files` are excluded. A review with its own
     /// file profile or selection uses `policy_digest_for` instead.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>> {

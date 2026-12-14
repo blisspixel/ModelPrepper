@@ -74,7 +74,15 @@ pub(super) fn record(
             params![repo_id, revision, kind, now, detail],
         )
         .map_err(db)?;
-    copies(&catalog.db, repo_id).map(|(local, _, _)| local)
+    let local: i64 = catalog
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM custody WHERE repo_id = ?1",
+            [repo_id],
+            |row| row.get(0),
+        )
+        .map_err(db)?;
+    Ok(local as u64)
 }
 
 /// Close open records once the publisher serves the same repository and revision again.
@@ -94,49 +102,48 @@ pub(super) fn clear(catalog: &Catalog, repo_id: &str, revision: &str, now: u64) 
 
 /// Every record, open ones first, then by repository and revision.
 pub(super) fn events(catalog: &Catalog) -> Result<Vec<UpstreamEvent>> {
-    let mut query = catalog
-        .db
-        .prepare(
-            "SELECT repo_id, requested_revision, kind, first_seen, last_seen, observations, cleared_at, detail
-             FROM upstream_events
-             ORDER BY cleared_at IS NOT NULL, repo_id, requested_revision, kind",
-        )
-        .map_err(db)?;
-    let rows = query
+    let mut query = catalog.db.prepare(EVENTS).map_err(db)?;
+    read_events(&mut query)
+}
+
+// Aggregate before joining events. Multiple revisions and kinds for a repo
+// must see the same counts, even if one original has several replicas.
+const EVENTS: &str = "
+    WITH copies AS (
+        SELECT c.repo_id, COUNT(DISTINCT c.plan_id) AS originals,
+               COUNT(r.plan_id) AS backups, SUM(r.plan_id IS NULL) AS unreplicated
+        FROM custody c LEFT JOIN replicas r ON r.plan_id = c.plan_id
+        WHERE c.repo_id IN (SELECT repo_id FROM upstream_events)
+        GROUP BY c.repo_id
+    )
+    SELECT e.repo_id, e.requested_revision, e.kind, e.first_seen, e.last_seen,
+           e.observations, e.cleared_at, e.detail, COALESCE(c.originals, 0),
+           COALESCE(c.backups, 0), COALESCE(c.unreplicated, 0)
+    FROM upstream_events e LEFT JOIN copies c ON c.repo_id = e.repo_id
+    ORDER BY e.cleared_at IS NOT NULL, e.repo_id, e.requested_revision, e.kind";
+
+fn read_events(query: &mut rusqlite::Statement<'_>) -> Result<Vec<UpstreamEvent>> {
+    query
         .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, i64>(5)?,
-                row.get::<_, Option<i64>>(6)?,
-                row.get::<_, String>(7)?,
-            ))
+            let cleared: Option<i64> = row.get(6)?;
+            Ok(UpstreamEvent {
+                repo_id: row.get(0)?,
+                requested_revision: row.get(1)?,
+                kind: row.get(2)?,
+                first_seen: utc(row.get(3)?),
+                last_seen: utc(row.get(4)?),
+                observations: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
+                open: cleared.is_none(),
+                cleared_at: cleared.map(utc),
+                detail: row.get(7)?,
+                local_copies: row.get::<_, i64>(8)? as u64,
+                replicas: row.get::<_, i64>(9)? as u64,
+                unreplicated_copies: row.get::<_, i64>(10)? as u64,
+            })
         })
-        .map_err(db)?;
-    let mut events = Vec::new();
-    for row in rows {
-        let (repo_id, requested_revision, kind, first, last, observations, cleared, detail) =
-            row.map_err(db)?;
-        let (local_copies, replicas, unreplicated_copies) = copies(&catalog.db, &repo_id)?;
-        events.push(UpstreamEvent {
-            repo_id,
-            requested_revision,
-            kind,
-            first_seen: utc(first),
-            last_seen: utc(last),
-            observations: u64::try_from(observations).unwrap_or(0),
-            open: cleared.is_none(),
-            cleared_at: cleared.map(utc),
-            detail,
-            local_copies,
-            replicas,
-            unreplicated_copies,
-        });
-    }
-    Ok(events)
+        .map_err(db)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db)
 }
 
 /// A bundle proves file identity, never a complete history of publisher access.
@@ -196,22 +203,6 @@ pub(super) fn state(db_handle: &Connection, repo_id: &str) -> Result<Option<bool
     Ok((records > 0).then_some(open > 0))
 }
 
-fn copies(db_handle: &Connection, repo_id: &str) -> Result<(u64, u64, u64)> {
-    let (local, replicas, unreplicated): (i64, i64, i64) = db_handle
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM custody WHERE repo_id = ?1),
-                    (SELECT COUNT(*) FROM replicas JOIN custody ON custody.plan_id = replicas.plan_id
-                     WHERE custody.repo_id = ?1),
-                    (SELECT COUNT(*) FROM custody WHERE repo_id = ?1 AND NOT EXISTS
-                        (SELECT 1 FROM replicas WHERE replicas.plan_id = custody.plan_id))",
-            [repo_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .map_err(db)?;
-    let count = |value: i64| u64::try_from(value).unwrap_or(0);
-    Ok((count(local), count(replicas), count(unreplicated)))
-}
-
 fn seconds(now: u64) -> Result<i64> {
     i64::try_from(now).map_err(|_| Error::new("invalid_clock", "the clock is out of range"))
 }
@@ -227,4 +218,52 @@ pub(super) fn utc(seconds: i64) -> String {
         rest % 3_600 / 60,
         rest % 60
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    #[test]
+    fn one_statement_reports_counts_once_per_repo_across_many_events() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE custody(plan_id TEXT PRIMARY KEY, repo_id TEXT);
+             CREATE TABLE replicas(plan_id TEXT, volume_label TEXT, PRIMARY KEY(plan_id, volume_label));
+             CREATE TABLE upstream_events(repo_id TEXT, requested_revision TEXT, kind TEXT,
+                first_seen INTEGER, last_seen INTEGER, observations INTEGER, cleared_at INTEGER,
+                detail TEXT, PRIMARY KEY(repo_id, requested_revision, kind));
+             INSERT INTO custody VALUES ('a','one'),('b','one'),('c','two');
+             INSERT INTO replicas VALUES ('a','left'),('a','right'),('c','left'),('orphan','right');
+             WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n<128)
+             INSERT INTO custody SELECT 'other'||n,'unwatched' FROM nums;
+             WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n<128)
+             INSERT INTO upstream_events SELECT 'one','rev'||n,'revision_missing',1,2,2,NULL,'' FROM nums;
+             INSERT INTO upstream_events VALUES
+                ('one','rev1','access_restricted',1,1,1,3,''),
+                ('two','main','revision_missing',1,1,1,NULL,''),
+                ('zero','main','revision_missing',1,1,1,NULL,'');"
+        ).unwrap();
+        let mut statement = conn.prepare(EVENTS).unwrap();
+        let events = read_events(&mut statement).unwrap();
+        assert_eq!(statement.get_status(StatementStatus::Run), 1);
+        // A correlated custody scan per event would take over 16,000 steps.
+        assert!(statement.get_status(StatementStatus::FullscanStep) < 2_000);
+        assert_eq!(events.len(), 131);
+        assert!(events[..130].iter().all(|e| e.open));
+        assert!(!events[130].open);
+        for e in events {
+            let expected = match e.repo_id.as_str() {
+                "one" => (2, 2, 1),
+                "two" => (1, 1, 0),
+                "zero" => (0, 0, 0),
+                _ => panic!("unexpected repository"),
+            };
+            assert_eq!(
+                (e.local_copies, e.replicas, e.unreplicated_copies),
+                expected
+            );
+        }
+    }
 }

@@ -296,3 +296,65 @@ fn library_and_source_events_use_only_local_records_at_all_widths() {
     );
     assert!(app.pending.is_none());
 }
+
+#[test]
+fn appearance_follows_system_or_explicit_override_without_mutating_forms() {
+    let ctx = Context::default();
+    install(&ctx);
+    let mut app = Desktop::new(false);
+    app.forms.budget = "100PB".into();
+    for (choice, host, expected) in [
+        (ThemePreference::System, Some(Theme::Dark), true),
+        (ThemePreference::System, Some(Theme::Light), false),
+        (ThemePreference::Light, Some(Theme::Dark), false),
+        (ThemePreference::Dark, Some(Theme::Light), true),
+        (ThemePreference::System, None, false),
+    ] {
+        ctx.set_theme(choice);
+        for width in [360., 1120.] {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 960.))),
+                system_theme: host,
+                ..Default::default()
+            };
+            let mut rendered = ctx.run_ui(input, |ui| {
+                assert_eq!(ui.visuals().dark_mode, expected);
+                app.draw(ui);
+            });
+            rendered.textures_delta.clear();
+            assert_eq!(app.forms.budget, "100PB");
+            assert!(app.pending.is_none());
+        }
+    }
+}
+
+#[test]
+fn both_palettes_keep_readable_text_on_neutral_and_status_surfaces() {
+    fn luminance(color: Color32) -> f32 {
+        let [r, g, b, _] = color.to_array().map(|v| {
+            let value = f32::from(v) / 255.;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    for dark in [true, false] {
+        let c = Palette::new(dark);
+        for (foreground, background) in [
+            (c.ink, c.canvas),
+            (c.ink, c.panel),
+            (c.ink, c.selected),
+            (c.muted, c.panel),
+            (c.muted, c.sidebar),
+            (c.good, c.good_fill),
+            (c.caution, c.caution_fill),
+        ] {
+            let a = luminance(foreground);
+            let b = luminance(background);
+            assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+        }
+    }
+}
