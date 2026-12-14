@@ -195,6 +195,8 @@ cargo run --locked --release -- readiness --recipe examples/recipe.json --path e
 
 The recipe is local JSON. The directory is the retained files. A missing directory is reported and is not created. The report keeps integrity, capability closure, rights, and readiness separate. Matching small files still leave readiness `untested` until a real network-disabled drill is recorded. A package name or URL is not a retained runtime. Ordinary preflight leaves a retained runtime larger than 2 MiB `unverified`. Use `--full-hash` to hash it. A present runtime that does not match its declared bytes is `damaged`. Neither is called missing. See [preservation](preservation.md).
 
+If something is missing, start with the first file listed. Check that the intended disk is mounted before replacing anything. For a runtime stored separately, pass `--runtime-root` with the folder containing the package. The terminal shows up to five file problems. Use `--json` for the full `diagnostics` list and check relative filenames for private information before sharing.
+
 ## Add a disk to an existing vault
 
 Save the configuration and a [catalog backup](installation.md#before-upgrading). Pause scheduled jobs. Mount the intended disk and create an empty folder on it. Replace the path below with its absolute path.

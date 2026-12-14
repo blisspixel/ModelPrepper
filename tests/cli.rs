@@ -737,8 +737,35 @@ fn readiness_text_and_json_agree_and_do_not_create_or_execute() {
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["runtime_retention"], "retained");
     assert_eq!(report["capabilities"][0]["integrity"], "matched");
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
     assert_eq!(report["executed"], false);
     assert!(!model.join("runtime.bin").exists());
+
+    fs::write(kit.join("runtime.bin"), b"changed").unwrap();
+    fs::remove_file(model.join("chat_template.jinja")).unwrap();
+    let result = inspect_kit();
+    assert!(result.status.success(), "{result:?}");
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0]["scope"], "runtime");
+    assert_eq!(diagnostics[0]["path"], "runtime.bin");
+    assert!(diagnostics[0]["capability"].is_null());
+    assert_eq!(diagnostics[0]["reason"], "hash_mismatch");
+    assert!(
+        diagnostics[0]["action"]
+            .as_str()
+            .unwrap()
+            .contains("restore")
+    );
+    assert_eq!(diagnostics[1]["scope"], "model");
+    assert_eq!(diagnostics[1]["path"], "chat_template.jinja");
+    assert_eq!(diagnostics[1]["capability"], "text-generation");
+    assert_eq!(diagnostics[1]["need"], "required");
+    assert_eq!(diagnostics[1]["reason"], "missing");
+    assert_eq!(report["executed"], false);
+    assert_eq!(report["network_contact"], false);
+    assert!(!model.join("chat_template.jinja").exists());
 }
 
 #[test]

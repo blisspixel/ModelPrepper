@@ -243,7 +243,20 @@ pub struct Report {
     pub evidence_log: Option<EvidenceLog>,
     pub offline_readiness: &'static str,
     pub capabilities: Vec<CapabilityReport>,
+    pub diagnostics: Vec<FileDiagnostic>,
     pub next: String,
+}
+
+/// Only retained relative paths belong here. A named package or remote
+/// locator is never a path that this preflight tried to open.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct FileDiagnostic {
+    pub scope: &'static str,
+    pub path: String,
+    pub capability: Option<String>,
+    pub need: Need,
+    pub reason: &'static str,
+    pub action: &'static str,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -293,19 +306,20 @@ impl Recipe {
         }
         normalize_repo(&self.model.repo_id)?;
         validate_hex(&self.model.resolved_revision, 40)?;
+        // Each selected capability incurs a pass over the file inventory.
+        let mut seen = std::collections::BTreeSet::new();
         if self.capabilities.is_empty()
-            || self.capabilities.iter().any(|id| id.is_empty())
+            || self.capabilities.len() > 128
             || self.capabilities.iter().any(|id| {
-                self.capabilities
-                    .iter()
-                    .filter(|other| *other == id)
-                    .count()
-                    > 1
+                id.trim().is_empty()
+                    || id.len() > 128
+                    || id.chars().any(char::is_control)
+                    || !seen.insert(id)
             })
         {
             return Err(Error::new(
                 "invalid_recipe",
-                "capabilities must be unique and non-empty",
+                "use 1 to 128 unique nonblank capabilities of at most 128 bytes without controls",
             ));
         }
         if self.model.files.is_empty() {
@@ -377,11 +391,10 @@ impl Recipe {
             &self.runtime.artifact.locator,
         )?;
         if self.runtime.artifact.retention == Retention::Retained
-            && self
-                .model
-                .files
-                .iter()
-                .any(|file| file.path == self.runtime.artifact.locator)
+            && self.model.files.iter().any(|file| {
+                file.path
+                    .eq_ignore_ascii_case(&self.runtime.artifact.locator)
+            })
         {
             return Err(Error::new(
                 "invalid_recipe",
@@ -620,6 +633,7 @@ pub fn preflight(
         evidence_log,
         offline_readiness,
         capabilities,
+        diagnostics: file_diagnostics(recipe, &findings, runtime_finding.as_ref()),
         next,
     })
 }
@@ -632,7 +646,65 @@ struct Finding {
     optional_absent: bool,
     verified_bytes: u64,
     unverified_bytes: u64,
-    reason: String,
+    reason: &'static str,
+}
+
+fn file_diagnostics(
+    recipe: &Recipe,
+    findings: &[Finding],
+    runtime: Option<&Finding>,
+) -> Vec<FileDiagnostic> {
+    let mut diagnostics = Vec::new();
+    let mut add = |path: &str, capability: Option<&str>, need, reason: &'static str| {
+        let action = match reason {
+            "directory_unavailable" => "Check --path and connect the model disk.",
+            "missing" if capability.is_none() => {
+                "Check --runtime-root or restore the runtime package."
+            }
+            "missing" => "Check --path or restore this file from a trusted copy.",
+            "unsafe_link" => "Use a regular file under a directory without links.",
+            "not_a_file" => "Point the recipe at a regular file.",
+            "size_mismatch" | "hash_mismatch" => {
+                "Check the pinned version and restore a known good copy."
+            }
+            "unverified" => "Use --full-hash to check these bytes.",
+            _ => return,
+        };
+        diagnostics.push(FileDiagnostic {
+            scope: if capability.is_some() {
+                "model"
+            } else {
+                "runtime"
+            },
+            path: path.to_owned(),
+            capability: capability.map(str::to_owned),
+            need,
+            reason,
+            action,
+        });
+    };
+    // Runtime problems affect every capability. Surface them even in a
+    // shortened terminal report for a model with many shards.
+    if let Some(finding) = runtime {
+        add(
+            &recipe.runtime.artifact.locator,
+            None,
+            Need::Required,
+            finding.reason,
+        );
+    }
+    for (index, file) in recipe.model.files.iter().enumerate() {
+        if file.retention != Retention::Retained {
+            continue;
+        }
+        let reason = match findings.get(index) {
+            Some(finding) => finding.reason,
+            None if file.need == Need::Required => "directory_unavailable",
+            None => continue,
+        };
+        add(&file.path, Some(&file.capability), file.need, reason);
+    }
+    diagnostics
 }
 
 fn file_integrity<'a>(
@@ -924,14 +996,14 @@ fn inspect_retained(
         optional_absent: false,
         verified_bytes: 0,
         unverified_bytes: 0,
-        reason: String::new(),
+        reason: "",
     };
     if file.need == Need::Unknown {
-        finding.reason = "unknown".into();
+        finding.reason = "unknown";
         return Ok(finding);
     }
     if file.retention != Retention::Retained {
-        finding.reason = retention_reason(file.retention).into();
+        finding.reason = retention_reason(file.retention);
         return Ok(finding);
     }
     let meta = match verify::metadata_nofollow(root, &file.path) {
@@ -941,33 +1013,33 @@ fn inspect_retained(
                 finding.optional_absent = true;
             } else {
                 finding.missing = true;
-                finding.reason = "missing".into();
+                finding.reason = "missing";
             }
             return Ok(finding);
         }
         Err(error) if error.code == "unsafe_path" => {
             finding.damaged = true;
-            finding.reason = "unsafe_link".into();
+            finding.reason = "unsafe_link";
             return Ok(finding);
         }
         Err(error) => return Err(error),
     };
     if !meta.is_file() {
         finding.damaged = true;
-        finding.reason = "not_a_file".into();
+        finding.reason = "not_a_file";
         return Ok(finding);
     }
     let declared = file.size_bytes.unwrap_or(0);
     if meta.len() != declared {
         finding.damaged = true;
-        finding.reason = "size_mismatch".into();
+        finding.reason = "size_mismatch";
         return Ok(finding);
     }
     if !full_hash && declared > HASH_LIMIT {
         finding.unverified = true;
         finding.unverified_bytes = declared;
         *unverified_files += 1;
-        finding.reason = "unverified".into();
+        finding.reason = "unverified";
         return Ok(finding);
     }
     let hashed = hash_exact(
@@ -980,7 +1052,7 @@ fn inspect_retained(
     *hashed_files += 1;
     if Some(hashed.sha256.as_str()) != file.sha256.as_deref() {
         finding.damaged = true;
-        finding.reason = "hash_mismatch".into();
+        finding.reason = "hash_mismatch";
         return Ok(finding);
     }
     finding.satisfied = true;
@@ -1494,8 +1566,17 @@ mod tests {
         });
         recipe.recorded_drill = Some(drill.clone());
         let recipe = Recipe::parse(&serde_json::to_string(&recipe).unwrap()).unwrap();
-        assert_eq!(preflight(&recipe, &dir).unwrap().unverified_files, 2);
+        let ordinary = preflight(&recipe, &dir).unwrap();
+        assert_eq!(ordinary.unverified_files, 2);
+        assert_eq!(ordinary.diagnostics.len(), 2);
+        assert_eq!(ordinary.diagnostics[0].path, "runtime.bin");
+        assert_eq!(ordinary.diagnostics[1].path, "model.safetensors");
+        for diagnostic in &ordinary.diagnostics {
+            assert_eq!(diagnostic.reason, "unverified");
+            assert!(diagnostic.action.contains("--full-hash"));
+        }
         let report = super::preflight(&recipe, &dir, None, true, None).unwrap();
+        assert!(report.diagnostics.is_empty());
         assert_eq!(report.offline_readiness, "task_passed");
         assert!(!report.executed && !report.network_contact);
         assert_eq!(report.recorded_drill.as_ref(), Some(&drill));
@@ -1736,6 +1817,26 @@ mod tests {
         let text = crate::present::render_readiness(&missing, false, 80);
         assert!(text.contains("runtime.bin") && text.contains("missing"));
         assert!(text.starts_with("stale") && !text.contains("task_passed"));
+    }
+
+    #[test]
+    fn rejects_excessive_or_unsafe_capabilities_and_case_aliases() {
+        let (_temp, _dir, mut value) = prepared_runtime();
+        for name in [" ".into(), "bad\nname".into(), "x".repeat(129)] {
+            value.capabilities = vec![name];
+            assert!(value.validate().unwrap_err().message.contains("128"));
+        }
+        value.capabilities = (0..129).map(|i| i.to_string()).collect();
+        assert!(value.validate().unwrap_err().message.contains("128"));
+        value.capabilities = vec!["text-generation".into()];
+        value.runtime.artifact.locator = "CONFIG.JSON".into();
+        assert!(
+            value
+                .validate()
+                .unwrap_err()
+                .message
+                .contains("runtime artifact path")
+        );
     }
 
     #[test]
@@ -2074,6 +2175,7 @@ mod tests {
             Some(b"note"),
         ));
         let unknown = preflight(&declared, &dir).unwrap();
+        assert!(unknown.diagnostics.is_empty());
         assert_eq!(unknown.capabilities[0].closure, "unknown");
         assert!(
             unknown.capabilities[0]
@@ -2087,6 +2189,8 @@ mod tests {
         damaged.model.files.pop();
         fs::write(dir.join("README.md"), b"NOTE").unwrap();
         let damaged = preflight(&damaged, &dir).unwrap();
+        assert_eq!(damaged.diagnostics[0].reason, "hash_mismatch");
+        assert_eq!(damaged.diagnostics[0].need, Need::Optional);
         assert_eq!(damaged.capabilities[0].closure, "complete");
         assert_eq!(damaged.integrity, "damaged");
         assert!(damaged.next.contains("does not match"));
@@ -2112,6 +2216,7 @@ mod tests {
         let mut sized = declared.clone();
         sized.model.files.retain(|file| file.need != Need::Unknown);
         let sized = preflight(&sized, &dir).unwrap();
+        assert_eq!(sized.diagnostics[0].reason, "size_mismatch");
         assert!(
             sized.capabilities[0]
                 .blocked_by
@@ -2122,6 +2227,12 @@ mod tests {
         fs::remove_file(dir.join("tokenizer.json")).unwrap();
         fs::create_dir(dir.join("tokenizer.json")).unwrap();
         let directory = preflight(&retained_copy(), &dir).unwrap();
+        assert!(
+            directory
+                .diagnostics
+                .iter()
+                .any(|d| d.path == "tokenizer.json" && d.reason == "not_a_file")
+        );
         assert!(
             directory.capabilities[0]
                 .blocked_by
@@ -2150,11 +2261,59 @@ mod tests {
             assert!(status.success());
         }
         let unsafe_link = preflight(&retained_copy(), &linked).unwrap();
+        assert_eq!(unsafe_link.diagnostics[0].reason, "unsafe_link");
         assert!(
             unsafe_link.capabilities[0]
                 .blocked_by
                 .iter()
                 .any(|item| item.contains("unsafe_link"))
+        );
+    }
+
+    #[test]
+    fn file_diagnostics_omit_remote_locators_and_bound_terminal_output() {
+        let (_temp, dir, mut recipe) = prepared_runtime();
+        as_remote(&mut recipe, "https://example.org/private-template");
+        recipe.runtime.artifact = ArtifactDeclaration {
+            retention: Retention::Remote,
+            locator: "https://example.org/private-package".into(),
+            size_bytes: None,
+            sha256: None,
+        };
+        for index in 0..8 {
+            recipe.model.files.push(file(
+                &format!("part-{index}.bin"),
+                Role::Weight,
+                "text-generation",
+                Need::Required,
+                Retention::Retained,
+                Some(b"part"),
+            ));
+        }
+        let recipe = Recipe::parse(&serde_json::to_string(&recipe).unwrap()).unwrap();
+        let report = preflight(&recipe, &dir).unwrap();
+        assert_eq!(report.diagnostics.len(), 8);
+        let json = serde_json::to_string(&report).unwrap();
+        let text = crate::present::render_readiness(&report, false, 80);
+        assert!(!json.contains("example.org"));
+        assert!(!text.contains("example.org"));
+        assert!(text.contains("part-0.bin") && text.contains("--path"));
+        assert!(text.contains("3 more") && text.contains("--json"));
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("  model  "))
+                .count(),
+            5
+        );
+        let narrow = crate::present::render_readiness(&report, false, 42);
+        assert!(narrow.lines().all(|line| line.chars().count() <= 42));
+        let absent = preflight(&recipe, &dir.join("missing")).unwrap();
+        assert_eq!(absent.diagnostics.len(), 11);
+        assert!(
+            absent
+                .diagnostics
+                .iter()
+                .all(|d| d.reason == "directory_unavailable")
         );
     }
 

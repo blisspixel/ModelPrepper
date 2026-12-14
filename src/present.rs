@@ -2600,6 +2600,21 @@ pub fn render_readiness(report: &crate::readiness::Report, color: bool, columns:
     if let Some(path) = &report.retained_runtime_path {
         lines.push(field(columns, "runtime file", path));
     }
+    const DIAGNOSTIC_LIMIT: usize = 5;
+    for issue in report.diagnostics.iter().take(DIAGNOSTIC_LIMIT) {
+        lines.push(field(columns, issue.scope, &issue.path));
+        lines.push(field(columns, issue.reason, issue.action));
+    }
+    if report.diagnostics.len() > DIAGNOSTIC_LIMIT {
+        lines.push(field(
+            columns,
+            "more",
+            &format!(
+                "{} more file issues. Use --json for all.",
+                report.diagnostics.len() - DIAGNOSTIC_LIMIT
+            ),
+        ));
+    }
     if let Some(log) = &report.evidence_log {
         lines.push(field(columns, "evidence log", log.status));
     }

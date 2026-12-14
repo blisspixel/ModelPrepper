@@ -36,21 +36,19 @@ Choose **System**, **Light** or **Dark**. [Compare storage layouts](docs/storage
 
 **Library** shows what you have saved, what you watch, publisher alerts and space used on the default disk. Filter by model, disk, revision or plan. These examples use small local test files on Linux.
 
-![Dark Library with two example models, one offline tool set and storage usage](docs/assets/desktop-library.png)
+Select a screenshot to view it at full size.
 
-[View the same library in light mode](docs/assets/desktop-library-light.png)
+| Library | Create a vault |
+| :---: | :---: |
+| [![Saved models, tools and storage](docs/assets/desktop-library.png)](docs/assets/desktop-library.png) | [![Choose a folder and storage limits](docs/assets/desktop-setup.png)](docs/assets/desktop-setup.png) |
+| **Keep tools offline** | **Verify files** |
+| [![Review a local tool folder](docs/assets/desktop-tools.png)](docs/assets/desktop-tools.png) | [![Check saved files without running the model](docs/assets/desktop-verify.png)](docs/assets/desktop-verify.png) |
 
 [Create a vault](docs/desktop.md#first-run) or open the configuration you already use with the CLI. [Settings](docs/desktop.md#settings-and-scheduled-checks) lets you review a change before saving. Set [download hours](docs/getting-started.md#download-hours) to keep payload transfers out of the day. **Source events** and [CLI alerts](docs/getting-started.md#publisher-alerts) report saved access changes without contacting publishers.
 
-![Creating a vault with a folder picker and storage limits](docs/assets/desktop-setup.png)
-
 Choose [Keep tools offline](docs/desktop.md#keep-tools-offline) to review a folder of installers, licenses and recovery instructions. Keep the original archives intact. Nothing is run during intake.
 
-![Preparing a local tool folder for review](docs/assets/desktop-tools.png)
-
 For an optional extra copy, choose a second disk during setup or [add one later](docs/desktop.md#add-a-backup-disk) to [keep a verified replica](docs/desktop.md#keep-a-second-model-copy). [Back up the catalog](docs/desktop.md#back-up-the-catalog) separately to keep your reviews and decisions. If the database is lost, [rebuild offline](docs/desktop.md#recover-a-missing-catalog) from your disks.
-
-![Verifying a local test copy without running the model](docs/assets/desktop-verify.png)
 
 [Compare workflows across the desktop, CLI and JSON](docs/workflows.md). See the [background check guide](docs/getting-started.md#check-timer) for unattended use.
 
@@ -62,8 +60,6 @@ You can [choose a network route](docs/getting-started.md#choose-a-network-route)
 
 For a new vault, install the preview and run `modelprepper setup`. On first launch in an interactive terminal, `modelprepper` alone also opens the preview. You can see where files would go and how much space is free before anything is written. To use a different disk, include `--root` with an empty folder on that disk.
 
-![Offline setup preview with a 1 GB example budget and 1 GB reserve on a small test disk](docs/assets/cli-setup.png)
-
 Choose your own storage limit. This example creates an empty vault under your home folder and keeps 20 GB free on a disk with enough room. Use the same folder and reserve options you previewed.
 
     modelprepper setup --budget 400GB --reserve 20GB --yes
@@ -73,8 +69,6 @@ Paste a public Hugging Face model page or type its name. Check the disk, storage
 
     modelprepper add Qwen/Qwen2.5-0.5B-Instruct
 
-![Offline model preview showing the requested source, network route and local disk before publisher contact](docs/assets/cli-add.png)
-
 To contact Hugging Face and save a [source review](docs/source-reviews.md), repeat with `--review`. Check the pinned commit, license, selected files, size and any blockers. Downloading weights requires separate approval.
 
     modelprepper add Qwen/Qwen2.5-0.5B-Instruct --review
@@ -83,9 +77,7 @@ A verified copy tells you the selected files match. A [readiness check](docs/get
 
 [Getting started](docs/getting-started.md) covers adopting a folder you already have, replicas, offline rebuild, watches, and the timer. [Installation](docs/installation.md) covers the native installers.
 
-![Offline status for a new vault with a mounted disk and no models yet](docs/assets/cli-status.png)
-
-[See all commands](docs/assets/cli-help.png)
+CLI examples include [setup](docs/assets/cli-setup.png), [adding a model](docs/assets/cli-add.png), [vault status](docs/assets/cli-status.png) and [all commands](docs/assets/cli-help.png).
 
 ## Documentation
 
