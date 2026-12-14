@@ -399,6 +399,34 @@ pub enum LocalCopiesCommand {
         #[arg(long)]
         confirm: Option<String>,
     },
+    /// Link a preserved model plan to a kept tool set, or remove a link.
+    LinkTools {
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Exact preserved model plan id from status.
+        #[arg(long)]
+        plan: String,
+        /// Exact kept tool set plan id from keep-tools or status.
+        #[arg(long)]
+        tools: String,
+        /// Short optional note describing how this tool set pairs with the model.
+        #[arg(long, conflicts_with = "remove")]
+        note: Option<String>,
+        /// Remove the link between this model plan and tool set.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// List linked model plans and tool sets, optionally verifying files on disk.
+    ToolLinks {
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Optional preserved model plan id to filter links.
+        #[arg(long)]
+        plan: Option<String>,
+        /// Hash each linked model and tool set on disk. Does not execute files.
+        #[arg(long)]
+        verify: bool,
+    },
     /// Inspect GGUF structure in a saved bundle offline, without running it.
     InspectGguf {
         /// Directory containing modelprepper-bundle.json.
@@ -1019,6 +1047,36 @@ pub(crate) fn execute_with(
             show(&view, &report, true, |report| {
                 crate::present::render_tools(report)
             })
+        }
+        Command::LocalCopies(LocalCopiesCommand::LinkTools {
+            config,
+            plan,
+            tools,
+            note,
+            remove,
+        }) => {
+            let located = located_config(&config)?;
+            let report = if remove {
+                crate::vault::unlink_tools(&located, &plan, &tools)?
+            } else {
+                crate::vault::link_tools(&located, &plan, &tools, note.as_deref())?
+            };
+            show(
+                &view,
+                &report,
+                true,
+                crate::present::render_tool_link_change,
+            )
+        }
+        Command::LocalCopies(LocalCopiesCommand::ToolLinks {
+            config,
+            plan,
+            verify,
+        }) => {
+            let report =
+                crate::vault::tool_links(&located_config(&config)?, plan.as_deref(), verify)?;
+            let ok = report.all_verified.unwrap_or(true);
+            show(&view, &report, ok, crate::present::render_tool_links)
         }
         Command::LocalCopies(LocalCopiesCommand::InspectGguf {
             bundle,

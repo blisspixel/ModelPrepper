@@ -41,6 +41,7 @@ mod setup;
 pub(crate) use seal::checked_stage;
 pub use setup::{Setup, setup, setup_with_backup};
 mod collection;
+mod tool_links;
 mod upstream;
 mod watch;
 pub use crate::filesystem::FilesystemRole;
@@ -63,6 +64,10 @@ pub use review::{
 #[cfg(test)]
 pub(crate) use review::{ProposalSummary, SourceReview};
 pub use seal::{PROVENANCE_RANGED_HTTPS, Seal, SealStop, fetch, fetch_with_progress, seal_staged};
+pub use tool_links::{
+    PlanToolLink, ToolDependency, ToolLinkChange, ToolLinksReport, link_tools, tool_links,
+    unlink_tools,
+};
 pub use upstream::UpstreamEvent;
 pub use watch::{WatchEntry, WatchReport, run_watches};
 
@@ -358,8 +363,29 @@ fn open_catalog_mode(
         .map_err(io)?;
     let writer = WriterLock::acquire(writer)
         .map_err(|_| Error::new("writer_busy", "another process owns the vault writer lock"))?;
+    // Re-check database and sidecar paths under the lock to prevent symlink TOCTOU.
+    check_path(&database)?;
+    for sidecar in [
+        "catalog.sqlite3-wal",
+        "catalog.sqlite3-shm",
+        "catalog.sqlite3-journal",
+    ] {
+        check_path(&config.catalog_path.join(sidecar))?;
+    }
     // Another process may have initialized this directory before we took the lock.
-    let new = !database.try_exists().map_err(io)?;
+    let new = match fs::symlink_metadata(&database) {
+        Ok(meta) => {
+            if is_link_or_reparse(&meta) {
+                return Err(Error::new(
+                    "unsafe_vault_path",
+                    "vault paths cannot follow symlinks or reparse points",
+                ));
+            }
+            false
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => return Err(io(error)),
+    };
     if new && !create {
         return Err(Error::new(
             "vault_not_initialized",
@@ -404,7 +430,7 @@ fn open_catalog_mode(
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db)?;
-    if (!new && !matches!(version, 1..=9)) || (new && version != 0) {
+    if (!new && !matches!(version, 1..=10)) || (new && version != 0) {
         return Err(Error::new(
             "unsupported_catalog_schema",
             "catalog schema is not supported",
@@ -606,6 +632,25 @@ fn open_catalog_mode(
                 PRIMARY KEY (period_start, plan_id)
              ) STRICT;
              PRAGMA user_version=9;
+             COMMIT;",
+            )
+            .map_err(db)?;
+    }
+    if version < 10 {
+        connection
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS plan_tool_links (
+                model_plan_id TEXT NOT NULL CHECK(length(model_plan_id)=64),
+                tool_plan_id TEXT NOT NULL CHECK(length(tool_plan_id)=64),
+                note TEXT NOT NULL DEFAULT '' CHECK(length(note) <= 200),
+                linked_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                PRIMARY KEY (model_plan_id, tool_plan_id),
+                CHECK(model_plan_id != tool_plan_id),
+                FOREIGN KEY (model_plan_id) REFERENCES custody(plan_id) ON DELETE RESTRICT,
+                FOREIGN KEY (tool_plan_id) REFERENCES custody(plan_id) ON DELETE RESTRICT
+             ) STRICT;
+             PRAGMA user_version=10;
              COMMIT;",
             )
             .map_err(db)?;

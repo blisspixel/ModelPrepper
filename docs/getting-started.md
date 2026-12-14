@@ -139,6 +139,13 @@ modelprepper restore-tools --plan PLAN_ID --parent "/absolute/restore-area"
 modelprepper restore-tools --plan PLAN_ID --parent "/absolute/restore-area" --confirm RESTORE_DIGEST
 ```
 
+Link a preserved model plan to an exact kept tool set, then inspect or verify both copies on disk without executing anything:
+
+```sh
+modelprepper link-tools --plan MODEL_PLAN_ID --tools TOOL_PLAN_ID --note "CPU runtime"
+modelprepper tool-links --plan MODEL_PLAN_ID --verify
+```
+
 6. Only use a folder after a successful restore. If interrupted, leave the incomplete folder alone and preview with a different parent. Check the publisher before installing. Start a clean environment with networking off. [Run the example](validation-drills.md#offline-task-and-restore) and record the outcome, runtime version and model revision. Repeat after changing either.
 
 Keep a second location for anything irreplaceable if you can. A disconnected drive elsewhere can protect against a lost machine. Two folders on one disk share the same failure risk. Keep a separate private catalog snapshot and configuration. A mirror is a possible source, and it can disappear too. Check rights before sharing anything. ModelPrepper does not seed or publish files.

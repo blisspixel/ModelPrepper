@@ -364,7 +364,7 @@ fn next_for(error: &Error) -> String {
             "modelprepper schedule preview".into()
         }
         "schedule_install_failed" => {
-            "the timer was not left behind; rerun schedule preview".into()
+            "check the host scheduler status, then rerun schedule preview".into()
         }
         "schedule_remove_failed" => "modelprepper schedule remove".into(),
         "schedule_unreadable" => {
@@ -484,6 +484,32 @@ fn next_for(error: &Error) -> String {
         }
         "unsafe_staging_path" | "staging_directory_not_owned" => {
             "choose a clean absolute local staging directory outside the catalog and volumes".into()
+        }
+        "same_plan_id" | "not_model_bundle" | "not_tool_bundle" => {
+            "pass a preserved model plan id to --plan and a kept tool set plan id to --tools".into()
+        }
+        "tool_plan_not_stored" => {
+            "save the tool folder first with modelprepper keep-tools, then link its plan id".into()
+        }
+        "invalid_tool_link_note" => {
+            "keep --note within 200 characters without control characters".into()
+        }
+        "tool_link_not_found" => "modelprepper tool-links --config <file>".into(),
+        "invalid_tool_name" => {
+            "use a short tool set name with letters, numbers, dots, underscores or hyphens".into()
+        }
+        "unsafe_tool_source" => {
+            "pass a dedicated local folder outside the vault and downloads directories".into()
+        }
+        "tool_preview_changed" => "rerun the tool preview command before confirming".into(),
+        "invalid_restore_parent" => {
+            "choose an existing absolute folder outside the vault and downloads folders".into()
+        }
+        "tool_restore_incomplete" => {
+            "inspect the partial folder, leave it in place, and preview restore-tools with another parent".into()
+        }
+        "invalid_frequency" => {
+            "choose hourly, 6h, daily or weekly for check-frequency".into()
         }
         _ => "modelprepper --help".into(),
     }
@@ -1378,6 +1404,81 @@ pub fn render_tool_guide(report: &crate::tool_guide::GuideReport) -> String {
     }
     lines.push(
         "\nPrepare a dedicated folder. See modelprepper keep-tools --help for the preview command."
+            .into(),
+    );
+    lines.join("\n")
+}
+
+pub fn render_tool_link_change(change: &crate::vault::ToolLinkChange) -> String {
+    let mut lines = vec![
+        if change.action == "linked" {
+            "Linked model plan to tool set"
+        } else {
+            "Removed model-to-tool link"
+        }
+        .to_owned(),
+        format!(
+            "  Model  {} ({})",
+            sanitize_terminal(&change.model_repo_id),
+            sanitize_terminal(&change.model_plan_id)
+        ),
+        format!(
+            "  Tools  {} ({})",
+            sanitize_terminal(&change.tool_repo_id),
+            sanitize_terminal(&change.tool_plan_id)
+        ),
+    ];
+    if !change.note.is_empty() {
+        lines.push(format!("  Note  {}", sanitize_terminal(&change.note)));
+    }
+    lines.push(format!(
+        "  Saved  {}  Verified  unchecked  Tested  {}",
+        if change.saved { "yes" } else { "no" },
+        change.tested
+    ));
+    lines.push("Catalog link only. Nothing hashed, installed or executed.".into());
+    lines.join("\n")
+}
+
+pub fn render_tool_links(report: &crate::vault::ToolLinksReport) -> String {
+    if report.links.is_empty() {
+        return "No linked model plans and tool sets. Use modelprepper link-tools to associate a preserved model with a kept tool set.".into();
+    }
+    let mut lines = vec![format!(
+        "Linked model plans and tool sets ({})",
+        report.links.len()
+    )];
+    for link in &report.links {
+        lines.push(format!(
+            "\n  Model  {} ({})  saved: yes  verified: {}  replicas: {}",
+            sanitize_terminal(&link.model.repo_id),
+            sanitize_terminal(&short_id(&link.model.plan_id)),
+            link.model.verification,
+            link.model.replica_count
+        ));
+        if let Some(detail) = &link.model.verification_detail {
+            lines.push(format!("    Detail  {}", sanitize_terminal(detail)));
+        }
+        lines.push(format!(
+            "  Tools  {} ({})  saved: yes  verified: {}  replicas: {}",
+            sanitize_terminal(&link.tools.repo_id),
+            sanitize_terminal(&short_id(&link.tools.plan_id)),
+            link.tools.verification,
+            link.tools.replica_count
+        ));
+        if let Some(detail) = &link.tools.verification_detail {
+            lines.push(format!("    Detail  {}", sanitize_terminal(detail)));
+        }
+        if !link.note.is_empty() {
+            lines.push(format!("  Note   {}", sanitize_terminal(&link.note)));
+        }
+        lines.push(format!("  Tested {}", link.tested));
+    }
+    if !report.verified_requested {
+        lines.push("\nPass --verify to hash linked model and tool files on disk.".into());
+    }
+    lines.push(
+        "Nothing installed or executed. Run an offline task test to confirm runtime compatibility."
             .into(),
     );
     lines.join("\n")

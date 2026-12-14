@@ -1648,3 +1648,132 @@ fn tool_guides_work_without_a_vault_and_tool_restore_requires_its_own_preview() 
     assert_eq!(fs::read(output.join("README.txt")).unwrap(), b"test");
     assert!(!binary(&restore).status.success());
 }
+
+#[test]
+fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
+    let dir = TempDir::new().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let config = root.join("config.toml");
+    let cfg = config.to_str().unwrap();
+    let mut config_data = modelprepper::Config::default_for("catalog".into(), "models".into());
+    config_data.storage.min_free_bytes = 1_000_000;
+    fs::write(&config, toml::to_string(&config_data).unwrap()).unwrap();
+
+    let json = |args: &[&str]| -> serde_json::Value {
+        let out = binary(args);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    json(&["init", "--config", cfg]);
+
+    let model_src = root.join("model-src");
+    fs::create_dir(&model_src).unwrap();
+    fs::write(model_src.join("weights.gguf"), b"model-bytes").unwrap();
+    let model = json(&[
+        "import",
+        "--config",
+        cfg,
+        "--repo",
+        "example/small-gguf",
+        "--revision",
+        "0123456789abcdef0123456789abcdef01234567",
+        "--volume",
+        "primary",
+        "--path",
+        model_src.to_str().unwrap(),
+    ]);
+    let model_id = model["plan_id"].as_str().unwrap();
+
+    let tool_src = root.join("tool-src");
+    fs::create_dir(&tool_src).unwrap();
+    fs::write(tool_src.join("runtime.bin"), b"runtime-bytes").unwrap();
+    let preview = json(&[
+        "keep-tools",
+        "--config",
+        cfg,
+        "--name",
+        "cpu-runner",
+        "--path",
+        tool_src.to_str().unwrap(),
+    ]);
+    let kept = json(&[
+        "keep-tools",
+        "--config",
+        cfg,
+        "--name",
+        "cpu-runner",
+        "--path",
+        tool_src.to_str().unwrap(),
+        "--confirm",
+        preview["preview"].as_str().unwrap(),
+    ]);
+    let tool_id = kept["plan_id"].as_str().unwrap();
+
+    let linked = json(&[
+        "link-tools",
+        "--config",
+        cfg,
+        "--plan",
+        model_id,
+        "--tools",
+        tool_id,
+        "--note",
+        "Offline CPU runner",
+    ]);
+    assert_eq!(linked["action"], "linked");
+    assert_eq!(linked["saved"], true);
+    assert_eq!(linked["verified"], false);
+    assert_eq!(linked["tested"], "untested");
+
+    let verified = json(&[
+        "tool-links",
+        "--config",
+        cfg,
+        "--plan",
+        model_id,
+        "--verify",
+    ]);
+    assert_eq!(verified["all_verified"], true);
+    assert_eq!(verified["links"][0]["model"]["verification"], "verified");
+    assert_eq!(verified["links"][0]["tools"]["verification"], "verified");
+    assert_eq!(verified["links"][0]["tested"], "untested");
+
+    // Tamper with the saved tool file and confirm --verify exits nonzero.
+    let tool_rev = verified["links"][0]["tools"]["resolved_revision"]
+        .as_str()
+        .unwrap();
+    fs::write(
+        root.join("models/preserved/local-tools/cpu-runner")
+            .join(tool_rev)
+            .join("runtime.bin"),
+        b"corrupt",
+    )
+    .unwrap();
+    let failed = binary(&[
+        "tool-links",
+        "--config",
+        cfg,
+        "--plan",
+        model_id,
+        "--verify",
+        "--json",
+    ]);
+    assert!(!failed.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(report["all_verified"], false);
+    assert_eq!(report["links"][0]["model"]["verification"], "verified");
+    assert_eq!(report["links"][0]["tools"]["verification"], "damaged");
+
+    let unlinked = json(&[
+        "link-tools",
+        "--config",
+        cfg,
+        "--plan",
+        model_id,
+        "--tools",
+        tool_id,
+        "--remove",
+    ]);
+    assert_eq!(unlinked["action"], "unlinked");
+}

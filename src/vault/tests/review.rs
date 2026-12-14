@@ -269,7 +269,7 @@ fn every_supported_prior_schema_opens_at_9_and_keeps_its_rows() {
         assert_eq!(report.vault_id, vault_id);
         assert_eq!(fs::read(&weight).unwrap(), sealed);
         let catalog = open_catalog(&config, false).unwrap();
-        assert_eq!(user_version(&catalog.db), 9);
+        assert_eq!(user_version(&catalog.db), 10);
         assert_eq!(text(&catalog.db, "SELECT id FROM vault"), vault_id);
         assert_eq!(text(&catalog.db, "SELECT id FROM volumes"), volume_id);
         match version {
@@ -311,7 +311,7 @@ fn every_supported_prior_schema_opens_at_9_and_keeps_its_rows() {
         drop(catalog);
     }
 
-    for version in [0u32, 10] {
+    for version in [0u32, 11] {
         write_prior_catalog(
             &config,
             version,
@@ -355,7 +355,7 @@ fn every_supported_prior_schema_opens_at_9_and_keeps_its_rows() {
     crate::vault::status(&config).unwrap();
     assert_eq!(fs::read(&weight).unwrap(), sealed);
     let catalog = open_catalog(&config, false).unwrap();
-    assert_eq!(user_version(&catalog.db), 9);
+    assert_eq!(user_version(&catalog.db), 10);
     assert_eq!(text(&catalog.db, "SELECT name FROM collections"), "kept");
     assert_eq!(
         rows_matching(
@@ -811,7 +811,7 @@ fn schema_eight_upgrade_keeps_existing_charges_without_inventing_reads() {
     let report = crate::vault::status(&config).unwrap();
     assert_eq!(report.payload_reads.body_bytes, 0);
     let catalog = open_catalog(&config, false).unwrap();
-    assert_eq!(user_version(&catalog.db), 9);
+    assert_eq!(user_version(&catalog.db), 10);
     assert_eq!(
         i64_cell(&catalog.db, "SELECT payload_bytes FROM period_charges"),
         100

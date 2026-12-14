@@ -93,22 +93,10 @@ pub(super) fn restore_with(
         .repo
         .strip_prefix("local-tools/")
         .ok_or_else(not_tools)?;
-    let files = parse_manifest(&row.manifest)?;
-    if row.provenance != PROVENANCE_LOCAL_BASELINE
-        || tool_repo(name)? != row.repo
-        || row.revision != tool_revision(&files)?
-        || row.relative != adoption::relative_dir(&row.repo, &row.revision)
-        || baseline_id(&row.repo, &row.revision, &files)? != plan_id
-        || files.is_empty()
-        || files.len() > 1024
-        || files.iter().any(|file| {
-            file.path
-                .split('/')
-                .any(|s| s.starts_with('.') || s.eq_ignore_ascii_case(BUNDLE_NAME))
-        })
-    {
+    if !is_tool_kit(&row)? {
         return Err(not_tools());
     }
+    let files = parse_manifest(&row.manifest)?;
     let destination = parent.join(format!("{name}-{}", &plan_id[..12]));
     check_path(&destination)?;
     if destination.try_exists().map_err(io)? {
