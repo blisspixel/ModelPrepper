@@ -98,6 +98,9 @@ pub struct SchedulePlan {
     pub unit_dir: PathBuf,
     pub uid: u32,
     pub frequency: Frequency,
+    pub download_window_utc: String,
+    pub watch_count: usize,
+    pub config_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -119,6 +122,9 @@ pub struct ScheduleReport {
     pub timezone: String,
     pub frequency: Frequency,
     pub calendar: String,
+    pub download_window_utc: String,
+    pub watch_count: usize,
+    pub window_advice: String,
     pub process_limit: String,
     pub preview: String,
     pub files: Vec<ScheduleFile>,
@@ -217,7 +223,7 @@ pub fn unit_directory(
 pub fn preview(plan: &SchedulePlan) -> Result<ScheduleReport> {
     let mut report = render(plan)?;
     report.action = "preview".to_owned();
-    report.preview = digest(&report);
+    report.preview = digest(&report, &plan.config_digest);
     Ok(report)
 }
 
@@ -235,11 +241,15 @@ pub fn install(
     }
     let mut written = Vec::new();
     for file in &report.files {
-        if let Err(error) = write_unit(Path::new(&file.path), &file.body) {
-            let _ = delete_paths(&written);
-            return Err(failed("schedule_install_failed", &error));
+        let path = Path::new(&file.path);
+        let previous = previous_unit(path).and_then(|prior| {
+            write_unit(path, &file.body)?;
+            Ok(prior)
+        });
+        match previous {
+            Ok(prior) => written.push((file, prior)),
+            Err(error) => return Err(rollback(&written, error)),
         }
-        written.push(PathBuf::from(&file.path));
     }
     // launchd bootstrap fails when the label is already loaded. A missing
     // agent makes bootout fail, and that is not an install failure.
@@ -249,8 +259,7 @@ pub fn install(
         let _ = run_one(runner, boot);
     }
     if let Err(error) = run_all(runner, &report.enable) {
-        let _ = delete_paths(&written);
-        return Err(failed("schedule_install_failed", &error));
+        return Err(rollback(&written, error));
     }
     report.action = "installed".to_owned();
     Ok(report)
@@ -300,6 +309,47 @@ pub fn remove(
     ))
 }
 
+// Compare nominal starts only. A host may wake late or skip a run entirely.
+fn window_advice(plan: &SchedulePlan) -> Result<String> {
+    let window = &plan.download_window_utc;
+    crate::download_window::validate(window)?;
+    if plan.watch_count == 0 {
+        return Ok("No watches configured. Add a watch before scheduling checks.".into());
+    }
+    if crate::download_window::is_always(window) {
+        return Ok("New download segments can start at any hour if approved.".into());
+    }
+    let mac = plan.host == Host::Launchd;
+    let step = match plan.frequency {
+        Frequency::Hourly | Frequency::SixHours if mac => {
+            return Ok(
+                "Interval timer. Start times vary and may miss your UTC download hours.".into(),
+            );
+        }
+        Frequency::Hourly => 1,
+        Frequency::SixHours => 6,
+        Frequency::Daily | Frequency::Weekly => 24,
+    };
+    let start = if mac && plan.frequency == Frequency::Weekly {
+        2
+    } else {
+        0
+    };
+    let mut overlap = false;
+    for hour in (start..24u64).step_by(step) {
+        overlap |= crate::download_window::allows(window, hour * 3600 + 300)?;
+    }
+    let mut message = if overlap {
+        "At least one planned start falls inside download hours. Delays can still prevent a transfer."
+    } else {
+        "All planned starts fall outside download hours. Change the frequency or window to allow scheduled downloads."
+    }.to_string();
+    if mac {
+        message.push_str(" Recheck after local clock offset changes.");
+    }
+    Ok(message)
+}
+
 fn render(plan: &SchedulePlan) -> Result<ScheduleReport> {
     let binary = absolute_text(&plan.binary)?;
     let config = absolute_text(&plan.config)?;
@@ -336,6 +386,9 @@ fn render(plan: &SchedulePlan) -> Result<ScheduleReport> {
         working_directory,
         timezone,
         frequency: plan.frequency,
+        download_window_utc: plan.download_window_utc.clone(),
+        watch_count: plan.watch_count,
+        window_advice: window_advice(plan)?,
         calendar,
         process_limit,
         preview: String::new(),
@@ -603,6 +656,9 @@ fn blank_report(host: Host, action: &str, remove: Vec<Vec<String>>) -> ScheduleR
         working_directory: String::new(),
         timezone: String::new(),
         frequency: Frequency::default(),
+        download_window_utc: String::new(),
+        watch_count: 0,
+        window_advice: String::new(),
         calendar: String::new(),
         process_limit: String::new(),
         preview: String::new(),
@@ -614,8 +670,13 @@ fn blank_report(host: Host, action: &str, remove: Vec<Vec<String>>) -> ScheduleR
     }
 }
 
-fn digest(report: &ScheduleReport) -> String {
+fn digest(report: &ScheduleReport, config_digest: &str) -> String {
     let mut hasher = Sha256::new();
+    hasher.update(b"modelprepper.schedule.v2\0");
+    hasher.update(config_digest.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(report.download_window_utc.as_bytes());
+    hasher.update(b"\0");
     hasher.update(host_name(report.host).as_bytes());
     hasher.update(b"\n");
     hasher.update(report.timezone.as_bytes());
@@ -812,15 +873,50 @@ fn write_unit(path: &Path, body: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn delete_paths(paths: &[PathBuf]) -> io::Result<()> {
-    for path in paths {
-        match fs::remove_file(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+fn previous_unit(path: &Path) -> io::Result<Option<String>> {
+    use io::Read;
+    const LIMIT: u64 = 1024 * 1024;
+    let meta = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    if !meta.is_file() || crate::vault::is_link_or_reparse(&meta) || meta.len() > LIMIT {
+        return Err(io::Error::other("unexpected existing timer file"));
     }
-    Ok(())
+    let mut body = String::new();
+    fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_string(&mut body)?;
+    if body.len() as u64 > LIMIT {
+        return Err(io::Error::other("timer file exceeds 1 MiB"));
+    }
+    Ok(Some(body))
+}
+
+// Recover file contents only. A scheduler may have applied part of the change.
+fn rollback(written: &[(&ScheduleFile, Option<String>)], error: io::Error) -> Error {
+    let mut incomplete = false;
+    for (file, prior) in written.iter().rev() {
+        let path = Path::new(&file.path);
+        if previous_unit(path).ok().flatten().as_ref() != Some(&file.body) {
+            incomplete = true;
+            continue;
+        }
+        incomplete |= match prior {
+            Some(body) => write_unit(path, body),
+            None => fs::remove_file(path),
+        }
+        .is_err();
+    }
+    let status = if incomplete {
+        "Timer file rollback incomplete."
+    } else {
+        "No pending timer file changes."
+    };
+    Error::new(
+        "schedule_install_failed",
+        format!("{error}. {status} Check the host scheduler before retrying."),
+    )
 }
 
 fn run_all(runner: &mut dyn HostRunner, commands: &[Vec<String>]) -> io::Result<()> {
@@ -930,7 +1026,39 @@ mod tests {
             unit_dir: slash(root, "units"),
             uid: 501,
             frequency: Frequency::Weekly,
+            download_window_utc: "always".into(),
+            watch_count: 0,
+            config_digest: "test".into(),
         }
+    }
+
+    #[test]
+    fn preview_distinguishes_empty_watches_utc_gaps_and_local_intervals() {
+        let root = host_path("/tmp/modelprepper-schedule");
+        let mut p = plan(Host::Systemd, &root);
+        assert!(window_advice(&p).unwrap().contains("No watches"));
+        p.watch_count = 1;
+        assert!(window_advice(&p).unwrap().contains("any hour"));
+        p.download_window_utc = "00:06-00:05".into();
+        assert!(window_advice(&p).unwrap().contains("outside"));
+        let old = preview(&p).unwrap().preview;
+        p.config_digest = "changed".into();
+        assert_ne!(preview(&p).unwrap().preview, old);
+        p.host = Host::Launchd;
+        assert!(window_advice(&p).unwrap().contains("inside"));
+        p.frequency = Frequency::Daily;
+        assert!(window_advice(&p).unwrap().contains("outside"));
+        p.frequency = Frequency::SixHours;
+        assert!(window_advice(&p).unwrap().contains("Interval"));
+        p.host = Host::TaskScheduler;
+        p.download_window_utc = "18:05-18:06".into();
+        assert!(window_advice(&p).unwrap().contains("inside"));
+        p.download_window_utc = "23:00-23:06".into();
+        assert!(window_advice(&p).unwrap().contains("outside"));
+        p.frequency = Frequency::Hourly;
+        assert!(window_advice(&p).unwrap().contains("inside"));
+        p.download_window_utc = "invalid".into();
+        assert!(preview(&p).is_err());
     }
 
     #[test]
@@ -1211,6 +1339,30 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn failed_replacement_restores_prior_units_and_leaves_later_edits_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = plan(Host::Systemd, dir.path());
+        let shown = preview(&p).unwrap();
+        fs::create_dir_all(&p.unit_dir).unwrap();
+        let mut runner = Record {
+            calls: vec![],
+            fail_at: Some(0),
+        };
+        for f in &shown.files {
+            fs::write(&f.path, "old").unwrap();
+        }
+        install(&p, &shown.preview, &mut runner).unwrap_err();
+        for f in &shown.files {
+            assert_eq!(fs::read_to_string(&f.path).unwrap(), "old");
+        }
+        let file = &shown.files[0];
+        fs::write(&file.path, "changed").unwrap();
+        let result = rollback(&[(file, None)], io::Error::other("fixture"));
+        assert!(result.message.contains("incomplete"));
+        assert_eq!(fs::read_to_string(&file.path).unwrap(), "changed");
     }
 
     #[test]

@@ -298,6 +298,67 @@ fn library_and_source_events_use_only_local_records_at_all_widths() {
 }
 
 #[test]
+fn schedule_preview_uses_the_selected_cli_and_saved_window_without_installing() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("vault.toml");
+    let setup = vault::setup(
+        &path,
+        Some(&root.join("vault")),
+        Some("2MB"),
+        Some("1MB"),
+        true,
+    )
+    .unwrap();
+    modelprepper::settings::set(&path, "download-window", "22:00-06:00").unwrap();
+    let original = fs::read(&path).unwrap();
+    let run = |job| engine::run(&path, job, |_, _| true);
+    let mut app = Desktop::new(false);
+    app.in_vault = true;
+    app.forms.config = path.display().to_string();
+    let ctx = Context::default();
+    install(&ctx);
+    app.navigate(Page::Report(Box::new(run(Job::Settings).unwrap())));
+    let labels = frame(&mut app, &ctx, 960.);
+    assert!(labels.iter().any(|s| s == "Show schedule preview"));
+    assert!(!labels.iter().any(|s| s == "Installed ModelPrepper CLI"));
+
+    let binary = root.join("test cli.exe");
+    for invalid in ["modelprepper".into(), root.clone(), binary.clone()] {
+        assert!(run(Job::PreviewSchedule(invalid)).is_err());
+    }
+    // An inert fixture exercises path validation without a runnable CLI.
+    fs::write(&binary, b"fixture").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(run(Job::PreviewSchedule(binary.clone())).is_err());
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let expected = modelprepper::cli::preview_schedule(&path, &binary).unwrap();
+    assert!(!expected.transfer_authorized);
+    let screen = run(Job::PreviewSchedule(binary)).unwrap();
+    app.navigate(Page::Report(Box::new(screen)));
+    for width in [360., 1120.] {
+        let labels = frame(&mut app, &ctx, width);
+        assert!(
+            labels
+                .iter()
+                .any(|s| s.contains("Host timer status is unknown"))
+        );
+        assert!(labels.iter().any(|s| s == "Preview schedule"));
+        assert!(labels.contains(&expected.calendar), "{labels:?}");
+        assert!(labels.contains(&expected.timezone), "{labels:?}");
+        assert!(labels.iter().any(|s| s == "22:00-06:00"), "{labels:?}");
+        assert!(!labels.iter().any(|s| s == "Install schedule"));
+    }
+    assert!(app.pending.is_none() && !setup.staging.exists());
+    assert_eq!(original, fs::read(path).unwrap());
+}
+
+#[test]
 fn appearance_follows_system_or_explicit_override_without_mutating_forms() {
     let ctx = Context::default();
     install(&ctx);

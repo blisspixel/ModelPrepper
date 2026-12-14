@@ -20,6 +20,7 @@ pub enum Operation {
 
 pub enum Job {
     Settings,
+    PreviewSchedule(PathBuf),
     SaveSettings(Box<crate::preferences::Change>),
     Events,
     PreviewSetup {
@@ -581,6 +582,9 @@ fn execute(
             .map(Box::new)
             .map(Report::Rebuilt),
         Job::Settings => crate::preferences::load(path).map(Report::Settings),
+        Job::PreviewSchedule(binary) => {
+            crate::preferences::preview(path, &binary).map(Report::Settings)
+        }
         Job::SaveSettings(change) => crate::preferences::save(path, *change).map(Report::Settings),
         Job::Events => vault::status(&load()?.0).map(Report::Events),
         Job::Open => vault::overview(&load()?.0)

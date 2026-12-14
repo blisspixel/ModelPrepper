@@ -1540,6 +1540,9 @@ pub fn render_schedule(
         lines.push(field(columns, "when", &when));
     }
     if !report.command.is_empty() {
+        lines.push(field(columns, "watches", &report.watch_count.to_string()));
+        lines.push(field(columns, "download UTC", &report.download_window_utc));
+        lines.push(field(columns, "timing", &report.window_advice));
         lines.push(field(columns, "command", &report.command.join(" ")));
     }
     if !report.config.is_empty() {
@@ -3352,6 +3355,9 @@ mod tests {
             working_directory: String::new(),
             timezone: String::new(),
             frequency: crate::schedule::Frequency::Weekly,
+            download_window_utc: String::new(),
+            watch_count: 0,
+            window_advice: String::new(),
             calendar: String::new(),
             process_limit: String::new(),
             preview: String::new(),

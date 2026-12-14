@@ -62,6 +62,8 @@ Use **Settings** to change the storage limit per disk, free-space reserve, weekl
 
 ![Editing storage and check preferences in a local Linux vault](assets/desktop-settings.png)
 
+On main, choose **Show schedule preview** and select the installed CLI executable. **Preview schedule** shows the proposed calendar, watch count, UTC download hours and timing advice. Expand **Paths and proposed files** to check the exact locations. The preview checks the file path without executing or authenticating the binary. Use a trusted CLI of the same version for installation.
+
 The Library shows the configured frequency and how many watches are in the configuration. It does not inspect a live scheduler. Use the separate CLI to [preview, install or remove the scheduled check](getting-started.md#check-timer). Reinstall after changing frequency. An installed job can run while the window is closed. A foreground desktop download still needs the window to stay open.
 
 ## Keep the reviewed files

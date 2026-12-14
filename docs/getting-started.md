@@ -233,6 +233,8 @@ An empty list is not a live availability check. Read `unknown_upstream_history` 
 
 ## Check timer
 
+On main, preview again after any configuration edit, including a change of watched repositories. Compare the planned starts against download hours. For example, daily at 00:05 UTC misses a 01:00-06:00 window. An hourly check can catch it. Interval timers on macOS have no fixed UTC start. Host delays, clock changes and sleep can affect actual runs. After a failed install, inspect the host scheduler even if the previous timer files were restored.
+
 `schedule preview` shows the timer that would run one `watch` pass at the configured check frequency (daily by default; `settings set check-frequency hourly|6h|daily|weekly`), including the command, the config path, the stage path, and a digest. `schedule install` writes that timer only when the digest matches. `schedule remove` deletes that timer and no other job. This guide does not install one. The CI fixture injects the host command and does not enable a live scheduler. Approval stays manual per review: run `decide --decision approve` for a proposed plan.
 
 ## Common outcomes
