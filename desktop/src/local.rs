@@ -2,7 +2,7 @@
 use crate::{
     details::pages,
     engine::{LocalCheck, Reviewed},
-    style::{action, bytes, card, input, note, row, title, warning},
+    style::{Pick, action, bytes, card, note, path_input, row, title, warning},
 };
 use eframe::egui::Ui;
 use modelprepper::vault;
@@ -30,7 +30,7 @@ pub(super) fn start(ui: &mut Ui, review: &Reviewed, path: &mut String) -> bool {
 fn source_form(ui: &mut Ui, path: &mut String) -> bool {
     let mut submit = false;
     card(ui, |ui| {
-        input(ui, "Model folder", path, "Paste the full folder path");
+        path_input(ui, "Model folder", path, "Full folder path", Pick::Folder);
         note(
             ui,
             "Use the original folder layout. Keep the source outside the catalog and every managed volume.",

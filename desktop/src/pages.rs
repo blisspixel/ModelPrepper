@@ -2,26 +2,16 @@ use super::*;
 
 impl Desktop {
     pub(super) fn start(&mut self, ui: &mut Ui, submit: &mut Option<Job>) {
-        banner(ui);
-        ui.horizontal_wrapped(|ui| {
-            if ui.selectable_label(!self.opening, "New vault").clicked() {
-                self.opening = false;
-                self.error = None;
-            }
-            if ui.selectable_label(self.opening, "Open existing").clicked() {
-                self.opening = true;
-                self.error = None;
-            }
-        });
+        welcome(ui, self.opening);
         let f = &mut self.forms;
         card(ui, |ui| {
             if self.opening {
-                ui.heading("Open a local vault");
-                input(
+                path_input(
                     ui,
                     "Configuration file",
                     &mut f.config,
                     "Full path to config.toml",
+                    Pick::Config,
                 );
                 warning(
                     ui,
@@ -41,12 +31,13 @@ impl Desktop {
                     }
                 });
             } else {
-                ui.heading("Choose your storage");
-                input(
+                ui.heading("Storage settings");
+                path_input(
                     ui,
                     "Vault folder",
                     &mut f.root,
                     "Default: ModelPrepper in your home folder",
+                    Pick::Folder,
                 );
                 note(
                     ui,
@@ -71,15 +62,16 @@ impl Desktop {
                     "Use sizes like 400GB or 1.5TB. You can review the limit before creating the vault.",
                 );
                 ui.collapsing("Second disk (optional)", |ui| {
-                    input(ui,"Backup folder",&mut f.backup_root,"Full path to an existing empty folder");
+                    path_input(ui,"Backup folder",&mut f.backup_root,"Full path to an existing empty folder",Pick::Folder);
                     note(ui,"Choose a folder on a separate disk outside the vault. Two folders on one disk can fail together. You can copy individual models after setup.");
                 });
                 ui.collapsing("Configuration file", |ui| {
-                    input(
+                    path_input(
                         ui,
                         "Save outside the vault",
                         &mut f.config,
                         "Full path to config.toml",
+                        Pick::SaveConfig,
                     );
                 });
                 ui.add_space(4.);
@@ -96,6 +88,7 @@ impl Desktop {
     }
 
     pub(super) fn add(&mut self, ui: &mut Ui, submit: &mut Option<Job>) {
+        section(ui, "SOURCE");
         title(ui, "Add a model");
         note(
             ui,
@@ -133,36 +126,141 @@ impl Desktop {
 
 pub(super) fn library(
     ui: &mut Ui,
-    status: &vault::Status,
+    status: &vault::Overview,
     submit: &mut Option<Job>,
     go: &mut Option<Proceed>,
+    filter: &mut String,
 ) {
-    title(ui, "Your library");
-    note(ui, "Local snapshot. Choose Library to refresh disk status.");
-    card(ui, |ui| {
-        row(ui, "Vault", &status.vault_id);
-        row(ui, "Network route", status.network_route);
-        for volume in &status.volumes {
-            ui.separator();
-            ui.strong(&volume.label);
-            row(ui, "Location", &volume.path.display().to_string());
-            row(ui, "Disk status", volume.state);
-            if volume.read_only {
-                warning(ui, "This disk is read-only.");
+    // Layered tiles distinguish repositories. Copies share their original's
+    // motif. Color and shape carry no information about integrity or access.
+    fn glyph(ui: &mut Ui, repo: &str, size: f32) {
+        let (tile, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+        if !ui.is_rect_visible(tile) {
+            return;
+        }
+        let seed = repo
+            .bytes()
+            .fold(0u32, |n, b| n.wrapping_mul(31).wrapping_add(u32::from(b)));
+        let (accent, paper) = match seed % 4 {
+            1 => (
+                Color32::from_rgb(79, 90, 175),
+                Color32::from_rgb(236, 238, 255),
+            ),
+            2 => (
+                Color32::from_rgb(35, 102, 159),
+                Color32::from_rgb(228, 242, 255),
+            ),
+            3 => (
+                Color32::from_rgb(168, 85, 35),
+                Color32::from_rgb(255, 240, 223),
+            ),
+            _ => (GREEN, Color32::from_rgb(222, 245, 239)),
+        };
+        let p = ui.painter();
+        p.rect_filled(tile, 11, paper);
+        let center = tile.center();
+        let unit = size / 48.;
+        let point = |x, y| center + vec2(x, y) * unit;
+        for (y, fill) in [(7., INK), (0., accent), (-7., accent)] {
+            p.add(Shape::convex_polygon(
+                vec![
+                    point(-16., y),
+                    point(0., y - 8.),
+                    point(16., y),
+                    point(0., y + 8.),
+                ],
+                fill,
+                Stroke::new(1.7 * unit, paper),
+            ));
+        }
+        let shift = if seed & 4 == 0 { 1. } else { -1. };
+        for n in 0..=seed / 8 % 3 {
+            let x = n as f32 * 4. - 4.;
+            let y = -7. + shift * x * 0.5;
+            p.line_segment(
+                [point(x - 2., y + shift), point(x + 2., y - shift)],
+                Stroke::new(1.6 * unit, Color32::WHITE),
+            );
+        }
+    }
+
+    fn disk_state(volume: &vault::VolumeStatus) -> &'static str {
+        match volume.state {
+            "mounted" if volume.read_only => "Read-only",
+            "mounted" => "Mounted",
+            "identity_missing" => "Missing disk identity",
+            "identity_mismatch" => "Different disk",
+            "offline" => "Offline",
+            _ => "Unavailable",
+        }
+    }
+
+    if ui.available_width() > 460. {
+        ui.horizontal(|ui| {
+            title(ui, "Library");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if action(ui, "Add a model") {
+                    *go = Some(Proceed::Add);
+                }
+                if ui.button("Refresh").clicked() {
+                    *submit = Some(Job::Open);
+                }
+            });
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            title(ui, "Library");
+            if action(ui, "Add a model") {
+                *go = Some(Proceed::Add);
             }
-            if let Some(free) = volume.available_bytes {
-                row(ui, "Free on disk", &bytes(free));
+            if ui.button("Refresh").clicked() {
+                *submit = Some(Job::Open);
             }
+        });
+    }
+    ui.add_space(5.);
+    let missing = status.summary.originals_without_backup;
+    let metrics = [
+        ("Originals", status.summary.originals, INK),
+        ("Backup copies", status.summary.backup_copies, GREEN),
+        (
+            "Without backup",
+            missing,
+            if missing > 0 {
+                Color32::from_rgb(155, 77, 13)
+            } else {
+                INK
+            },
+        ),
+    ];
+    if ui.available_width() >= 520. {
+        ui.columns(3, |cols| {
+            for (i, (col, (label, count, color))) in cols.iter_mut().zip(metrics).enumerate() {
+                card(col, |ui| {
+                    let start = ui.cursor().min;
+                    if ui.available_width() >= 175. {
+                        metric_icon(ui, start + vec2(ui.available_width() - 24., 30.), i, count);
+                    }
+                    note(ui, label);
+                    ui.label(
+                        RichText::new(count.to_string())
+                            .size(27.)
+                            .family(emphasis())
+                            .strong()
+                            .color(color),
+                    );
+                });
+            }
+        });
+    } else {
+        for (label, count, _) in metrics {
+            ui.label(format!("{label}   {count}"));
         }
-    });
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Back up catalog").clicked() {
-            *go = Some(Proceed::Backup(status.vault_id.clone()));
-        }
-        if ui.button("Add backup disk").clicked() {
-            *go = Some(Proceed::Disk(status.vault_id.clone()));
-        }
-    });
+    }
+    note(
+        ui,
+        "Catalog records only. Verify files to check a copy now. Saved models do not expire automatically.",
+    );
     for repo in &status.unknown_upstream_history {
         warning(
             ui,
@@ -182,47 +280,277 @@ pub(super) fn library(
             ),
         );
     }
-    if status.preserved.is_empty() && status.replicas.is_empty() {
-        card(ui, |ui| {
-            ui.heading("No models saved yet");
-            note(
-                ui,
-                "Start with a model name or a link. Your first preview stays on this computer.",
+
+    if ui.available_width() >= 710. {
+        ui.horizontal_top(|ui| {
+            let width = ui.available_width();
+            ui.allocate_ui_with_layout(
+                vec2(width - 290., 0.),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(width - 290.);
+                    copies(ui, status, submit, go, filter);
+                },
             );
-            if action(ui, "Preview a model") {
-                *go = Some(Proceed::Add);
-            }
+            ui.vertical(|ui| {
+                ui.set_width(280.);
+                storage(ui, status, go);
+            });
         });
     } else {
-        note(
-            ui,
-            "Catalog records only. Verify a copy to check the files on its disk.",
-        );
-        for (kind, copies) in [
-            ("Preserved", &status.preserved),
-            ("Backup", &status.replicas),
-        ] {
-            for copy in copies {
-                ui.push_id((kind, &copy.plan_id, &copy.volume_label), |ui| {
-                    card(ui, |ui| {
-                        ui.heading(&copy.repo_id);
-                        row(ui, kind, &copy.volume_label);
-                        row(ui, "Origin", &copy.provenance);
-                        row(ui, "Revision", &copy.resolved_revision);
-                        row(ui, "Plan", &copy.plan_id);
-                        if kind == "Preserved" {
-                            replica::offer(ui, status, copy, submit);
-                        }
-                        if action(ui, "Verify files on this disk") {
-                            *submit = Some(Job::Verify {
-                                plan: copy.plan_id.clone(),
-                                volume: copy.volume_label.clone(),
-                            });
-                        }
-                    })
+        storage(ui, status, go);
+        copies(ui, status, submit, go, filter);
+    }
+
+    fn storage(ui: &mut Ui, status: &vault::Overview, go: &mut Option<Proceed>) {
+        section(ui, "STORAGE");
+        card(ui, |ui| {
+            if let Some(used) = status.summary.recorded_bytes {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&status.summary.default_volume).family(emphasis()));
+                    note(
+                        ui,
+                        &format!(
+                            "{} of {}",
+                            bytes(used),
+                            bytes(status.summary.storage_limit_bytes)
+                        ),
+                    );
+                });
+                let ratio =
+                    (used as f64 / status.summary.storage_limit_bytes.max(1) as f64).min(1.) as f32;
+                ui.scope(|ui| {
+                    ui.visuals_mut().extreme_bg_color = EDGE;
+                    ui.add(ProgressBar::new(ratio).desired_height(8.).fill(GREEN));
                 });
             }
+            for (index, volume) in status.volumes.iter().enumerate() {
+                if index > 0 {
+                    ui.separator();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&volume.label).family(emphasis()));
+                    let writable = volume.state == "mounted" && !volume.read_only;
+                    let color = if writable {
+                        GREEN
+                    } else {
+                        Color32::from_rgb(144, 65, 9)
+                    };
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(7, 3))
+                        .corner_radius(6)
+                        .fill(if writable {
+                            Color32::from_rgb(222, 245, 239)
+                        } else {
+                            Color32::from_rgb(255, 240, 214)
+                        })
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(disk_state(volume))
+                                    .size(12.)
+                                    .family(emphasis())
+                                    .color(color),
+                            );
+                        });
+                    if let Some(free) = volume.available_bytes {
+                        note(ui, &format!("{} free", bytes(free)));
+                    }
+                });
+                if volume.state != "mounted" {
+                    warning(
+                        ui,
+                        "Connect the original disk and refresh before using this location.",
+                    );
+                } else if volume.read_only {
+                    warning(
+                        ui,
+                        "This disk is read-only. New copies need a writable destination.",
+                    );
+                }
+            }
+            ui.collapsing("Folders and vault ID", |ui| {
+                row(ui, "Vault", &status.vault_id);
+                for volume in &status.volumes {
+                    row(ui, &volume.label, &volume.path.display().to_string());
+                }
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                if ui
+                    .add(Button::new("Back up catalog").min_size(vec2(ui.available_width(), 36.)))
+                    .clicked()
+                {
+                    *go = Some(Proceed::Backup(status.vault_id.clone()));
+                }
+                if ui
+                    .add(Button::new("Add backup disk").min_size(vec2(ui.available_width(), 36.)))
+                    .clicked()
+                {
+                    *go = Some(Proceed::Disk(status.vault_id.clone()));
+                }
+            });
+        });
+
+        section(ui, "CHECK SCHEDULE");
+        card(ui, |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{}   /   {} watched",
+                    status.summary.check_frequency, status.summary.watch_count
+                ))
+                .family(emphasis()),
+            );
+            note(
+                ui,
+                "Configured frequency only. Timer status and next run are unknown.",
+            );
+            ui.separator();
+            note(ui, &format!("Network route   {}", status.network_route));
+        });
+    }
+    fn copies(
+        ui: &mut Ui,
+        status: &vault::Overview,
+        submit: &mut Option<Job>,
+        go: &mut Option<Proceed>,
+        filter: &mut String,
+    ) {
+        let empty = status.preserved.is_empty() && status.replicas.is_empty();
+        if empty {
+            card(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                if ui.available_width() >= 320. {
+                    glyph(ui, "", 64.);
+                }
+                ui.vertical(|ui| {
+                    ui.heading("No models saved yet");
+                    note(ui, "Start with a model name or a Hugging Face link. Your first preview stays on this computer.");
+                    if action(ui, "Preview a model") {
+                        *go = Some(Proceed::Add);
+                    }
+                });
+            });
+            });
         }
+
+        if empty {
+            return;
+        }
+
+        section(ui, "SAVED COPIES");
+
+        if status.preserved.len() + status.replicas.len() > 1 || !filter.is_empty() {
+            input(
+                ui,
+                "Filter copies",
+                filter,
+                "Model, disk, origin, revision or plan",
+            );
+            if !filter.is_empty() && ui.button("Clear filter").clicked() {
+                filter.clear();
+            }
+        }
+        let query = filter.to_lowercase();
+        let rows: Vec<_> = status
+            .preserved
+            .iter()
+            .map(|copy| ("Preserved", copy))
+            .chain(status.replicas.iter().map(|copy| ("Backup", copy)))
+            .filter(|(kind, copy)| {
+                query.trim().is_empty() || {
+                    let fields = [
+                        *kind,
+                        &copy.repo_id,
+                        &copy.volume_label,
+                        &copy.provenance,
+                        &copy.resolved_revision,
+                        &copy.plan_id,
+                    ];
+                    let text = fields.join(" ").to_lowercase();
+                    query.split_whitespace().all(|word| text.contains(word))
+                }
+            })
+            .collect();
+        if rows.is_empty() {
+            note(
+                ui,
+                "No copies match. Try a shorter name or clear the filter.",
+            );
+            return;
+        }
+        ui.push_id((&status.vault_id, &query), |ui| {
+            details::pages(ui, "Copies", &rows, |ui, &(kind, copy)| {
+                ui.push_id((kind, &copy.plan_id, &copy.volume_label), |ui| {
+                    card(ui, |ui| {
+                        let disk = status.volumes.iter().find(|v| v.label == copy.volume_label);
+                        ui.horizontal_top(|ui| {
+                            if ui.available_width() >= 230. {
+                                glyph(ui, &copy.repo_id, 48.);
+                            }
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.;
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(&copy.repo_id)
+                                            .size(17.)
+                                            .family(emphasis())
+                                            .strong()
+                                            .color(INK),
+                                    )
+                                    .wrap(),
+                                );
+                                let state = disk.map_or("Unavailable", disk_state);
+                                note(
+                                    ui,
+                                    &format!("{kind}   /   {}   /   {state}", copy.volume_label),
+                                );
+                                let origin = match copy.provenance.as_str() {
+                                    vault::PROVENANCE_LOCAL_BASELINE => {
+                                        "Local import without publisher verification"
+                                    }
+                                    vault::PROVENANCE_LOCAL_UPSTREAM => {
+                                        "Local files matched the publisher at intake"
+                                    }
+                                    vault::PROVENANCE_RANGED_HTTPS => {
+                                        "Downloaded and checked at intake"
+                                    }
+                                    other => other,
+                                };
+                                ui.label(RichText::new(origin).size(14.).color(SOFT));
+                            });
+                        });
+                        let revision: String = copy.resolved_revision.chars().take(12).collect();
+                        ui.collapsing(format!("Revision {revision} and plan"), |ui| {
+                            row(ui, "Origin", &copy.provenance);
+                            row(ui, "Revision", &copy.resolved_revision);
+                            row(ui, "Plan", &copy.plan_id);
+                        });
+                        if disk.is_some_and(|v| v.state == "mounted") {
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .button("Verify files on this disk")
+                                    .on_hover_text(format!(
+                                        "Check {} on {}",
+                                        copy.repo_id, copy.volume_label
+                                    ))
+                                    .clicked()
+                                {
+                                    *submit = Some(Job::Verify {
+                                        plan: copy.plan_id.clone(),
+                                        volume: copy.volume_label.clone(),
+                                    });
+                                }
+                                if kind == "Preserved" && status.volumes.len() > 1 {
+                                    replica::offer(ui, status, copy, submit);
+                                }
+                            });
+                        } else {
+                            note(ui, "Reconnect this disk and refresh to verify the files.");
+                        }
+                    });
+                });
+            });
+        });
     }
 }
 
@@ -238,11 +566,12 @@ pub(super) fn backup(ui: &mut Ui, id: &str, path: &mut String, submit: &mut Opti
             ui,
             "The file contains private data. Choose a private folder on another encrypted local disk. The app does not encrypt it.",
         );
-        input(
+        path_input(
             ui,
             "New backup file",
             path,
             "Full path including a filename such as catalog-01.sqlite3",
+            Pick::Snapshot,
         );
         note(
             ui,
@@ -264,6 +593,7 @@ pub(super) fn backup(ui: &mut Ui, id: &str, path: &mut String, submit: &mut Opti
 }
 
 pub(super) fn disk(ui: &mut Ui, id: &str, f: &mut Forms, submit: &mut Option<Job>) {
+    section(ui, "STORAGE");
     title(ui, "Add a backup disk");
     note(
         ui,
@@ -272,11 +602,12 @@ pub(super) fn disk(ui: &mut Ui, id: &str, f: &mut Forms, submit: &mut Option<Job
     card(ui, |ui| {
         row(ui, "Vault", id);
         input(ui, "Disk name", &mut f.disk_label, "For example, offsite");
-        input(
+        path_input(
             ui,
             "Empty folder",
             &mut f.disk_folder,
             "Full path including the drive or root folder",
+            Pick::Folder,
         );
         note(
             ui,
@@ -311,12 +642,15 @@ pub(super) fn registration(
         },
     );
     card(ui, |ui| {
-        row(ui, "Vault", &plan.vault_id);
+        section(ui, "DESTINATION");
         row(ui, "Disk name", &plan.label);
         row(ui, "Folder", &plan.path.display().to_string());
-        row(ui, "Configuration", &plan.config.display().to_string());
+
         row(ui, "Free space", &bytes(plan.available_bytes));
         row(ui, "Keep free", &bytes(plan.reserve_bytes));
+        ui.separator();
+        row(ui, "Configuration", &plan.config.display().to_string());
+        row(ui, "Vault ID", &plan.vault_id);
         if !plan.shared_with.is_empty() {
             warning(
                 ui,
@@ -353,6 +687,118 @@ pub(super) fn registration(
         );
         if action(ui, "View library") {
             *submit = Some(Job::Open);
+        }
+    }
+}
+
+pub(super) fn events(ui: &mut Ui, status: &vault::Status, submit: &mut Option<Job>) {
+    section(ui, "PUBLISHER HISTORY");
+    title(ui, "Source events");
+    note(
+        ui,
+        "Access changes recorded by watch. Refresh reads the local catalog without contacting publishers.",
+    );
+    if ui.button("Refresh events").clicked() {
+        *submit = Some(Job::Events);
+    }
+    for repo in &status.unknown_upstream_history {
+        warning(
+            ui,
+            &format!("{repo}   History incomplete after recovery. Keep these copies."),
+        );
+    }
+    if status.upstream.is_empty() {
+        card(ui, |ui| {
+            ui.heading("No access changes recorded");
+            note(
+                ui,
+                "This does not confirm availability. Use the CLI watch command to check configured sources.",
+            );
+        });
+    }
+    details::pages(ui, "Access changes", &status.upstream, |ui, event| {
+        card(ui, |ui| {
+            ui.heading(&event.repo_id);
+            let label = event.kind.replace('_', " ");
+            if event.open {
+                warning(ui, &format!("Open   /   {label}"));
+            } else {
+                note(ui, &format!("Resolved   /   {label}"));
+            }
+            row(ui, "Revision", &event.requested_revision);
+            row(ui, "First seen", &event.first_seen);
+            row(ui, "Last observed", &event.last_seen);
+            if let Some(t) = &event.cleared_at {
+                row(ui, "Resolved", t);
+            }
+            row(
+                ui,
+                "Local records",
+                &format!(
+                    "{} originals, {} backup copies",
+                    event.local_copies, event.replicas
+                ),
+            );
+            if event.unreplicated_copies > 0 {
+                note(
+                    ui,
+                    "Some originals have no recorded backup. Choose Library to make a second copy.",
+                );
+            }
+        });
+    });
+}
+
+fn metric_icon(ui: &Ui, center: Pos2, kind: usize, count: usize) {
+    let (ink, fill) = match kind {
+        0 => (
+            Color32::from_rgb(53, 92, 180),
+            Color32::from_rgb(231, 239, 255),
+        ),
+        2 if count > 0 => (
+            Color32::from_rgb(158, 79, 10),
+            Color32::from_rgb(255, 240, 217),
+        ),
+        _ => (GREEN, Color32::from_rgb(220, 246, 238)),
+    };
+    let p = ui.painter();
+    p.rect_filled(Rect::from_center_size(center, Vec2::splat(44.)), 12, fill);
+    let stroke = Stroke::new(1.8, ink);
+    match kind {
+        0 => {
+            for y in [-5., 5.] {
+                let c = center + vec2(0., y);
+                p.rect_stroke(
+                    Rect::from_center_size(c, vec2(20., 7.)),
+                    2,
+                    stroke,
+                    StrokeKind::Middle,
+                );
+                p.circle_filled(c + vec2(6., 0.), 1., ink);
+            }
+        }
+        1 => {
+            for d in [-3., 3.] {
+                let r = Rect::from_center_size(center + Vec2::splat(d), Vec2::splat(14.));
+                p.rect_filled(r, 3, fill);
+                p.rect_stroke(r, 3, stroke, StrokeKind::Middle);
+            }
+        }
+        _ => {
+            p.circle_stroke(center, 10., stroke);
+            if count > 0 {
+                p.line_segment([center - vec2(0., 5.), center + vec2(0., 1.)], stroke);
+                p.circle_filled(center + vec2(0., 5.), 1.3, ink);
+            } else {
+                p.add(Shape::line(
+                    vec![
+                        center + vec2(-5., 0.),
+                        center + vec2(-1., 4.),
+                        center + vec2(5., -4.),
+                    ],
+                    stroke,
+                ));
+            }
         }
     }
 }

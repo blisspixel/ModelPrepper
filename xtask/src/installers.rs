@@ -262,6 +262,12 @@ fn installed_cli_adds_a_disk_to_an_initialized_vault(case: &Case) -> Result<()> 
         "{status}"
     );
     ensure!(status["replicas"] == serde_json::json!([]), "{status}");
+    ensure!(
+        status["summary"]["originals_without_backup"] == 0
+            && status["summary"]["timer_installed"] == serde_json::Value::Null
+            && status["summary"]["automatic_expiration"] == false,
+        "{status}"
+    );
     Ok(())
 }
 

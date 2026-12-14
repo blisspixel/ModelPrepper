@@ -10,6 +10,8 @@ The [desktop preview](desktop.md) has separate portable archives and builds from
 
 ## Executable features
 
+The [desktop guide](desktop.md) and [workflow comparison](workflows.md) describe current interface coverage. Desktop Library, CLI status and JSON share one catalog overview. The desktop also supports local filtering, recorded source events, native path pickers and confirmed edits to storage limits, reserve, weekly cap and frequency.
+
 | Operation | Current behavior | Remaining boundary |
 | --- | --- | --- |
 | config init/check | Exclusive config creation and strict validation. | No automatic configuration migration. |

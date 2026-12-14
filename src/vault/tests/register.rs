@@ -275,3 +275,37 @@ fn a_folder_swapped_after_intent_does_not_receive_a_marker() {
     assert!(fs::read_dir(&backup).unwrap().next().is_none());
     assert_eq!(status(&load(&path)).unwrap().volumes.len(), 1);
 }
+
+#[test]
+fn reviewed_settings_recheck_bytes_and_vault_under_the_writer_lock() {
+    let (_dir, path, _backup) = fixture();
+    let original = read_text(&path).unwrap();
+    let config = load(&path);
+    let id = status(&config).unwrap().vault_id;
+    let hash = digest(original.as_bytes());
+    let save =
+        |hash: &str, id: &str| crate::settings::set_if_unchanged(&path, "quota", "11MB", hash, id);
+    assert_eq!(
+        save(&hash, "different").unwrap_err().code,
+        "settings_changed"
+    );
+    assert_eq!(save("different", &id).unwrap_err().code, "settings_changed");
+    let lock = open_catalog(&config, false).unwrap();
+    assert!(save(&hash, &id).is_err());
+    assert_eq!(read_text(&path).unwrap(), original);
+    drop(lock);
+    assert!(save(&hash, &id).unwrap().policy_changed);
+    assert!(save(&hash, &id).is_err());
+    let mut overview = crate::vault::overview(&load(&path)).unwrap();
+    assert_eq!(overview.summary.storage_limit_bytes, 11_000_000);
+    assert_eq!(overview.summary.recorded_bytes, Some(0));
+    assert!(overview.summary.timer_installed.is_none());
+    assert!(overview.summary.next_run.is_none());
+    assert!(!overview.summary.automatic_expiration);
+    let text = crate::present::render_overview(&overview, false, 100);
+    assert!(text.contains("timer not checked"));
+    assert!(text.contains("0 without a backup"));
+    overview.summary.storage_limit_bytes = crate::settings::UNLIMITED;
+    overview.summary.recorded_bytes = Some(crate::settings::UNLIMITED);
+    assert!(!crate::present::render_overview(&overview, false, 100).contains("unlimited"));
+}

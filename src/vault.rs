@@ -804,6 +804,80 @@ pub fn stored_bytes(config: &Config) -> Result<u64> {
     )
 }
 
+/// The dashboard is a single catalog observation. It does not open model files,
+/// contact a publisher or ask the OS scheduler about live jobs.
+#[derive(Debug, Serialize)]
+pub struct Overview {
+    #[serde(flatten)]
+    pub status: Status,
+    pub summary: Summary,
+}
+
+impl std::ops::Deref for Overview {
+    type Target = Status;
+    fn deref(&self) -> &Status {
+        &self.status
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Summary {
+    pub originals: usize,
+    pub backup_copies: usize,
+    pub originals_without_backup: usize,
+    pub default_volume: String,
+    pub recorded_bytes: Option<u64>,
+    pub storage_limit_bytes: u64,
+    pub watch_count: usize,
+    pub check_frequency: &'static str,
+    pub timer_installed: Option<bool>,
+    pub next_run: Option<String>,
+    pub automatic_expiration: bool,
+}
+
+pub fn overview(config: &Config) -> Result<Overview> {
+    let catalog = open_catalog(config, false)?;
+    let status = report(&catalog, config)?;
+    let volume = &config.storage.default_volume;
+    let backed: BTreeSet<_> = status.replicas.iter().map(|copy| &copy.plan_id).collect();
+    let summary = Summary {
+        originals: status.preserved.len(),
+        backup_copies: status.replicas.len(),
+        originals_without_backup: status
+            .preserved
+            .iter()
+            .filter(|copy| !backed.contains(&copy.plan_id))
+            .count(),
+        default_volume: volume.clone(),
+        recorded_bytes: restore::volume_usage(&catalog, volume, None).ok(),
+        storage_limit_bytes: config.storage.max_stored_bytes,
+        watch_count: config.watches.len(),
+        check_frequency: crate::schedule::Frequency::parse(&config.schedule.frequency)?.as_str(),
+        timer_installed: None,
+        next_run: None,
+        automatic_expiration: false,
+    };
+    Ok(Overview { status, summary })
+}
+
+/// Hold the existing catalog writer until a reviewed setting has been saved.
+pub(crate) fn lock_reviewed_settings(
+    config: &Config,
+    path: &Path,
+    expected: &str,
+) -> Result<WriterLock> {
+    let located = locate(config, path)?;
+    let catalog = open_catalog(&located, false)?;
+    let owner = identities(&catalog, &located)?;
+    if owner.vault_id != expected || owner.state != "ready" {
+        return Err(Error::new(
+            "settings_changed",
+            "The vault changed. Review the settings again.",
+        ));
+    }
+    Ok(catalog._writer)
+}
+
 pub fn status(config: &Config) -> Result<Status> {
     report(&open_catalog(config, false)?, config)
 }

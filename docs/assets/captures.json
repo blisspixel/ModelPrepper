@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-14T00:05:06+00:00",
+  "captured_at": "2026-12-14T00:35:23+00:00",
   "platform": "Linux",
-  "version": "modelprepper 0.11.0",
-  "source_digest": "49e314bd06a30e1ef0f0f0b50bae9303202a9d229ba492809ffa00b771f52fa6",
+  "version": "modelprepper 0.12.0",
+  "source_digest": "d20a50df2d93cf1176db9ef4b03a77b75d8e3e6915d967b999707c9b2051f011",
   "captures": [
     {
       "command": "modelprepper --help",
@@ -16,22 +16,22 @@
       "command": "modelprepper setup --root vault --config config.toml --reserve 1GB --budget 1GB",
       "output": "cli-setup.txt",
       "image": "cli-setup.png",
-      "output_sha256": "72f264ca91b4999e525fdec9e74c42b1b1f5a9899a7e8541cf1b68e27a190183",
-      "image_sha256": "cb905623186cd114b0e7307ff5fb09f52ac16cde554b01f00ae96f79e2643fc6"
+      "output_sha256": "fcddd6b196247664205a9eab716b466f665cccb866a82861366ffeb22b40d875",
+      "image_sha256": "c683033759d83c560bff7a964a66803cb39d4849d1bb00feebf07119f478ee89"
     },
     {
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "2d18ffb18444786e0cece08bcc06779a7e13bf53fe9917847c6cbf2e4b00f788",
-      "image_sha256": "0676a811096a23852b067dcc105b899af32a5669238d0143f9f8d98464858125"
+      "output_sha256": "8f51d485e5a140ad0b529b0b30c95096a57becc4e36c90936d2f57ca1c6d80d9",
+      "image_sha256": "7ace39dc9a28044857597f7dab355e9a46e670d6f884a7558b59cb51736ad910"
     },
     {
       "command": "modelprepper add Qwen/Qwen2.5-0.5B-Instruct --config config.toml",
       "output": "cli-add.txt",
       "image": "cli-add.png",
-      "output_sha256": "ed2e84b3c23d2fc2121e86be7bd08d9ceaf9fdda956c3bc39b806f39d35a3d91",
-      "image_sha256": "401abe0b0880257d424129a51f9126b589800585db7b9ba3ea1b45a1d71dfaa1"
+      "output_sha256": "03a611ab9ed1052580912f86a4aa1c547307f341dc83a21a840b23c8938d82b3",
+      "image_sha256": "b9f65ca8b2fb4dc0eeb8e8ac798b52b8648ea55b6fdb09c7e0815a47efaab545"
     }
   ]
 }

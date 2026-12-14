@@ -489,6 +489,45 @@ fn next_for(error: &Error) -> String {
     }
 }
 
+pub fn render_overview(report: &crate::vault::Overview, color: bool, columns: usize) -> String {
+    let s = &report.summary;
+    let base = render_status(report, color, columns);
+    let (heading, body) = base.split_once('\n').unwrap_or((&base, ""));
+    let size = s
+        .recorded_bytes
+        .map_or_else(|| "unknown".into(), crate::settings::finite_size);
+    [
+        heading.to_owned(),
+        field(
+            columns,
+            "catalog",
+            &format!(
+                "{} originals, {} backups, {} without a backup",
+                s.originals, s.backup_copies, s.originals_without_backup
+            ),
+        ),
+        field(
+            columns,
+            "quota",
+            &format!(
+                "{}  {size} of {}",
+                sanitize_terminal(&s.default_volume),
+                crate::settings::finite_size(s.storage_limit_bytes)
+            ),
+        ),
+        field(
+            columns,
+            "checks",
+            &format!(
+                "{} configured, {} watched, timer not checked",
+                s.check_frequency, s.watch_count
+            ),
+        ),
+        body.to_owned(),
+    ]
+    .join("\n")
+}
+
 pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize) -> String {
     let has_mismatch = status
         .volumes

@@ -223,6 +223,12 @@ status is offline, acquires the writer lock, opens only an existing catalog, and
 
 An optional Omarchy bar widget in [plugins/omarchy-presence](../plugins/omarchy-presence/README.md) projects this status object. It is not part of the CLI, it is not installed with the binary, and it is not a second custody verdict. Its only command is `status`. A refresh passes `--json`. Open inspection uses the same command without `--json` and shows that output as a transcript, not as a new snapshot. A transcript does not clear a failed status or turn text into a malformed snapshot. A timed-out or capped inspection likewise leaves the snapshot and its failure in place. The projection keeps writer-busy, missing config, invalid config, malformed output, timeout, and stale data distinct, and it labels catalog rows as historical provenance. An Omarchy session has not validated the widget.
 
+## Local overview
+
+`status --json` keeps the existing status fields and adds `summary`. Counts use catalog rows. An original lacks a backup when no replica row has its plan ID. A replica record is no assurance that the disk is present or the bytes still match. The default volume's recorded payload bytes can be null if measurement fails. The storage limit is per volume.
+
+`watch_count` and `check_frequency` describe configuration. `timer_installed` and `next_run` stay null because this local overview does not query the host scheduler. `automatic_expiration` is false. The report opens no model files and grants no transfer. Desktop changes to a reviewed setting compare configuration bytes and vault identity before replacing the file under the writer lock.
+
 ## Backup disk registration
 
 `add-volume` opens an initialized catalog offline under the writer lock. The configuration must accept an appended `[[volumes]]` table. Inline volume arrays are unsupported. Use a unique name of 1 to 64 ASCII letters, digits, underscores or hyphens and an absolute path to an empty folder below the disk root. The preview reports shared filesystems among connected volumes. It cannot establish physical independence.

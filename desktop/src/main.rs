@@ -3,7 +3,9 @@
 mod details;
 mod engine;
 mod local;
+mod navigation;
 mod pages;
+mod preferences;
 mod recovery;
 mod replica;
 mod style;
@@ -38,13 +40,16 @@ fn main() -> eframe::Result {
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
                 .with_icon(window_icon())
-                .with_inner_size([960., 780.])
+                .with_inner_size([1120., 800.])
                 .with_min_inner_size([360., 360.]),
             ..Default::default()
         },
         Box::new(move |cc| {
             install(&cc.egui_ctx);
-            Ok(Box::new(Desktop::new(smoke)))
+            let mut desktop = Desktop::new(smoke);
+            // Prefill the returning-user view without opening or migrating a catalog.
+            desktop.opening = std::path::Path::new(&desktop.forms.config).is_file();
+            Ok(Box::new(desktop))
         }),
     )
 }
@@ -69,6 +74,7 @@ struct Forms {
     backup: String,
     backup_root: String,
     local: String,
+    filter: String,
     disk_label: String,
     disk_folder: String,
 }
@@ -136,6 +142,7 @@ impl Desktop {
             Job::Recover(_) => {
                 "Rebuilding catalog records and checking file hashes. Keep every disk connected."
             }
+            Job::SaveSettings(_) => "Saving the reviewed setting",
             Job::Create(_) => "Creating the vault",
             Job::Verify { .. } => "Hashing files on disk. Large models can take a while.",
             Job::Review(_) => "Requesting evidence from Hugging Face",
@@ -220,38 +227,56 @@ impl Desktop {
         self.poll(ui.ctx());
         let busy = self.pending.is_some();
         let mut submit = None;
+        let wide = ui.available_width() >= 860. && ui.available_height() >= 470.;
+        if wide {
+            Panel::left("navigation")
+                .exact_size(216.)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(
+                    Frame::new()
+                        .fill(INK)
+                        .inner_margin(Margin::symmetric(16, 24)),
+                )
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(!busy, |ui| self.navigation(ui, true, &mut submit));
+                });
+        }
         CentralPanel::default()
             .frame(Frame::new().fill(PAPER))
             .show(ui, |ui| {
-                Frame::new()
-                    .fill(INK)
-                    .inner_margin(Margin::symmetric(20, 12))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            brand(ui);
-                            if ui.available_width() > 140. {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new("Desktop preview").color(Color32::LIGHT_GRAY),
-                                    );
-                                });
-                            }
+                if !wide {
+                    Frame::new()
+                        .fill(INK)
+                        .inner_margin(Margin::symmetric(16, 10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(brand);
                         });
-                    });
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.add_enabled_ui(!busy, |ui| {
+                                ui.horizontal_wrapped(|ui| self.navigation(ui, false, &mut submit))
+                            });
+                        });
+                }
                 ScrollArea::vertical()
                     .id_salt(self.scroll_id)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let side = ((ui.available_width() - 780.) / 2.).max(
+                        let side = ((ui.available_width() - 920.) / 2.).max(
                             if ui.available_width() > 480. {
-                                24.
+                                if wide { 40. } else { 24. }
                             } else {
                                 10.
                             },
                         );
                         Frame::new()
-                            .inner_margin(Margin::symmetric(side.min(120.) as i8, 12))
+                            .inner_margin(Margin::symmetric(
+                                side.min(127.) as i8,
+                                if wide { 36 } else { 10 },
+                            ))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 if let Some(pending) = &self.pending {
@@ -273,7 +298,7 @@ impl Desktop {
                                         );
                                     }
                                 }
-                                if !busy {
+                                if !busy && submit.is_none() {
                                     submit = self.content(ui);
                                 }
                                 ui.add_space(20.);
@@ -286,33 +311,6 @@ impl Desktop {
     }
     fn content(&mut self, ui: &mut Ui) -> Option<Job> {
         let mut submit = None;
-        if self.in_vault {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Library").clicked() {
-                    submit = Some(Job::Open);
-                }
-                if ui.button("Add model").clicked() {
-                    self.navigate(Page::Add);
-                }
-                if ui.button("Saved reviews").clicked() {
-                    submit = Some(Job::List(None));
-                }
-                if ui.button("Switch vault").clicked() {
-                    self.in_vault = false;
-                    self.opening = true;
-                    self.forms.disk_label.clear();
-                    self.forms.disk_folder.clear();
-                    self.forms.backup.clear();
-                    self.forms.local.clear();
-                    self.forms.backup_root.clear();
-                    self.forms.source.clear();
-                    self.forms.select.clear();
-                    self.forms.revision = "main".into();
-                    self.navigate(Page::Start);
-                }
-            });
-            ui.add_space(5.);
-        }
         let mut go = None;
         match &self.page {
             Page::Confirm(review, op) => {
@@ -355,7 +353,9 @@ impl Desktop {
             }
             Page::Start => self.start(ui, &mut submit),
             Page::Add => self.add(ui, &mut submit),
-            Page::Report(report) => report_page(ui, report, &mut submit, &mut go),
+            Page::Report(report) => {
+                report_page(ui, report, &mut submit, &mut go, &mut self.forms.filter)
+            }
         }
         if let Some(next) = go {
             match next {
@@ -443,7 +443,13 @@ impl Desktop {
     }
 }
 
-fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut Option<Proceed>) {
+fn report_page(
+    ui: &mut Ui,
+    report: &Report,
+    submit: &mut Option<Job>,
+    go: &mut Option<Proceed>,
+    filter: &mut String,
+) {
     match report {
         Report::Setup(plan) => {
             if plan.vault_id.is_some() {
@@ -522,7 +528,9 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
                 *submit = Some(Job::Open);
             }
         }
-        Report::Library(status) => library(ui, status, submit, go),
+        Report::Settings(settings) => preferences::show(ui, settings, submit),
+        Report::Events(status) => pages::events(ui, status, submit),
+        Report::Library(status) => library(ui, status, submit, go, filter),
         Report::Preview(intent) => {
             title(ui, "Check your request");
             note(

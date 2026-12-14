@@ -1,29 +1,110 @@
 use eframe::egui::{self, *};
 
-pub const INK: Color32 = Color32::from_rgb(23, 47, 48);
-pub const SOFT: Color32 = Color32::from_rgb(73, 96, 97);
-pub const GREEN: Color32 = Color32::from_rgb(13, 105, 84);
-pub const PAPER: Color32 = Color32::from_rgb(242, 245, 241);
-pub const EDGE: Color32 = Color32::from_rgb(203, 215, 210);
-const MINT: Color32 = Color32::from_rgb(183, 236, 209);
+pub const INK: Color32 = Color32::from_rgb(21, 36, 56);
+pub const SOFT: Color32 = Color32::from_rgb(75, 94, 116);
+pub const GREEN: Color32 = Color32::from_rgb(4, 112, 101);
+pub const PAPER: Color32 = Color32::from_rgb(245, 248, 251);
+pub const EDGE: Color32 = Color32::from_rgb(210, 221, 232);
+const MINT: Color32 = Color32::from_rgb(135, 235, 211);
 const AMBER: Color32 = Color32::from_rgb(253, 182, 97);
 
+pub fn emphasis() -> FontFamily {
+    FontFamily::Name("emphasis".into())
+}
+
+// Prefer installed UI faces. Keep the bundled fonts for missing glyphs,
+// minimal systems and desktop environments without these families.
+fn typography(ctx: &Context) {
+    let mut fonts = FontDefinitions::default();
+    let mut bold = fonts.families[&FontFamily::Proportional].clone();
+    let paths: &[(&str, &str, &str)] = if cfg!(windows) {
+        &[(r"C:\Windows\Fonts", "segoeui.ttf", "seguisb.ttf")]
+    } else if cfg!(target_os = "macos") {
+        &[(
+            "/System/Library/Fonts/Supplemental",
+            "Arial.ttf",
+            "Arial Bold.ttf",
+        )]
+    } else {
+        &[
+            (
+                "/usr/share/fonts/noto",
+                "NotoSans-Regular.ttf",
+                "NotoSans-Bold.ttf",
+            ),
+            (
+                "/usr/share/fonts/truetype/noto",
+                "NotoSans-Regular.ttf",
+                "NotoSans-Bold.ttf",
+            ),
+            (
+                "/usr/share/fonts/truetype/dejavu",
+                "DejaVuSans.ttf",
+                "DejaVuSans-Bold.ttf",
+            ),
+            (
+                "/usr/share/fonts/dejavu",
+                "DejaVuSans.ttf",
+                "DejaVuSans-Bold.ttf",
+            ),
+        ]
+    };
+    for (dir, body, title) in paths {
+        let read = |name: &str| std::fs::read(std::path::Path::new(dir).join(name));
+        if let (Ok(body), Ok(title)) = (read(body), read(title)) {
+            fonts
+                .font_data
+                .insert("body".into(), FontData::from_owned(body).into());
+            fonts
+                .font_data
+                .insert("titles".into(), FontData::from_owned(title).into());
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "body".into());
+            bold.insert(0, "titles".into());
+            break;
+        }
+    }
+    fonts.families.insert(emphasis(), bold);
+    ctx.set_fonts(fonts);
+}
+
 pub fn install(ctx: &Context) {
+    typography(ctx);
     ctx.set_theme(Theme::Light);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = vec2(10., 9.);
+        s.spacing.item_spacing = vec2(10., 10.);
         s.spacing.button_padding = vec2(15., 9.);
         s.spacing.interact_size.y = 36.;
         s.visuals.override_text_color = Some(INK);
         s.visuals.extreme_bg_color = Color32::WHITE;
         s.visuals.selection.bg_fill = MINT;
-        s.visuals.widgets.inactive.bg_fill = PAPER;
+        s.visuals.widgets.inactive.bg_fill = Color32::WHITE;
+        s.visuals.widgets.inactive.weak_bg_fill = Color32::WHITE;
+        s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(227, 245, 242);
+        s.visuals.widgets.active.weak_bg_fill = MINT;
+        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., EDGE);
+        s.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1., SOFT);
+        for state in [
+            &mut s.visuals.widgets.inactive,
+            &mut s.visuals.widgets.hovered,
+            &mut s.visuals.widgets.active,
+            &mut s.visuals.widgets.noninteractive,
+        ] {
+            state.corner_radius = CornerRadius::same(7);
+            state.expansion = 0.;
+        }
+        s.visuals.weak_text_color = Some(Color32::from_rgb(95, 111, 131));
+        s.text_styles
+            .insert(TextStyle::Heading, FontId::new(18., emphasis()));
         s.visuals.widgets.inactive.bg_stroke = Stroke::new(1., EDGE);
         s.visuals.widgets.hovered.bg_fill = MINT;
         s.visuals.widgets.hovered.bg_stroke = Stroke::new(2., GREEN);
         s.visuals.widgets.active.bg_stroke = Stroke::new(2., GREEN);
         for t in [TextStyle::Body, TextStyle::Button] {
-            s.text_styles.insert(t, FontId::proportional(16.));
+            s.text_styles.insert(t, FontId::proportional(14.));
         }
     });
 }
@@ -73,7 +154,13 @@ pub fn bytes(n: u64) -> String {
 }
 
 pub fn title(ui: &mut Ui, text: &str) {
-    ui.heading(RichText::new(text).size(28.).strong().color(INK));
+    ui.heading(
+        RichText::new(text)
+            .size(29.)
+            .family(emphasis())
+            .strong()
+            .color(INK),
+    );
 }
 pub fn note(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(SOFT));
@@ -117,9 +204,14 @@ pub fn card(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
 
 pub fn action(ui: &mut Ui, text: &str) -> bool {
     let response = ui.add(
-        egui::Button::new(RichText::new(text).strong().color(Color32::WHITE))
-            .fill(GREEN)
-            .corner_radius(7),
+        egui::Button::new(
+            RichText::new(text)
+                .family(emphasis())
+                .strong()
+                .color(Color32::WHITE),
+        )
+        .fill(GREEN)
+        .corner_radius(7),
     );
     if response.has_focus() || response.hovered() {
         ui.painter().rect_stroke(
@@ -159,38 +251,136 @@ pub fn brand(ui: &mut Ui) {
     p.circle_filled(rect.min + vec2(25., 24.5), 1.8, AMBER);
     ui.label(
         RichText::new("ModelPrepper")
-            .size(21.)
+            .size(17.)
+            .family(emphasis())
             .strong()
             .color(Color32::WHITE),
     );
 }
 
-pub fn banner(ui: &mut Ui) {
-    let width = ui.available_width();
-    let large = width >= 550.;
-    Frame::new().fill(INK).corner_radius(13).inner_margin(24).show(ui,|ui|{
-        let w=ui.available_width();
-        ui.set_min_width(w);
-        let top=ui.cursor().min;
-        let content_width = if large {w-164.} else {w};
-        ui.allocate_ui_with_layout(vec2(content_width,0.),Layout::top_down(Align::Min),|ui|{
-            ui.label(RichText::new("LOCAL STORAGE").size(12.).strong().color(MINT));
-            ui.heading(RichText::new("Your model vault").size(30.).color(Color32::WHITE));
-            ui.label(RichText::new("Keep model files on a disk you control. Setup works offline and creates an empty vault.").color(Color32::from_gray(224)));
-        });
-        if large {
-            let p=ui.painter();
-            let base=top+vec2(w-131.,6.);
-            for i in 0..3 {
-                let corner=base+vec2(0.,i as f32*31.);
-                p.rect_filled(Rect::from_min_size(corner,vec2(126.,26.)),5,Color32::from_rgb(48,81,80));
-                p.rect_stroke(Rect::from_min_size(corner,vec2(126.,26.)),5,Stroke::new(1.,MINT),StrokeKind::Inside);
-                for j in 0..6 {
-                    let a=corner+vec2(12.+6.*j as f32,9.);
-                    p.line_segment([a,a+vec2(0.,8.)],Stroke::new(2.,MINT));
+pub fn section(ui: &mut Ui, text: &str) {
+    ui.add_space(6.);
+    ui.label(
+        RichText::new(text)
+            .size(11.5)
+            .family(emphasis())
+            .strong()
+            .color(GREEN)
+            .extra_letter_spacing(1.1),
+    );
+}
+
+pub enum Pick {
+    Folder,
+    Config,
+    SaveConfig,
+    Snapshot,
+}
+
+pub fn path_input(ui: &mut Ui, label: &str, value: &mut String, hint: &str, kind: Pick) {
+    let id = ui.label(RichText::new(label).strong()).id;
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 102.).max(80.);
+        ui.add(
+            TextEdit::singleline(value)
+                .margin(vec2(10., 9.))
+                .desired_width(width - 20.)
+                .hint_text(hint),
+        )
+        .labelled_by(id);
+        if ui
+            .button("Browse...")
+            .on_hover_text(format!("Choose {label}"))
+            .clicked()
+        {
+            let dialog = rfd::FileDialog::new().set_title(label);
+            let picked = match kind {
+                Pick::Folder => dialog.pick_folder(),
+                Pick::Config => dialog.add_filter("Configuration", &["toml"]).pick_file(),
+                Pick::SaveConfig => dialog.set_file_name("config.toml").save_file(),
+                Pick::Snapshot => dialog.set_file_name("catalog-backup.sqlite3").save_file(),
+            };
+            if let Some(path) = picked {
+                if let Some(s) = path.to_str() {
+                    *value = s.to_owned();
+                    ui.data_mut(|d| d.remove::<bool>(id));
+                } else {
+                    value.clear();
+                    ui.data_mut(|d| d.insert_temp(id, true));
                 }
-                p.circle_filled(corner+vec2(111.,13.),3.,if i==2 {AMBER}else{MINT});
             }
         }
     });
+    if ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+        warning(
+            ui,
+            "This path cannot be used. Choose a folder with a UTF-8 name.",
+        );
+        if ui.button("Dismiss").clicked() {
+            ui.data_mut(|d| d.remove::<bool>(id));
+        }
+    }
 }
+
+pub fn welcome(ui: &mut Ui, opening: bool) {
+    let wide = ui.available_width() > 560.;
+    ui.horizontal_top(|ui|{
+        let w=ui.available_width()-if wide{175.}else{0.};
+        ui.allocate_ui_with_layout(vec2(w,0.), Layout::top_down(Align::Min),|ui|{
+            ui.set_width(w);
+            section(ui,"MODEL STORAGE");
+            title(ui,if opening {"Open your vault"}else{"Create your vault"});
+            note(ui,if opening {"Choose the configuration that connects your catalog and disks."}else{"Choose where to keep your models. Setup works offline and starts with an empty library."});
+        });
+        if wide{illustration(ui);}
+    });
+    ui.add_space(7.);
+}
+
+fn illustration(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(155., 106.), Sense::hover());
+    let p = ui.painter();
+    let center = rect.center() + vec2(0., -2.);
+    let point = |x, y| center + vec2(x, y);
+    for x in -7..=7 {
+        for y in -5..=5 {
+            p.circle_filled(
+                point(x as f32 * 10., y as f32 * 10.),
+                1.,
+                Color32::from_rgb(189, 209, 219),
+            );
+        }
+    }
+    for y in [12., -6., -24.] {
+        let poly = |pts: [(f32, f32); 4], fill| {
+            p.add(Shape::convex_polygon(
+                pts.map(|(dx, dy)| point(dx, dy + y)).to_vec(),
+                fill,
+                Stroke::new(1.4, PAPER),
+            ));
+        };
+        poly(
+            [(-53., 0.), (0., -22.), (53., 0.), (0., 22.)],
+            if y < -20. {
+                Color32::from_rgb(109, 221, 199)
+            } else {
+                SLATE_BLUE
+            },
+        );
+        poly([(-53., 0.), (0., 22.), (0., 36.), (-53., 14.)], INK);
+        poly(
+            [(0., 22.), (53., 0.), (53., 14.), (0., 36.)],
+            if y < -20. { GREEN } else { SLATE_BLUE },
+        );
+        p.circle_filled(
+            point(-11., y + 24.),
+            2.,
+            if y == 12. { AMBER } else { MINT },
+        );
+        p.line_segment(
+            [point(-45., y + 10.), point(-25., y + 18.)],
+            Stroke::new(2., MINT),
+        );
+    }
+}
+const SLATE_BLUE: Color32 = Color32::from_rgb(54, 90, 118);

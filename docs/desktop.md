@@ -4,19 +4,19 @@ ModelPrepper Desktop opens a native Rust window on Linux, Apple silicon macOS an
 
 ## Download the preview
 
-Choose a desktop archive from [v0.11.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.11.0). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.12.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.12.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.11.0/modelprepper-v0.11.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.11.0/modelprepper-v0.11.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.11.0/modelprepper-v0.11.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.11.0/modelprepper-v0.11.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.12.0/modelprepper-v0.12.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.12.0/modelprepper-v0.12.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.12.0/modelprepper-v0.12.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.12.0/modelprepper-v0.12.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
 These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and [build from source](#run-from-a-checkout) if needed. Linux requires a graphical session and OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.11.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.12.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -32,11 +32,29 @@ The desktop config field uses the [CLI defaults](getting-started.md#configure-an
 
 ## First run
 
+If the default configuration already exists, the app starts on **Open existing** and waits for you to choose **Open library**. Use **Browse...** or type the full path. The native picker fills in the field only. A Linux desktop without a working file chooser can use the text fields.
+
 1. **New vault** lets you choose an empty folder or use the default in your home directory. Set a storage limit or leave it blank for a suggestion. Change the free-space reserve as needed. To keep a second copy, expand **Second disk (optional)** and enter the full path to an existing empty folder on another disk. You can also [add a disk later](#add-a-backup-disk). Confirm that the intended disks are mounted and leave them connected until setup finishes. The preview warns if the folders share a filesystem. Different filesystems can still share one device.
 2. **Preview storage** checks the disk offline. Verify the destination, configuration file, staging location, reserve and limits. **Create empty vault** uses those amounts. If the disk changes, preview again.
 3. **Open existing** opens a local configuration you trust. [Back up an older catalog](installation.md#before-upgrading) first. Opening it can upgrade the schema. If another writer is busy, wait for it to finish and retry.
 4. **Library** refreshes the local catalog and disk status. Choose a recorded copy and **Verify files on this disk** to hash its files. A match checks the recorded identities. An imported baseline provides local consistency only. No verification here runs a model.
 5. **Add model** accepts a public Hugging Face model page or repository name, version and optional GGUF path. **Preview offline** shows where the files would go. Only **Contact Hugging Face and save review** requests metadata and evidence. Inspect the pinned result in **Saved reviews**.
+
+## Library and source events
+
+Open **Library** to refresh the local catalog. The summary counts originals and backup copies separately. **Without backup** counts original plans without a recorded replica. A disconnected or damaged backup may still have a catalog record. Reconnect the disk and verify its files before relying on it.
+
+Filter multiple copies by model, disk, origin, commit or plan. Combine words to narrow the list. Expand a revision for the exact ID. A local import can match its own recorded bytes without publisher verification. Saved models have no automatic expiration.
+
+**Source events** reads the access changes recorded by `watch`. Open events, resolved events and gaps after recovery have different meanings. An empty event list cannot tell you whether the publisher still has the model. Opening the page makes no network request.
+
+## Settings and scheduled checks
+
+Use **Settings** to change the storage limit per disk, free-space reserve, weekly download limit or check frequency. Choose one value, select **Review change**, then **Confirm and save**. Changing policy can require a new download approval. The weekly limit applies to new payloads. Retries can read more.
+
+![Editing storage and check preferences in a local Linux vault](assets/desktop-settings.png)
+
+The Library shows the configured frequency and how many watches are in the configuration. It does not inspect a live scheduler. Use the separate CLI to [preview, install or remove the scheduled check](getting-started.md#check-timer). Reinstall after changing frequency. An installed job can run while the window is closed. A foreground desktop download still needs the window to stay open.
 
 ## Keep the reviewed files
 
@@ -61,8 +79,6 @@ Operations run off the drawing thread, one at a time. The app has no background 
 3. Check the vault, folder and free space. In this Linux example both folders share a filesystem. A single disk failure could lose both copies. Even without a warning, check that the disks are physically separate.
 4. Choose **Register backup disk**. Save a fresh catalog backup and configuration together. Now [choose models to copy](#keep-a-second-model-copy). Registration alone leaves the disk without any models.
 
-![Reviewing a backup disk on the same filesystem as the primary folder](assets/desktop-disk.png)
-
 If interrupted, reconnect the same disk and reopen **Library**. If the disk is still absent from the list, preview the same name and folder again. Leave identity markers in place. See the [registration contract](contracts.md#backup-disk-registration) for limits.
 
 ## Keep a second model copy
@@ -72,8 +88,6 @@ If interrupted, reconnect the same disk and reopen **Library**. If the disk is s
 3. Keep both disks connected until the receipt appears. A retry checks staged files again. The app leaves the original in place. **Verify files on this disk** on the backup entry can check the replica even when the original disk is disconnected, provided the catalog is accessible.
 
 If the entire replica folder is missing, choose **Check original to retry a backup** on the original, then **Retry backup** on the recorded destination. Retry refuses to replace damaged files. Keep damaged copies separate and preserve the last working copy.
-
-![Choosing where to keep a second copy in a two-folder Linux test vault](assets/desktop-replica.png)
 
 ## Back up the catalog
 
@@ -91,8 +105,6 @@ First reconnect the catalog disk and stop any scheduled jobs. If a [private snap
 2. Choose **Rebuild missing catalog** only after confirming that the catalog is gone. The app rechecks the configuration and markers, then reads the bundles and hashes their files. It refuses an existing database. Leave the disks connected.
 3. Compare the recovered counts to a separate inventory. Keep all copies if you see **Partial recovery**. Inspect damaged files, conflicts and unbundled folders before using the [CLI recovery procedure](headless-linux.md#recover-before-depending-on-the-archive) for another scan or a backup-only recovery.
 4. Open **Inspect recovered library** to verify a recovered model. Bundle recovery does not recreate grants or past publisher observations. Treat unknown history as a reason to keep a copy. A local adoption without a recovery bundle still needs its catalog snapshot or a new review.
-
-![Desktop recovery preview with the catalog destination and both disk identities in a Linux test vault](assets/desktop-recovery.png)
 
 ## Validation
 
