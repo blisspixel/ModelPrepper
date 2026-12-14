@@ -2444,7 +2444,14 @@ fn restore_tools_rejects_unsafe_or_changed_parents_and_checks_the_shared_reserve
     let confirm = |p: &Path| restore_tools(&config, &kit.plan_id, p, Some(&plan.preview));
     failure(confirm(Path::new("relative")), "invalid_restore_parent");
     failure(confirm(&parent.join("absent")), "invalid_restore_parent");
-    failure(confirm(&parent.join("..")), "invalid_restore_parent");
+    // Joining onto a Windows verbatim path resolves ".." before validation.
+    // Supply the same literal input a user would type on every platform.
+    let mut traversal = parent.as_os_str().to_owned();
+    traversal.push(std::path::MAIN_SEPARATOR_STR);
+    traversal.push("..");
+    assert!(Path::new(&traversal).ends_with(".."));
+    failure(confirm(Path::new(&traversal)), "invalid_restore_parent");
+    failure(confirm(parent.parent().unwrap()), "overlapping_vault_paths");
     failure(confirm(&config.catalog_path), "overlapping_vault_paths");
     failure(confirm(&config.volumes[0].path), "overlapping_vault_paths");
     fs::create_dir_all(config.stage_dir()).unwrap();
