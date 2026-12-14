@@ -581,6 +581,10 @@ fn cli_shows_saved_evidence_and_records_only_the_exact_rejection() {
         panic!("expected json");
     };
     assert_eq!(shown["review"]["evidence"][0]["text"], "fixture evidence");
+    let summary = crate::vault::brief(&config).unwrap();
+    assert_eq!(summary.pending_reviews, 1);
+    let json = serde_json::to_string(&summary).unwrap();
+    assert!(!json.contains("fixture evidence") && !json.contains(&proposal.plan_id));
     let CommandOutput::Json(rejected) = execute(
         Cli::try_parse_from([
             "modelprepper",
@@ -598,6 +602,7 @@ fn cli_shows_saved_evidence_and_records_only_the_exact_rejection() {
         panic!("expected json");
     };
     assert_eq!(rejected["decision"], "rejected");
+    assert_eq!(crate::vault::brief(&config).unwrap().pending_reviews, 0);
     assert_eq!(rejected["transfer_authorized"], false);
 }
 

@@ -26,7 +26,7 @@ You are responsible for what you download, keep, run, and share, and for the law
 - **Recover.** Saved models stay on disk when a publisher disappears or storage fills up. ModelPrepper does not automatically delete them. You can rebuild the catalog offline or keep an optional second copy elsewhere.
 - **Stay in control.** `modelprepper settings` shows the quota, free-space reserve, weekly download cap, downloads folder, and check frequency in plain words, and `settings set quota 400GB` changes one. Model payload transfers need approval. Source reviews retrieve metadata and supporting evidence. There is no sharing service.
 
-You can [install the v0.14.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
+You can [install the v0.15.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
 
 ## Desktop preview
 
@@ -50,13 +50,15 @@ Choose [Keep tools offline](docs/desktop.md#keep-tools-offline) to review a fold
 
 For an optional extra copy, choose a second disk during setup or [add one later](docs/desktop.md#add-a-backup-disk) to [keep a verified replica](docs/desktop.md#keep-a-second-model-copy). [Back up the catalog](docs/desktop.md#back-up-the-catalog) separately to keep your reviews and decisions. If the database is lost, [rebuild offline](docs/desktop.md#recover-a-missing-catalog) from your disks.
 
+On a server or a small device, run [`modelprepper brief`](docs/getting-started.md#local-briefing) for a local summary of disk space, saved access alerts and decisions waiting for review. No AI service is required.
+
 [Compare workflows across the desktop, CLI and JSON](docs/workflows.md). See the [background check guide](docs/getting-started.md#check-timer) for unattended use.
 
 ## Quick start
 
 You can [choose a network route](docs/getting-started.md#choose-a-network-route) before contacting a publisher. [Privacy on disk](docs/storage.md#privacy-on-disk) explains what the vault records locally.
 
-**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.14.0 use catalog schema 9. Opening an earlier catalog upgrades it. Keep the backup if you need to return to an older version.
+**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.15.0 use catalog schema 9. Opening an earlier catalog upgrades it. Keep the backup if you need to return to an older version.
 
 For a new vault, install the preview and run `modelprepper setup`. On first launch in an interactive terminal, `modelprepper` alone also opens the preview. You can see where files would go and how much space is free before anything is written. To use a different disk, include `--root` with an empty folder on that disk.
 

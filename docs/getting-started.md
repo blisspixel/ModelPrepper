@@ -255,6 +255,14 @@ The start minute is included and the end minute excluded. Convert local hours to
 
 This applies to `fetch`, desktop downloads and `watch`. A running job keeps its starting configuration. A segment already in flight can finish. Retry during the next window with the same downloads folder. Source reviews and metadata checks can still contact publishers. Choose a [check frequency](#check-timer) that falls inside the window if using scheduled downloads. A window alone never starts a job or grants approval.
 
+## Local briefing
+
+Run `modelprepper brief` on the machine holding the catalog. Start with unavailable disks, then check saved access changes and pending reviews. The last observation dates an open event. An empty list cannot tell you whether the publisher is reachable today.
+
+For an optional local assistant, use `modelprepper brief --json`. Ask it to explain what needs attention and what is still unknown. Give it only successful output and keep command execution disabled. Counts, times and disk capacity can still be private. Errors and detailed reports can include local information.
+
+The briefing works without a model, provider or timer. It reads saved observations and measures disk space. Run `status` locally for disk names and quota usage, `alerts` for sources and `proposals list` for individual decisions. Check the exact plan before authorizing a transfer.
+
 ## Publisher alerts
 
 ```sh

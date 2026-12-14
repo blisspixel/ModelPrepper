@@ -2091,6 +2091,7 @@ fn lost_publisher_history_is_unknown_even_when_both_bundles_verify() {
         assert!(!rebuilt.approvals_transferred && !rebuilt.transfer_authorized);
         assert_eq!(count(&config, "SELECT COUNT(*) FROM grants"), 0);
         assert_eq!(rebuilt.unknown_upstream_history, [repo]);
+        assert_eq!(crate::vault::brief(&config).unwrap().history_gaps, 1);
         assert!(
             crate::present::render_rebuild(&rebuilt, false, 90).contains("unknown after recovery")
         );

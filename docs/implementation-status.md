@@ -17,6 +17,7 @@ The [desktop guide](desktop.md) and [workflow comparison](workflows.md) describe
 | Operation | Current behavior | Remaining boundary |
 | --- | --- | --- |
 | config init/check | Exclusive config creation and strict validation. | No automatic configuration migration. |
+| brief | Local counts of saved originals, reviews, watches, alerts and history gaps with disk and reserve checks. | No publisher refresh, inference, payload verification or automatic decisions. |
 | alerts | List open publisher access events and return a failing status on request. Library shows alerts on refresh. | No background notifications or network requests. |
 | add-volume | Register a backup disk in an initialized vault from the CLI or desktop. Preview checks the folder and warns about shared filesystems. Confirmation rechecks the selection and preserves existing approvals. | No automatic replication or proof of independent media. See [interruption handling](contracts.md#backup-disk-registration). |
 | init | Bundled local SQLite, writer lock, stable vault/disk UUIDs, empty-directory adoption. The catalog filesystem is classified before the database is created. A volume is classified before its marker is written. | Full power-loss recovery remains open. FAT, exFAT, an unknown type, a read-only mount, and a network catalog are refused. A network payload volume is allowed by policy and was not mounted live. |

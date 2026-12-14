@@ -310,6 +310,24 @@ fn native_vault_commands_resolve_paths_from_config_and_status_stays_offline() {
             .is_file()
     );
     assert!(!elsewhere.path().join("models").exists());
+    let brief = || {
+        let output = binary(&["brief", "--config", config.to_str().unwrap(), "--json"]);
+        assert!(output.status.success(), "{output:?}");
+        let raw = String::from_utf8(output.stdout).unwrap();
+        assert!(!raw.contains(dir.path().file_name().unwrap().to_str().unwrap()));
+        let data: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(data["network_contact"], false);
+        assert_eq!(data["recorded_originals"], 0);
+        assert!(data.get("vault_id").is_none());
+        data
+    };
+    assert_eq!(brief()["unavailable_volumes"], 0);
+    fs::rename(dir.path().join("models"), dir.path().join("unmounted")).unwrap();
+    let missing = brief();
+    assert_eq!(missing["unavailable_volumes"], 1);
+    assert_eq!(missing["default_disk"], "unavailable");
+    assert!(missing["default_free_bytes"].is_null());
+    assert!(!dir.path().join("models").exists());
     for args in [
         vec!["resolve", "--repo", "bad"],
         vec!["status", "--config", "does-not-exist.toml"],
