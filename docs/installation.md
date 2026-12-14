@@ -10,24 +10,24 @@ If you already have a vault, stop scheduled jobs and use your existing version t
 modelprepper catalog-backup --output catalog-before-upgrade.sqlite3
 ```
 
-Keep the returned checksum, original config and previous binary. [Restore instructions](headless-linux.md#recover-before-depending-on-the-archive) explain how to open the snapshot in a fresh private directory. Model files need their own backups. Versions v0.5.0 through v0.15.0 use schema 9. Opening an older catalog upgrades it in place. Older versions refuse that schema.
+Keep the returned checksum, original config and previous binary. [Restore instructions](headless-linux.md#recover-before-depending-on-the-archive) explain how to open the snapshot in a fresh private directory. Model files need their own backups. Versions v0.5.0 through v0.16.0 use schema 9. Opening an older catalog upgrades it in place. Older versions refuse that schema.
 
 ## Install a preview
 
 For the native window, use the [desktop archives](desktop.md#download-the-preview). The commands below install or update only the CLI.
 
-Install a CLI preview by naming the version. Replace `v0.15.0` with the preview you want from the [releases page](https://github.com/blisspixel/ModelPrepper/releases).
+Install a CLI preview by naming the version. Replace `v0.16.0` with the preview you want from the [releases page](https://github.com/blisspixel/ModelPrepper/releases).
 
 Windows PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.15.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.16.0
 ```
 
 Linux and macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.15.0
+curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.16.0
 ```
 
 The installer verifies the archive against the release `SHA256SUMS` and checks the executable version before installing. Later, `modelprepper update --version <tag>` moves to another preview.
@@ -85,7 +85,7 @@ Installed native binaries provide an explicit `update` command that contacts Git
 ```text
 modelprepper update --check
 modelprepper update
-modelprepper update --version v0.15.0 --yes
+modelprepper update --version v0.16.0 --yes
 ```
 
 `update --check` reports the current version, the latest stable release version, and the release notes URL without downloading an archive. `update` prompts for confirmation (or requires `--yes` when non-interactive), downloads `SHA256SUMS` (and `SHA512SUMS` when published) plus the platform archive, verifies the exact SHA-256 and SHA-512 digests, checks archive entries and `--version`, and replaces the executable only after all checks pass. Any failure or cancellation leaves the current binary untouched.

@@ -1,5 +1,5 @@
 {
   "name": "modelprepper",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Check local model vaults and research public changes in model availability."
 }

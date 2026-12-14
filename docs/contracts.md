@@ -161,6 +161,14 @@ Use a portable name of up to 96 ASCII characters starting with a letter or digit
 
 The receipt contains `saved`, `preview`, `files`, `source`, `destination`, `size_bytes`, `plan_id`, `repo_id`, `provenance` and `transfer_authorized`. A saved set uses a local label under `local-tools/` and a 40-hex content label derived from the sorted manifest. It counts toward storage and saved originals. Verify or rebuild it like other local baselines. No original executable permissions or empty directories are promised. The confirmation does not authenticate a publisher or authorize a transfer.
 
+### Restoring a tool set
+
+`tool-guide [run|agent|coding|modify|recover]` reads embedded checklists. It opens no catalog or network connection. Its schema 1 JSON lists files to gather, a test, a fallback and reference addresses. It does not inspect installed software.
+
+`restore-tools --plan PLAN_ID --parent DIRECTORY` verifies the recorded original, bundle, tool revision and file hashes. It never silently substitutes a replica. Choose an existing absolute parent on a supported payload filesystem outside the catalog, staging and managed volumes. Use a private location without concurrent writers. A preview creates no output. A separate `--confirm DIGEST` binds the vault, source, plan, file identities, destination path, parent identity and applicable reserve. Current free space is checked again. The configured reserve applies when sharing a filesystem with a present vault volume.
+
+The result includes `restored`, `parent` and the same file and location fields as the save preview. Confirmation exclusively creates a child named for the tool set and the first 12 plan characters. It copies just the listed payload, then checks names and hashes. It neither replaces an existing directory nor changes custody. A failed or interrupted write can leave partial data. Use only a successful output and retry under another parent. This is a checked copy, not a transaction against concurrent filesystem changes. No download, execution, unpacking, permission restoration or publisher authentication occurs.
+
 ## GGUF structure inspection
 
 `inspect-gguf --bundle DIRECTORY [--template-sha256 HEX] --json` uses the existing schema 1 bundle reader (1 MiB manifest, at most 1024 listed files). It trusts no publisher identity from that document. It uses the manifest only for selection, expected lengths and the reported ID. Unlisted files and completeness across split models are outside coverage. Use a quiescent local folder. Component checks reject observed links and reparse points but cannot prevent concurrent substitution.

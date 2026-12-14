@@ -10,6 +10,7 @@ mod pages;
 mod preferences;
 mod recovery;
 mod replica;
+mod restore;
 mod style;
 mod tools;
 mod transfer;
@@ -89,6 +90,7 @@ enum Page {
     #[default]
     Start,
     Tools,
+    Restore(restore::Input),
     Add,
     Report(Box<Report>),
     Confirm(Box<Reviewed>, Operation),
@@ -153,6 +155,10 @@ impl Desktop {
             Job::Inspect { .. } => "Checking GGUF structure without loading the model",
             Job::Tools { confirm: None, .. } => "Measuring and hashing local tool files",
             Job::Tools { .. } => "Rechecking and saving the reviewed tool files",
+            Job::RestoreTools { confirm: None, .. } => {
+                "Checking saved tools and the new folder location"
+            }
+            Job::RestoreTools { .. } => "Rechecking and copying saved tools",
             Job::Verify { .. } => "Hashing files on disk. Large models can take a while.",
             Job::Review(_) => "Requesting evidence from Hugging Face",
             _ => "Reading local storage",
@@ -322,7 +328,7 @@ impl Desktop {
     fn content(&mut self, ui: &mut Ui) -> Option<Job> {
         let mut submit = None;
         let mut go = None;
-        match &self.page {
+        match &mut self.page {
             Page::Confirm(review, op) => {
                 if ui.button("Back to review").clicked() {
                     go = Some(Proceed::Back);
@@ -362,6 +368,7 @@ impl Desktop {
                 }
             }
             Page::Tools => tools::form(ui, &mut self.forms.tools, &mut submit),
+            Page::Restore(input) => restore::form(ui, input, &mut submit),
             Page::Start => self.start(ui, &mut submit),
             Page::Add => self.add(ui, &mut submit),
             Page::Report(report) => {
@@ -420,6 +427,7 @@ impl Desktop {
                     }
                 }
                 Proceed::Tools => self.navigate(Page::Tools),
+                Proceed::Restore(input) => self.navigate(Page::Restore(input)),
                 Proceed::Disk(id) => self.navigate(Page::Disk(id)),
                 Proceed::Register => {
                     if let Page::Report(report) = std::mem::take(&mut self.page)
@@ -653,14 +661,16 @@ fn report_page(
                 *submit = Some(Job::Open);
             }
         }
-        Report::Verified(v) => details::verified(ui, v, submit),
+        Report::Verified(v) => details::verified(ui, v, submit, go),
         Report::Inspection(report) => inspection::show(ui, report),
         Report::Tools(report) => tools::show(ui, report, submit, go),
+        Report::ToolRestore(report) => restore::show(ui, report, submit, go),
     }
 }
 
 enum Proceed {
     Tools,
+    Restore(restore::Input),
     Disk(String),
     Register,
     Recover,

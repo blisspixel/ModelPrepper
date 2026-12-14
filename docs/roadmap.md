@@ -1,6 +1,10 @@
 # Roadmap
 
-The [v0.15.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.15.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+The [v0.16.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.16.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+
+## Delivered in v0.16.0
+
+The [offline tool guides](offline-tools.md) cover model use, local agents, coding, weight modification and recovery. Restore a saved tool set from Library or the CLI into a new folder with a separate confirmation. Next, associate model plans with exact tool sets and show separately which dependencies were saved, verified and tested. Rehearse an unavailable provider, registry or local server independently.
 
 ## Delivered in v0.15.0
 
@@ -27,7 +31,7 @@ The [offline first steps](start.md) are drafts. The interface is still in Englis
 
 1. Build one offline message catalog for desktop and human CLI output. Start with setup, recovery and the difference between review and approval. Use system language with an explicit override, native names and a consistent way back to English. Keep identifiers, commands, JSON keys and machine values stable.
 2. Test actual font coverage, shaping, bidirectional text, plural forms, screen readers and expanded text on every platform. Isolate paths, amounts and hashes from translated text. Test mixed scripts, including Arabic with a repository ID. Never silently replace a missing warning with blank text.
-3. Invite speaker review, including for ʻōlelo Hawaiʻi and Latin. Seek Diné Bizaad guidance from speakers and respect terminology and community preferences. Welcome historical and constructed language projects such as Old Norse and Klingon. Mark draft coverage per screen. Require review of safety and consent wording before advertising a complete translation.
+3. Invite speaker review, including for ʻōlelo Hawaiʻi and Latin. Seek Diné Bizaad guidance from speakers and respect terminology and community preferences. Welcome historical and constructed language projects such as Old Norse and Klingon. Mark draft coverage per screen. Ship tested drafts as they become useful. Track terminology and consent wording checks separately from optional speaker feedback.
 4. Keep translated help available on disk. Check model capability separately with an owner-chosen task in each needed language. An English-only drill cannot establish multilingual readiness.
 
 ## Optional model news and recommendations

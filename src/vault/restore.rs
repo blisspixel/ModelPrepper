@@ -13,6 +13,9 @@ use std::{
 
 use super::seal::BUNDLE_NAME;
 
+mod tools;
+pub use tools::{ToolRestore, restore_tools};
+
 pub const PROVENANCE_LOCAL_BASELINE: &str = "local-baseline";
 pub const PROVENANCE_UNRECORDED: &str = "sealed bundle (provenance unrecorded)";
 
@@ -677,6 +680,18 @@ pub fn keep_tools(
     name: &str,
     confirmation: Option<&str>,
 ) -> Result<ToolReceipt> {
+    let repo = tool_repo(name)?;
+    let prepared = prepare_baseline(
+        config,
+        source,
+        repo,
+        BaselineKind::Tools,
+        &config.storage.default_volume,
+    )?;
+    tool_receipt(config, prepared, confirmation)
+}
+
+fn tool_repo(name: &str) -> Result<String> {
     let repo = format!("local-tools/{name}");
     if !name
         .as_bytes()
@@ -690,13 +705,20 @@ pub fn keep_tools(
             "Choose a portable name of up to 96 ASCII characters. Start with a letter or digit and use only letters, digits, dots, hyphens and underscores.",
         ));
     }
-    let prepared = prepare_baseline(
-        config,
-        source,
-        repo,
-        BaselineKind::Tools,
-        &config.storage.default_volume,
-    )?;
+    Ok(repo)
+}
+
+fn tool_revision(files: &[ManifestFile]) -> Result<String> {
+    let identity = serde_json::to_vec(&("modelprepper.tools.v1", files))
+        .map_err(|error| Error::new("output_failed", error.to_string()))?;
+    Ok(digest(&identity)[..40].to_owned())
+}
+
+fn tool_receipt(
+    config: &Config,
+    prepared: PreparedBaseline,
+    confirmation: Option<&str>,
+) -> Result<ToolReceipt> {
     let preview = digest(
         &serde_json::to_vec(&(
             "modelprepper.keep-tools.v1",
@@ -867,11 +889,7 @@ fn prepare_baseline(
     files.sort_by(|left, right| left.path.cmp(&right.path));
     let revision = match kind {
         BaselineKind::Import(revision) => revision.to_owned(),
-        BaselineKind::Tools => {
-            let identity = serde_json::to_vec(&("modelprepper.tools.v1", &files))
-                .map_err(|error| Error::new("output_failed", error.to_string()))?;
-            digest(&identity)[..40].to_owned()
-        }
+        BaselineKind::Tools => tool_revision(&files)?,
     };
     let plan_id = baseline_id(&repo, &revision, &files)?;
     let size = files

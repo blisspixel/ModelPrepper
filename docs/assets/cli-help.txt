@@ -33,6 +33,10 @@ Review a source:
 Local copies:
   verify-local    Hash a local folder against a resolved commit. Reads only;
                   nothing is copied
+  tool-guide      Read offline checklists for running, using or modifying local
+                  models
+  restore-tools   Preview a verified tool set. Confirm to restore it to a new
+                  folder
   keep-tools      Preview a local folder of runtime archives and tools. Confirm
                   to keep its bytes
   inspect-gguf    Inspect GGUF structure in a saved bundle offline, without

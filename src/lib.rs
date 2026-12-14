@@ -22,6 +22,7 @@ mod readiness;
 mod runtime;
 pub mod schedule;
 pub mod settings;
+pub mod tool_guide;
 pub mod transfer;
 pub mod update;
 pub mod validation;

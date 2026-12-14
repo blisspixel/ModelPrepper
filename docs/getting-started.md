@@ -119,6 +119,8 @@ The review keeps only the named files plus the repository's license and notice f
 
 ## Keep tools offline
 
+See [six months with unreliable internet](offline-tools.md) for a local agent, coding environment or model editing setup. Run `modelprepper tool-guide` to read the checklists with no network or vault.
+
 A model can outlast the software needed to use it. Start with a task you depend on, such as transcribing a recording on a laptop, and save the pieces needed to repeat it.
 
 1. Collect the exact runtime archive or installer for your operating system and processor, required libraries, offline installation instructions and a small example with an expected result. Keep license terms, original source URLs, release identifiers, trusted checksums and verification material. Test that the installer works without a download. Preserve archives intact because copying unpacked files does not preserve executable bits or symlinks.
@@ -130,7 +132,14 @@ modelprepper keep-tools --path "/path/to/prepared-folder" --name text-runtime-li
 ```
 
 4. Keep the returned plan ID with your model notes. Use `verify-sealed --plan PLAN_ID` for file integrity. The local label is independent of any publisher claim. Confirm the publisher separately before installing anything.
-5. Restore to a clean environment with networking off. [Run the example](validation-drills.md#offline-task-and-restore) and record the outcome, runtime version and model revision. Repeat after changing either.
+5. Choose an existing absolute parent outside the vault, staging and catalog. Preview the restore, then repeat with the new confirmation digest. Replace all three placeholders with your values.
+
+```sh
+modelprepper restore-tools --plan PLAN_ID --parent "/absolute/restore-area"
+modelprepper restore-tools --plan PLAN_ID --parent "/absolute/restore-area" --confirm RESTORE_DIGEST
+```
+
+6. Only use a folder after a successful restore. If interrupted, leave the incomplete folder alone and preview with a different parent. Check the publisher before installing. Start a clean environment with networking off. [Run the example](validation-drills.md#offline-task-and-restore) and record the outcome, runtime version and model revision. Repeat after changing either.
 
 Keep a second location for anything irreplaceable if you can. A disconnected drive elsewhere can protect against a lost machine. Two folders on one disk share the same failure risk. Keep a separate private catalog snapshot and configuration. A mirror is a possible source, and it can disappear too. Check rights before sharing anything. ModelPrepper does not seed or publish files.
 

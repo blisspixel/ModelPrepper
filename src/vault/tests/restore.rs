@@ -2378,3 +2378,173 @@ fn too_many_tool_files_are_refused_before_publishing() {
     );
     assert!(!config.volumes[0].path.join(".modelprepper-adopt").exists());
 }
+
+fn restore_fixture() -> (tempfile::TempDir, Config, ToolReceipt, PathBuf) {
+    let (dir, config, stage) = setup();
+    let source = stage.with_file_name("tools");
+    let parent = stage.with_file_name("exports");
+    fs::create_dir_all(source.join("bin")).unwrap();
+    fs::create_dir(&parent).unwrap();
+    fs::write(source.join("bin/runner"), b"runner").unwrap();
+    fs::write(source.join("README"), b"notes").unwrap();
+    let preview = keep_tools(&config, &source, "runtime", None).unwrap();
+    let saved = keep_tools(&config, &source, "runtime", Some(&preview.preview)).unwrap();
+    (dir, config, saved, parent)
+}
+
+#[test]
+fn restore_tools_rechecks_the_original_and_writes_only_the_selected_payload() {
+    let (_dir, config, kit, parent) = restore_fixture();
+    let restore = |token| restore_tools(&config, &kit.plan_id, &parent, token);
+    let plan = restore(None).unwrap();
+    assert!(!plan.restored && !plan.transfer_authorized);
+    assert_eq!(plan.repo_id, kit.repo_id);
+    assert_eq!(plan.source, kit.destination);
+    assert_eq!(plan.files, kit.files);
+    assert_eq!(plan.size_bytes, 11);
+    assert_eq!(plan.provenance, PROVENANCE_LOCAL_BASELINE);
+    assert_eq!(
+        plan.destination,
+        parent.join(format!("runtime-{}", &kit.plan_id[..12]))
+    );
+    assert!(!plan.destination.exists());
+    let token = Some(plan.preview.as_str());
+    failure(restore(Some("invalid")), "tool_preview_changed");
+    let binary = plan.source.join("bin/runner");
+    fs::write(&binary, b"CHANGE").unwrap();
+    failure(restore(None), "hash_mismatch");
+    failure(restore(token), "hash_mismatch");
+    assert!(!plan.destination.exists());
+    fs::write(&binary, b"runner").unwrap();
+    let saved = restore(token).unwrap();
+    assert!(saved.restored && !saved.transfer_authorized);
+    assert_eq!(plan.preview, saved.preview);
+    assert_eq!(fs::read(binary).unwrap(), b"runner");
+    assert_eq!(
+        fs::read(saved.destination.join("bin/runner")).unwrap(),
+        b"runner"
+    );
+    assert_eq!(
+        fs::read(saved.destination.join("README")).unwrap(),
+        b"notes"
+    );
+    assert!(!saved.destination.join(BUNDLE_NAME).exists());
+    assert_eq!(collect_files(&saved.destination).unwrap(), saved.files);
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM replicas"), 0);
+    fs::write(saved.destination.join("README"), b"mine").unwrap();
+    failure(restore(token), "destination_conflict");
+    assert_eq!(fs::read(saved.destination.join("README")).unwrap(), b"mine");
+}
+
+#[test]
+fn restore_tools_rejects_unsafe_or_changed_parents_and_checks_the_shared_reserve() {
+    let (_dir, mut config, kit, parent) = restore_fixture();
+    let plan = restore_tools(&config, &kit.plan_id, &parent, None).unwrap();
+    let confirm = |p: &Path| restore_tools(&config, &kit.plan_id, p, Some(&plan.preview));
+    failure(confirm(Path::new("relative")), "invalid_restore_parent");
+    failure(confirm(&parent.join("absent")), "invalid_restore_parent");
+    // Joining onto a Windows verbatim path resolves ".." before validation.
+    // Supply the same literal input a user would type on every platform.
+    let mut traversal = parent.as_os_str().to_owned();
+    traversal.push(std::path::MAIN_SEPARATOR_STR);
+    traversal.push("..");
+    assert!(Path::new(&traversal).ends_with(".."));
+    failure(confirm(Path::new(&traversal)), "invalid_restore_parent");
+    failure(confirm(parent.parent().unwrap()), "overlapping_vault_paths");
+    failure(confirm(&config.catalog_path), "overlapping_vault_paths");
+    failure(confirm(&config.volumes[0].path), "overlapping_vault_paths");
+    fs::create_dir_all(config.stage_dir()).unwrap();
+    failure(confirm(&config.stage_dir()), "invalid_restore_parent");
+    let other = parent.with_file_name("other exports");
+    fs::create_dir(&other).unwrap();
+    failure(confirm(&other), "tool_preview_changed");
+    #[cfg(unix)]
+    {
+        let alias = parent.with_file_name("alias");
+        std::os::unix::fs::symlink(&parent, &alias).unwrap();
+        failure(confirm(&alias), "unsafe_vault_path");
+        std::os::unix::fs::symlink(&other, &plan.destination).unwrap();
+        failure(confirm(&parent), "unsafe_vault_path");
+        fs::remove_file(&plan.destination).unwrap();
+        assert!(fs::read_dir(&other).unwrap().next().is_none());
+    }
+    fs::rename(&parent, parent.with_file_name("original")).unwrap();
+    fs::create_dir(&parent).unwrap();
+    failure(confirm(&parent), "tool_preview_changed");
+    config.storage.min_free_bytes = crate::settings::UNLIMITED;
+    failure(
+        restore_tools(&config, &kit.plan_id, &parent, None),
+        "insufficient_space",
+    );
+    assert!(!plan.destination.exists());
+}
+
+#[test]
+fn interrupted_restore_leaves_new_and_unrelated_files_untouched() {
+    let (_dir, config, kit, parent) = restore_fixture();
+    let plan = restore_tools(&config, &kit.plan_id, &parent, None).unwrap();
+    let result = tools::restore_with(
+        &config,
+        &kit.plan_id,
+        &parent,
+        Some(&plan.preview),
+        |root| {
+            if root.join("README").exists() {
+                fs::create_dir(root.join("bin")).unwrap();
+                fs::write(root.join("bin/runner"), b"mine").unwrap();
+            }
+            Ok(())
+        },
+    );
+    failure(result, "tool_restore_incomplete");
+    assert_eq!(fs::read(plan.destination.join("README")).unwrap(), b"notes");
+    assert_eq!(
+        fs::read(plan.destination.join("bin/runner")).unwrap(),
+        b"mine"
+    );
+    failure(
+        restore_tools(&config, &kit.plan_id, &parent, Some(&plan.preview)),
+        "destination_conflict",
+    );
+    assert_eq!(
+        fs::read(plan.destination.join("bin/runner")).unwrap(),
+        b"mine"
+    );
+}
+
+#[test]
+fn restore_tools_refuses_normal_baselines_and_never_silently_switches_to_a_replica() {
+    let (_dir, config, kit, parent) = restore_fixture();
+    for repo in ["example/model", "local-tools/pretend"] {
+        let ordinary = import_baseline(&config, &kit.source, repo, REVISION, "primary").unwrap();
+        failure(
+            restore_tools(&config, &ordinary.plan_id, &parent, None),
+            "not_tool_bundle",
+        );
+    }
+    let plan = restore_tools(&config, &kit.plan_id, &parent, None).unwrap();
+    replica(&config, &kit.plan_id, "backup").unwrap();
+    let marker = config.volumes[0].path.join(crate::vault::MARKER);
+    fs::remove_file(marker).unwrap();
+    failure(
+        restore_tools(&config, &kit.plan_id, &parent, Some(&plan.preview)),
+        "volume_unavailable",
+    );
+    assert!(!plan.destination.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_tools_rejects_linked_source_after_preview() {
+    let (_dir, config, kit, parent) = restore_fixture();
+    let plan = restore_tools(&config, &kit.plan_id, &parent, None).unwrap();
+    let bin = plan.source.join("bin");
+    fs::rename(&bin, plan.source.join("old")).unwrap();
+    std::os::unix::fs::symlink(kit.source.join("bin"), &bin).unwrap();
+    failure(
+        restore_tools(&config, &kit.plan_id, &parent, Some(&plan.preview)),
+        "unsafe_path",
+    );
+    assert!(!plan.destination.exists());
+}

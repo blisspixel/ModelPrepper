@@ -17,7 +17,7 @@ Use the Rust library for state, validation and permissions. A different client m
 | Operation | CLI and JSON today | Desktop today |
 | --- | --- | --- |
 | Local overview | `status`, `status --json` and `alerts` | Library, Refresh and Source events |
-| Local tool archives | `keep-tools`, then confirm the preview | Library, Keep tools offline, Review files, Copy listed files |
+| Local tool archives | `tool-guide`, `keep-tools` and `restore-tools` with separate copy confirmations | Library, Keep tools offline and Restore tools with a separate preview for each copy |
 | GGUF structure | `inspect-gguf --bundle DIRECTORY` | Verify the copy and select Inspect GGUF |
 | Budget and frequency | `settings` and `settings set` | Settings, Review change, Confirm and save |
 | Inspect and keep | `add`, `propose`, `decide` and `fetch` | Add model, Saved reviews and explicit actions |

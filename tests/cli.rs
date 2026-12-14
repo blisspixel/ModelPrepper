@@ -1562,3 +1562,89 @@ fn setup_in_a_small_terminal_keeps_the_budget_and_next_step_intact() {
     assert!(!piped.status.success());
     assert!(!String::from_utf8_lossy(&piped.stdout).contains("setup_preview"));
 }
+
+#[test]
+fn tool_guides_work_without_a_vault_and_tool_restore_requires_its_own_preview() {
+    let dir = TempDir::new().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let config = root.join("config.toml");
+    let cfg = config.to_str().unwrap();
+    let text = |args: &[&str]| {
+        let cli = Cli::try_parse_from(std::iter::once("modelprepper").chain(args.iter().copied()))
+            .unwrap();
+        let CommandOutput::Text { body, ok } = execute_in(
+            cli,
+            View {
+                text: true,
+                columns: 32,
+                ..View::piped()
+            },
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert!(ok);
+        body
+    };
+    let json = |args: &[&str]| -> serde_json::Value {
+        let out = binary(args);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let all = json(&["tool-guide", "--json"]);
+    assert_eq!(all["network_contact"], false);
+    assert_eq!(all["guides"].as_array().unwrap().len(), 5);
+    for topic in ["run", "agent", "coding", "modify", "recover"] {
+        let only = json(&["tool-guide", topic]);
+        assert_eq!(only["guides"].as_array().unwrap().len(), 1);
+        let guide = &only["guides"][0];
+        assert_eq!(guide["id"], topic);
+        let rendered = text(&["tool-guide", topic]);
+        for key in ["test", "fallback"] {
+            assert!(rendered.contains(guide[key].as_str().unwrap()));
+        }
+    }
+    assert!(!binary(&["tool-guide", "unknown"]).status.success());
+    let source = root.join("runtime");
+    let parent = root.join("restored files");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&parent).unwrap();
+    fs::write(source.join("README.txt"), b"test").unwrap();
+    let mut config_data = modelprepper::Config::default_for("catalog".into(), "models".into());
+    config_data.storage.min_free_bytes = 1_000_000;
+    fs::write(&config, toml::to_string(&config_data).unwrap()).unwrap();
+    json(&["init", "--config", cfg]);
+    let mut keep = vec![
+        "keep-tools",
+        "--config",
+        cfg,
+        "--name",
+        "local-agent",
+        "--path",
+        source.to_str().unwrap(),
+    ];
+    let preview = json(&keep);
+    assert!(text(&keep).contains(source.to_str().unwrap()));
+    keep.extend(["--confirm", preview["preview"].as_str().unwrap()]);
+    let kept = json(&keep);
+    assert!(text(&keep).contains("restore-tools"));
+    fs::remove_file(source.join("README.txt")).unwrap();
+    let mut restore = vec![
+        "restore-tools",
+        "--config",
+        cfg,
+        "--plan",
+        kept["plan_id"].as_str().unwrap(),
+        "--parent",
+        parent.to_str().unwrap(),
+    ];
+    let proposed = json(&restore);
+    let output = std::path::Path::new(proposed["destination"].as_str().unwrap());
+    assert_ne!(preview["preview"], proposed["preview"]);
+    assert!(text(&restore).contains(output.to_str().unwrap()));
+    assert!(!output.exists());
+    restore.extend(["--confirm", proposed["preview"].as_str().unwrap()]);
+    assert!(text(&restore).contains("Tool files restored"));
+    assert_eq!(fs::read(output.join("README.txt")).unwrap(), b"test");
+    assert!(!binary(&restore).status.success());
+}
