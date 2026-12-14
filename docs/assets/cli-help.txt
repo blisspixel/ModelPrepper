@@ -7,6 +7,8 @@ Setup:
   config          Create or check a vault configuration file
   init            Initialize the local catalog and adopt empty storage
                   directories
+  add-volume      Register an existing empty backup folder. Preview before
+                  confirming
   catalog-backup  Save a consistent, standalone SQLite copy of the private
                   catalog
   status          Inspect catalog, preserved copies, and disk identities offline

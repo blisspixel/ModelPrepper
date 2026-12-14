@@ -621,6 +621,13 @@ pub fn set(config_path: &Path, name: &str, raw: &str) -> Result<SettingChange> {
         }
     }
     let policy_changed = before.canonical_bytes()? != after.canonical_bytes()?;
+    let _writer = crate::vault::lock_settings(&before, config_path)?;
+    if crate::cli::read_text(config_path)? != text {
+        return Err(Error::new(
+            "config_changed",
+            "Configuration changed. Read the settings again before saving.",
+        ));
+    }
     write_atomically(config_path, updated.as_bytes())?;
     Ok(SettingChange {
         schema_version: 1,
@@ -727,7 +734,7 @@ fn trailing_comment(after_eq: &str) -> String {
     }
 }
 
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let failed = |error: std::io::Error| {
         Error::new(

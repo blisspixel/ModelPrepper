@@ -206,6 +206,65 @@ fn installed_cli_runs_a_first_offline_vault_plan(case: &Case) -> Result<()> {
     Ok(())
 }
 
+fn installed_cli_adds_a_disk_to_an_initialized_vault(case: &Case) -> Result<()> {
+    case.installed()?;
+    let config = "vault.toml";
+    case.cli(&[
+        "setup",
+        "--config",
+        config,
+        "--root",
+        "vault",
+        "--budget",
+        "10MB",
+        "--reserve",
+        "1MB",
+        "--yes",
+    ])?;
+    let folder = case.root.join("backup disk");
+    fs::create_dir(&folder).map_err(io("backup disk"))?;
+    let path = folder.to_str().ok_or("backup path")?;
+    let args = [
+        "add-volume",
+        "--config",
+        config,
+        "--label",
+        "spare",
+        "--path",
+        path,
+    ];
+    let before = read(&case.root.join(config))?;
+    let preview = case.cli(&args)?;
+    ensure!(
+        preview["status"] == "volume_preview" && preview["transfer_authorized"] == false,
+        "{preview}"
+    );
+    ensure!(read(&case.root.join(config))? == before);
+    ensure!(
+        fs::read_dir(&folder)
+            .map_err(io("backup disk"))?
+            .next()
+            .is_none()
+    );
+    let mut confirm = args.to_vec();
+    confirm.extend([
+        "--confirm",
+        preview["confirmation"].as_str().ok_or("no confirmation")?,
+    ]);
+    let registered = case.cli(&confirm)?;
+    ensure!(registered["status"] == "volume_registered", "{registered}");
+    ensure!(!case.raw(&confirm)?.ok());
+    let status = case.cli(&["status", "--config", config])?;
+    ensure!(
+        status["vault_id"] == preview["vault_id"]
+            && status["volumes"][1]["label"] == "spare"
+            && status["volumes"][1]["state"] == "mounted",
+        "{status}"
+    );
+    ensure!(status["replicas"] == serde_json::json!([]), "{status}");
+    Ok(())
+}
+
 fn installed_cli_recovers_from_the_backup_volume_alone(case: &Case) -> Result<()> {
     case.installed()?;
     let config = "vault.toml";
@@ -586,7 +645,11 @@ fn destination_file_collision_does_not_replace_user_data(case: &Case) -> Result<
 
 type Test = fn(&Case) -> Result<()>;
 
-const TESTS: [(&str, Test); 12] = [
+const TESTS: [(&str, Test); 13] = [
+    (
+        "installed_cli_adds_a_disk_to_an_initialized_vault",
+        installed_cli_adds_a_disk_to_an_initialized_vault,
+    ),
     (
         "installs_and_upgrades_without_touching_configuration",
         installs_and_upgrades_without_touching_configuration,

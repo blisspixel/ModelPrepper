@@ -69,6 +69,8 @@ struct Forms {
     backup: String,
     backup_root: String,
     local: String,
+    disk_label: String,
+    disk_folder: String,
 }
 
 #[derive(Default)]
@@ -79,6 +81,7 @@ enum Page {
     Report(Box<Report>),
     Confirm(Box<Reviewed>, Operation),
     Reopen(String, Operation),
+    Disk(String),
     Backup(String),
     Local(Box<Reviewed>),
     RetryLocal(String),
@@ -128,6 +131,7 @@ impl Desktop {
             Job::Replica(_) => "Copying and verifying the second copy. Keep both disks connected.",
             Job::CheckLocal(..) => "Checking the folder against the saved review",
             Job::CopyLocal(_) => "Rechecking and copying matching files into the vault",
+            Job::Register(_) => "Registering the backup disk",
             Job::Backup { .. } => "Saving and checking the catalog backup",
             Job::Recover(_) => {
                 "Rebuilding catalog records and checking file hashes. Keep every disk connected."
@@ -296,6 +300,8 @@ impl Desktop {
                 if ui.button("Switch vault").clicked() {
                     self.in_vault = false;
                     self.opening = true;
+                    self.forms.disk_label.clear();
+                    self.forms.disk_folder.clear();
                     self.forms.backup.clear();
                     self.forms.local.clear();
                     self.forms.backup_root.clear();
@@ -332,6 +338,7 @@ impl Desktop {
                     submit = Some(Job::Show(plan.clone()));
                 }
             }
+            Page::Disk(id) => pages::disk(ui, id, &mut self.forms, &mut submit),
             Page::Backup(id) => pages::backup(ui, id, &mut self.forms.backup, &mut submit),
             Page::Local(review) => {
                 if ui.button("Back to review").clicked() {
@@ -399,6 +406,15 @@ impl Desktop {
                             self.navigate(Page::Reopen(p.plan_id.clone(), op));
                             submit = Some(Job::Act(p, op));
                         }
+                    }
+                }
+                Proceed::Disk(id) => self.navigate(Page::Disk(id)),
+                Proceed::Register => {
+                    if let Page::Report(report) = std::mem::take(&mut self.page)
+                        && let Report::Volume(plan) = *report
+                    {
+                        self.navigate(Page::Disk(plan.vault_id.clone()));
+                        submit = Some(Job::Register(plan));
                     }
                 }
                 Proceed::Backup(id) => self.navigate(Page::Backup(id)),
@@ -482,6 +498,7 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
         }
         Report::Recovery(preview) => recovery::confirm(ui, preview, go),
         Report::Rebuilt(report) => recovery::result(ui, report, submit, go),
+        Report::Volume(plan) => pages::registration(ui, plan, submit, go),
         Report::Backup(receipt) => {
             title(ui, "Catalog backup saved");
             note(
@@ -621,6 +638,8 @@ fn report_page(ui: &mut Ui, report: &Report, submit: &mut Option<Job>, go: &mut 
 }
 
 enum Proceed {
+    Disk(String),
+    Register,
     Recover,
     Local,
     CheckLocal,

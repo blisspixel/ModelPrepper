@@ -50,7 +50,7 @@ pub enum ColorMode {
     Never,
 }
 
-const MAX_INPUT_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_INPUT_BYTES: u64 = 2 * 1024 * 1024;
 
 const AFTER_HELP: &str = "\
 First run:
@@ -150,6 +150,21 @@ pub enum SetupCommand {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
+    },
+    /// Register an existing empty backup folder. Preview before confirming.
+    AddVolume {
+        /// Config of an initialized vault.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Unique disk label for replica commands.
+        #[arg(long)]
+        label: String,
+        /// Absolute path to the empty folder on the mounted disk.
+        #[arg(long)]
+        path: PathBuf,
+        /// Confirmation digest printed by the preview.
+        #[arg(long)]
+        confirm: Option<String>,
     },
     /// Save a consistent, standalone SQLite copy of the private catalog.
     CatalogBackup {
@@ -817,6 +832,17 @@ pub(crate) fn execute_with(
             let status = crate::vault::initialize(&located)?;
             show(&view, &status, true, |status| {
                 crate::present::render_status(status, view.color, view.columns)
+            })
+        }
+        Command::Setup(SetupCommand::AddVolume {
+            config,
+            label,
+            path,
+            confirm,
+        }) => {
+            let report = crate::vault::register_volume(&config, &label, &path, confirm.as_deref())?;
+            show(&view, &report, true, |r| {
+                crate::present::render_registration(r, view.color, view.columns)
             })
         }
         Command::Setup(SetupCommand::CatalogBackup { config, output }) => {

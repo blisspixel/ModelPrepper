@@ -1289,3 +1289,25 @@ fn killed_fetch_reuses_charge_and_recovers_published_bytes_offline() {
 #[cfg(target_os = "linux")]
 #[path = "workspace.rs"]
 mod workspace;
+
+#[test]
+fn adding_a_backup_volume_keeps_the_approved_selection_and_policy() {
+    let (_dir, config, stage) = setup();
+    let parent = stage.parent().unwrap();
+    let path = parent.join("config.toml");
+    fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    let id = granted(&config).plan_id;
+    let backup = parent.join("backup");
+    fs::create_dir(&backup).unwrap();
+    let preview = crate::vault::register_volume(&path, "offsite", &backup, None).unwrap();
+    crate::vault::register_volume(&path, "offsite", &backup, Some(&preview.confirmation)).unwrap();
+    let updated = Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        updated.canonical_bytes().unwrap(),
+        config.canonical_bytes().unwrap()
+    );
+    grant::current_grant_with(&updated, &id, kernel()).unwrap();
+    let status = crate::vault::status(&updated).unwrap();
+    assert_eq!(status.volumes.len(), 2);
+    assert!(status.replicas.is_empty() && status.preserved.is_empty());
+}

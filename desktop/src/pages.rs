@@ -155,9 +155,14 @@ pub(super) fn library(
             }
         }
     });
-    if ui.button("Back up catalog").clicked() {
-        *go = Some(Proceed::Backup(status.vault_id.clone()));
-    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Back up catalog").clicked() {
+            *go = Some(Proceed::Backup(status.vault_id.clone()));
+        }
+        if ui.button("Add backup disk").clicked() {
+            *go = Some(Proceed::Disk(status.vault_id.clone()));
+        }
+    });
     for repo in &status.unknown_upstream_history {
         warning(
             ui,
@@ -255,5 +260,99 @@ pub(super) fn backup(ui: &mut Ui, id: &str, path: &mut String, submit: &mut Opti
     });
     if ui.button("Cancel and reload library").clicked() {
         *submit = Some(Job::Open);
+    }
+}
+
+pub(super) fn disk(ui: &mut Ui, id: &str, f: &mut Forms, submit: &mut Option<Job>) {
+    title(ui, "Add a backup disk");
+    note(
+        ui,
+        "Connect a separate disk and create an empty folder on it. Back up the catalog and configuration first. Pause any scheduled jobs while setting up the disk.",
+    );
+    card(ui, |ui| {
+        row(ui, "Vault", id);
+        input(ui, "Disk name", &mut f.disk_label, "For example, offsite");
+        input(
+            ui,
+            "Empty folder",
+            &mut f.disk_folder,
+            "Full path including the drive or root folder",
+        );
+        note(
+            ui,
+            "Choose a folder outside the catalog, downloads and existing model folders. No models will be copied until you choose them.",
+        );
+        if action(ui, "Preview backup disk") {
+            *submit = Some(Job::PreviewVolume {
+                vault_id: id.into(),
+                label: f.disk_label.clone(),
+                folder: f.disk_folder.as_str().into(),
+            });
+        }
+    });
+    if ui.button("Cancel and reload library").clicked() {
+        *submit = Some(Job::Open);
+    }
+}
+
+pub(super) fn registration(
+    ui: &mut Ui,
+    plan: &vault::VolumeRegistration,
+    submit: &mut Option<Job>,
+    go: &mut Option<Proceed>,
+) {
+    let preview = plan.status == "volume_preview";
+    title(
+        ui,
+        if preview {
+            "Check the backup disk"
+        } else {
+            "Backup disk registered"
+        },
+    );
+    card(ui, |ui| {
+        row(ui, "Vault", &plan.vault_id);
+        row(ui, "Disk name", &plan.label);
+        row(ui, "Folder", &plan.path.display().to_string());
+        row(ui, "Configuration", &plan.config.display().to_string());
+        row(ui, "Free space", &bytes(plan.available_bytes));
+        row(ui, "Keep free", &bytes(plan.reserve_bytes));
+        if !plan.shared_with.is_empty() {
+            warning(
+                ui,
+                &format!(
+                    "Shares a filesystem with {}. A single disk failure could lose both copies.",
+                    plan.shared_with.join(", ")
+                ),
+            );
+        }
+        if plan.available_bytes <= plan.reserve_bytes {
+            warning(
+                ui,
+                "There is no space for a model after the free-space reserve.",
+            );
+        }
+    });
+    if preview {
+        note(
+            ui,
+            "Check that the intended disk is mounted. Registration writes a disk marker and updates this configuration and catalog. Your models and approvals stay unchanged.",
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Edit disk").clicked() {
+                *go = Some(Proceed::Disk(plan.vault_id.clone()));
+            }
+            if action(ui, "Register backup disk") {
+                *go = Some(Proceed::Register);
+            }
+        });
+    } else {
+        note(
+            ui,
+            "Save the updated configuration and a new private catalog backup together. To keep a second model copy, choose Check original for a second copy in Library.",
+        );
+        if action(ui, "View library") {
+            *submit = Some(Job::Open);
+        }
     }
 }

@@ -1116,6 +1116,50 @@ pub fn render_replica(replica: &crate::vault::Replica, color: bool, columns: usi
     .join("\n")
 }
 
+pub fn render_registration(
+    r: &crate::vault::VolumeRegistration,
+    color: bool,
+    columns: usize,
+) -> String {
+    let preview = r.status == "volume_preview";
+    let mut lines = vec![
+        verdict(
+            color,
+            columns,
+            if preview { CYAN } else { GREEN },
+            if preview { "preview" } else { "registered" },
+            "  backup volume",
+        ),
+        field(columns, "label", &r.label),
+        format!("  vault  {}", r.vault_id),
+        format!(
+            "  config  {}",
+            sanitize_terminal(&r.config.display().to_string())
+        ),
+        format!(
+            "  folder  {}",
+            sanitize_terminal(&r.path.display().to_string())
+        ),
+        field(columns, "free", &human_pair(r.available_bytes)),
+        field(columns, "reserve", &human_pair(r.reserve_bytes)),
+    ];
+    if !r.shared_with.is_empty() {
+        lines.push(format!(
+            "  Shared filesystem with {}. Copies can fail together.",
+            sanitize_terminal(&r.shared_with.join(", "))
+        ));
+    }
+    lines.push("  No models copied or downloads approved.".into());
+    if preview {
+        lines.push("  Check the mounted disk. Repeat the command with".into());
+        lines.push(format!("  --confirm {}", r.confirmation));
+    } else {
+        lines.push("  Save the updated config and a fresh catalog backup.".into());
+        lines.push(format!("  Use replica with --volume {}", r.label));
+    }
+    lines.join("\n")
+}
+
 pub fn render_catalog_backup(
     backup: &crate::vault::CatalogBackup,
     color: bool,

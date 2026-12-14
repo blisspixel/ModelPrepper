@@ -162,6 +162,16 @@ cargo run --locked --release -- readiness --recipe examples/recipe.json --path e
 
 The recipe is local JSON. The directory is the retained files. A missing directory is reported and is not created. The report keeps integrity, capability closure, rights, and readiness separate. Matching small files still leave readiness `untested` until a real network-disabled drill is recorded. A package name or URL is not a retained runtime. Ordinary preflight leaves a retained runtime larger than 2 MiB `unverified`. Use `--full-hash` to hash it. A present runtime that does not match its declared bytes is `damaged`. Neither is called missing. See [preservation](preservation.md).
 
+## Add a disk to an existing vault
+
+Save the configuration and a [catalog backup](installation.md#before-upgrading). Pause scheduled jobs. Mount the intended disk and create an empty folder on it. Replace the path below with its absolute path.
+
+```text
+modelprepper add-volume --config config.local.toml --label backup --path /mnt/second/models
+```
+
+Check the vault and destination. Two folders on one filesystem can fail together. Repeat the command with `--confirm` and the full digest printed by the preview. If anything changed, preview again. Check `modelprepper status --config config.local.toml` and save the updated configuration alongside a fresh catalog backup. Registration copies no files from your models.
+
 ## Replicas, verification, catalog backup, and offline rebuild
 
 Once a model is in custody (via `adopt`, `fetch`, or `import`), you can copy it to a second configured volume, verify either copy offline, snapshot the private catalog, and rebuild from on-volume bundles if the catalog is lost:
