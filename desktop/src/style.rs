@@ -342,6 +342,7 @@ pub fn section(ui: &mut Ui, text: &str) {
 
 pub enum Pick {
     Folder,
+    Binary,
     Config,
     SaveConfig,
     Snapshot,
@@ -366,6 +367,7 @@ pub fn path_input(ui: &mut Ui, label: &str, value: &mut String, hint: &str, kind
             let dialog = rfd::FileDialog::new().set_title(label);
             let picked = match kind {
                 Pick::Folder => dialog.pick_folder(),
+                Pick::Binary => dialog.pick_file(),
                 Pick::Config => dialog.add_filter("Configuration", &["toml"]).pick_file(),
                 Pick::SaveConfig => dialog.set_file_name("config.toml").save_file(),
                 Pick::Snapshot => dialog.set_file_name("catalog-backup.sqlite3").save_file(),

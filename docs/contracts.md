@@ -231,6 +231,12 @@ With bytes remaining, fetch checks before reserving and again at each segment bo
 
 `alerts` reads unresolved watch events offline. `--fail-on-open` sets `ok` false when the report contains open events. Counts of copies are repository-wide and include other revisions. Recovered gaps are listed separately. A successful new resolution clears earlier access alerts for the corresponding watch. A transport error never establishes loss.
 
+## Scheduler preview
+
+On main, `schedule preview` includes `watch_count`, `download_window_utc` and `window_advice`. The v2 preview digest binds the configuration text read for the preview as well as the generated job. An edit before install requires another preview. A later watch reads the configuration anew. The digest does not authenticate an executable. Desktop uses the same renderer with an explicitly selected CLI and default staging path.
+
+An install failure attempts to restore previous timer file contents or remove newly created files, skipping files observed to have changed since writing. Existing files must be regular UTF-8 text of at most 1 MiB. This recovery is best effort. It cannot undo host commands, guarantee metadata preservation or arbitrate concurrent edits. No preview queries the host scheduler.
+
 ## Local overview
 
 `status --json` keeps the existing status fields and adds `summary`. Counts use catalog rows. An original lacks a backup when no replica row has its plan ID. A replica record is no assurance that the disk is present or the bytes still match. The default volume's recorded payload bytes can be null if measurement fails. The storage limit is per volume.

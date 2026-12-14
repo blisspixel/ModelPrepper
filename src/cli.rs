@@ -1225,14 +1225,14 @@ fn schedule_action(
     };
     let report = match command {
         ScheduleAction::Preview { config, stage } => {
-            crate::schedule::preview(&schedule_plan(&config, stage.as_deref(), &directory)?)?
+            crate::schedule::preview(&schedule_plan(&config, stage.as_deref(), &directory, None)?)?
         }
         ScheduleAction::Install {
             config,
             stage,
             preview,
         } => crate::schedule::install(
-            &schedule_plan(&config, stage.as_deref(), &directory)?,
+            &schedule_plan(&config, stage.as_deref(), &directory, None)?,
             &preview,
             runner,
         )?,
@@ -1245,12 +1245,40 @@ fn schedule_action(
     })
 }
 
+/// Render the timer for a user-selected CLI without executing it or touching the scheduler.
+pub fn preview_schedule(config: &Path, binary: &Path) -> Result<crate::schedule::ScheduleReport> {
+    let invalid = || {
+        Error::new(
+            "schedule_unreadable",
+            "Choose an absolute path to an installed ModelPrepper CLI executable.",
+        )
+    };
+    if !binary.is_absolute() {
+        return Err(invalid());
+    }
+    let meta = std::fs::metadata(binary).map_err(|_| invalid())?;
+    if !meta.is_file() {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(invalid());
+        }
+    }
+    let directory = default_unit_dir(crate::schedule::current_host())?;
+    crate::schedule::preview(&schedule_plan(config, None, &directory, Some(binary))?)
+}
+
 fn schedule_plan(
     config: &Path,
     stage: Option<&Path>,
     unit_dir: &Path,
+    executable: Option<&Path>,
 ) -> Result<crate::schedule::SchedulePlan> {
-    let located = located_config(config)?;
+    let source = read_text(config)?;
+    let located = crate::vault::locate(&Config::parse(&source)?, config)?;
     let stage = stage.map_or_else(|| located.stage_dir(), Path::to_path_buf);
     let stage = crate::vault::checked_stage(&located, &stage)?;
     let config = std::fs::canonicalize(config)
@@ -1259,7 +1287,8 @@ fn schedule_plan(
         .parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| Error::new("schedule_unreadable", "config has no parent directory"))?;
-    let binary = std::env::current_exe()
+    let binary = executable
+        .map_or_else(std::env::current_exe, |p| Ok(p.to_path_buf()))
         .map_err(|error| Error::new("schedule_unreadable", error.to_string()))?;
     let binary = std::fs::canonicalize(&binary).unwrap_or(binary);
     Ok(crate::schedule::SchedulePlan {
@@ -1271,6 +1300,9 @@ fn schedule_plan(
         unit_dir: unit_dir.to_path_buf(),
         uid: schedule_uid(),
         frequency: crate::schedule::Frequency::parse(&located.schedule.frequency)?,
+        download_window_utc: located.schedule.download_window_utc,
+        watch_count: located.watches.len(),
+        config_digest: crate::plan::digest(source.as_bytes()),
     })
 }
 

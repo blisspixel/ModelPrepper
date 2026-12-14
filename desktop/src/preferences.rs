@@ -1,7 +1,9 @@
 //! Edit one library preference at a time. Disk and catalog work stays on the worker.
-use super::{Job, action, card, note, row, section, title, warning};
+use super::{Job, Pick, action, card, note, path_input, row, section, title, warning};
 use eframe::egui::{TextEdit, Ui, vec2};
-use modelprepper::{Config, Error, Result, cli, plan::digest, settings, vault};
+use modelprepper::{
+    Config, Error, Result, cli, plan::digest, schedule::ScheduleReport, settings, vault,
+};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -18,7 +20,15 @@ pub struct Settings {
     snapshot: Snapshot,
     fields: Vec<Field>,
     edit: RefCell<Option<Edit>>,
+    schedule: RefCell<SchedulePreview>,
     receipt: Option<String>,
+}
+
+#[derive(Default)]
+struct SchedulePreview {
+    expanded: bool,
+    binary: String,
+    report: Option<ScheduleReport>,
 }
 
 struct Field {
@@ -133,8 +143,75 @@ pub fn load(path: &Path) -> Result<Box<Settings>> {
         snapshot,
         fields,
         edit: RefCell::new(None),
+        schedule: RefCell::default(),
         receipt: None,
     }))
+}
+
+pub fn preview(path: &Path, binary: &Path) -> Result<Box<Settings>> {
+    let mut settings = load(path)?;
+    let config = &settings.snapshot.path;
+    let report = cli::preview_schedule(config, binary)?;
+    if digest(cli::read_text(config)?.as_bytes()) != settings.snapshot.digest {
+        return Err(changed());
+    }
+    *settings.schedule.get_mut() = SchedulePreview {
+        expanded: true,
+        binary: binary.display().to_string(),
+        report: Some(report),
+    };
+    Ok(settings)
+}
+
+fn schedule_panel(ui: &mut Ui, panel: &mut SchedulePreview, submit: &mut Option<Job>) {
+    if !panel.expanded {
+        return;
+    }
+    card(ui, |ui| {
+        section(ui, "DESIRED SCHEDULE");
+        note(
+            ui,
+            "Host timer status is unknown. Preview uses saved settings. It does not run the CLI, install a timer or contact a publisher.",
+        );
+        let before = panel.binary.clone();
+        path_input(
+            ui,
+            "Installed ModelPrepper CLI",
+            &mut panel.binary,
+            "Full path to the CLI",
+            Pick::Binary,
+        );
+        if panel.binary != before {
+            panel.report = None;
+        }
+        let binary = Path::new(&panel.binary);
+        if !panel.binary.is_empty() && !binary.is_absolute() {
+            warning(ui, "Choose the CLI executable or enter its full path.");
+        }
+        ui.add_enabled_ui(binary.is_absolute(), |ui| {
+            if action(ui, "Preview schedule") {
+                *submit = Some(Job::PreviewSchedule(binary.to_path_buf()));
+            }
+        });
+        let Some(report) = &panel.report else { return };
+        ui.separator();
+        row(ui, "Check calendar", &report.calendar);
+        row(ui, "Time zone", &report.timezone);
+        row(ui, "Download hours (UTC)", &report.download_window_utc);
+        row(ui, "Watches", &report.watch_count.to_string());
+        note(ui, &report.window_advice);
+        ui.collapsing("Paths and proposed files", |ui| {
+            if let Some(cli) = report.command.first() {
+                row(ui, "CLI", cli);
+            }
+            row(ui, "Configuration", &report.config);
+            row(ui, "Downloads", &report.stage);
+            row(ui, "Working folder", &report.working_directory);
+            for file in &report.files {
+                row(ui, &file.name, &file.path);
+            }
+        });
+    });
 }
 
 fn validate(key: &str, input: &str) -> Result<String> {
@@ -216,13 +293,27 @@ pub fn save(path: &Path, change: Change) -> Result<Box<Settings>> {
 
 pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
     section(ui, "LIBRARY");
-    title(ui, "Settings");
+    ui.horizontal_wrapped(|ui| {
+        title(ui, "Settings");
+        if settings.edit.borrow().is_none() {
+            let mut panel = settings.schedule.borrow_mut();
+            let label = if panel.expanded {
+                "Hide schedule preview"
+            } else {
+                "Show schedule preview"
+            };
+            if ui.button(label).clicked() {
+                panel.expanded = !panel.expanded;
+            }
+        }
+    });
     note(ui, &settings.snapshot.path.display().to_string());
     let mut editing = settings.edit.borrow_mut();
     let Some(edit) = editing.as_mut() else {
         if let Some(receipt) = &settings.receipt {
             note(ui, receipt);
         }
+        schedule_panel(ui, &mut settings.schedule.borrow_mut(), submit);
         for (index, field) in settings.fields.iter().enumerate() {
             ui.push_id(field.key, |ui| {
                 card(ui, |ui| {
