@@ -691,4 +691,30 @@ fn add_screen_shows_starter_models_and_retention_dry_run_renders_offline() {
             .any(|s| s == "STARTER MODELS (OFFLINE FIT)")
     );
     assert!(add_labels.iter().any(|s| s == "Use"));
+    assert!(
+        add_labels
+            .iter()
+            .any(|s| s == "Search Hugging Face (bounded)")
+    );
+
+    // Linked tools view renders offline.
+    let Report::ToolLinks(links) = run(Job::ToolLinks { verify: false }).unwrap() else {
+        panic!()
+    };
+    app.navigate(Page::Report(Box::new(Report::ToolLinks(links))));
+    let link_labels = frame(&mut app, &ctx, 1190.);
+    assert!(
+        link_labels
+            .iter()
+            .any(|s| s == "Model and tool archive links")
+    );
+    assert!(link_labels.iter().any(|s| s == "Verify on disk"));
+
+    // Settings screen includes the offline language catalog section.
+    let Report::Settings(settings) = run(Job::Settings).unwrap() else {
+        panic!()
+    };
+    app.navigate(Page::Report(Box::new(Report::Settings(settings))));
+    let set_labels = frame(&mut app, &ctx, 1190.);
+    assert!(set_labels.iter().any(|s| s == "Language (offline catalog)"));
 }

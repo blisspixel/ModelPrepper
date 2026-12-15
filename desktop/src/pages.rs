@@ -130,6 +130,46 @@ impl Desktop {
                     select: f.select.trim().into(),
                 });
             }
+            ui.add_space(6.);
+            ui.collapsing("Search Hugging Face (bounded)", |ui| {
+                note(
+                    ui,
+                    "Explicit query only (up to 20 results, 1 page). Never ranks, verifies licenses, or approves downloads.",
+                );
+                input(
+                    ui,
+                    "Keyword (optional)",
+                    &mut f.discover_search,
+                    "For example: qwen, llama, whisper",
+                );
+                input(
+                    ui,
+                    "Tag filter (optional)",
+                    &mut f.discover_filter,
+                    "For example: gguf or safetensors",
+                );
+                let has_term =
+                    !f.discover_search.trim().is_empty() || !f.discover_filter.trim().is_empty();
+                if ui
+                    .add_enabled(has_term, Button::new("Search Hugging Face"))
+                    .on_hover_text("Contact huggingface.co with this bounded query")
+                    .clicked()
+                {
+                    let search = (!f.discover_search.trim().is_empty())
+                        .then(|| f.discover_search.trim().to_owned());
+                    let filter = (!f.discover_filter.trim().is_empty())
+                        .then(|| f.discover_filter.trim().to_owned());
+                    *submit = Some(Job::DiscoverHub(
+                        modelprepper::hub_discovery::DiscoveryQuery {
+                            search,
+                            author: None,
+                            filter,
+                            limit: 20,
+                            max_pages: 1,
+                        },
+                    ));
+                }
+            });
         });
         let starter = self
             .starter
@@ -505,6 +545,17 @@ pub(super) fn library(
                     .clicked()
                 {
                     *submit = Some(Job::RetentionPreview);
+                }
+                if ui
+                    .add(
+                        Button::new("Linked tools")
+                            .wrap()
+                            .min_size(vec2(ui.available_width(), 36.)),
+                    )
+                    .on_hover_text("Inspect model-to-tool archive links offline")
+                    .clicked()
+                {
+                    *submit = Some(Job::ToolLinks { verify: false });
                 }
             });
         });

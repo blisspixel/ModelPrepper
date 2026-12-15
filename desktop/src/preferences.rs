@@ -495,6 +495,40 @@ pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
     }
 }
 
+pub(crate) fn language_section(ui: &mut Ui, selected_lang: &mut Option<String>) {
+    ui.add_space(6.);
+    ui.collapsing("Language (offline catalog)", |ui| {
+        let report = modelprepper::i18n::languages_report(selected_lang.as_deref());
+        note(
+            ui,
+            &format!(
+                "Active: {} ({})  /  {} compiled offline languages. Commands and JSON keys stay in English.",
+                report.active.native_name,
+                report.active.tag,
+                report.locales.len()
+            ),
+        );
+        ui.horizontal_wrapped(|ui| {
+            for loc in &report.locales {
+                let active = loc.tag == report.active.tag;
+                if ui
+                    .selectable_label(active, format!("{} ({})", loc.native_name, loc.tag))
+                    .clicked()
+                {
+                    *selected_lang = Some(loc.tag.to_owned());
+                }
+            }
+        });
+        if selected_lang.as_deref() != Some("en") && ui.button("Reset to English").clicked() {
+            *selected_lang = Some("en".into());
+        }
+        ui.separator();
+        for msg in report.messages.iter().take(4) {
+            note(ui, msg.text);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

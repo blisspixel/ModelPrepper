@@ -21,7 +21,7 @@ impl Desktop {
                 Page::Report(r) => match **r {
                     Report::Settings(_) => Settings,
                     Report::Events(_) => Events,
-                    Report::Preview(_) => Add,
+                    Report::Preview(_) | Report::Discovery(_) => Add,
                     Report::List(_) | Report::Review(_) | Report::Local(_) => Reviews,
                     _ => Library,
                 },

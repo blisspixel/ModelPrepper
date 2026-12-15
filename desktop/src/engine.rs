@@ -85,6 +85,10 @@ pub enum Job {
         protect: bool,
     },
     RetentionPreview,
+    ToolLinks {
+        verify: bool,
+    },
+    DiscoverHub(modelprepper::hub_discovery::DiscoveryQuery),
 }
 
 pub enum Report {
@@ -110,6 +114,8 @@ pub enum Report {
     List(vault::ProposalPage),
     Verified(vault::SealedVerification),
     Retention(Box<vault::RetentionPreviewReport>),
+    ToolLinks(Box<vault::ToolLinksReport>),
+    Discovery(Box<modelprepper::hub_discovery::DiscoverySnapshot>),
 }
 
 /// Display a saved decision alongside the current route and storage settings.
@@ -774,6 +780,18 @@ fn execute(
             vault::retention_preview(&located, policy)
                 .map(Box::new)
                 .map(Report::Retention)
+        }
+        Job::ToolLinks { verify } => {
+            let located = load()?.0;
+            vault::tool_links(&located, None, verify)
+                .map(Box::new)
+                .map(Report::ToolLinks)
+        }
+        Job::DiscoverHub(query) => {
+            let located = load()?.0;
+            modelprepper::hub_discovery::discover_hub(&query, located.proxy())
+                .map(Box::new)
+                .map(Report::Discovery)
         }
     }
 }
