@@ -2,7 +2,10 @@
 use super::{Job, Pick, action, card, note, path_input, row, section, title, warning};
 use eframe::egui::{TextEdit, Ui, vec2};
 use modelprepper::{
-    Config, Error, Result, cli, plan::digest, schedule::ScheduleReport, settings, vault,
+    Config, Error, Result, cli,
+    plan::digest,
+    schedule::{ScheduleReport, ScheduleStatus},
+    settings, vault,
 };
 use std::{
     cell::RefCell,
@@ -29,6 +32,7 @@ struct SchedulePreview {
     expanded: bool,
     binary: String,
     report: Option<ScheduleReport>,
+    status: Option<ScheduleStatus>,
 }
 
 struct Field {
@@ -159,6 +163,23 @@ pub fn preview(path: &Path, binary: &Path) -> Result<Box<Settings>> {
         expanded: true,
         binary: binary.display().to_string(),
         report: Some(report),
+        status: None,
+    };
+    Ok(settings)
+}
+
+pub fn check_schedule(path: &Path, binary: &Path) -> Result<Box<Settings>> {
+    let mut settings = load(path)?;
+    let config = &settings.snapshot.path;
+    let status = cli::check_schedule_status(config, binary)?;
+    if digest(cli::read_text(config)?.as_bytes()) != settings.snapshot.digest {
+        return Err(changed());
+    }
+    *settings.schedule.get_mut() = SchedulePreview {
+        expanded: true,
+        binary: binary.display().to_string(),
+        report: None,
+        status: Some(status),
     };
     Ok(settings)
 }
@@ -169,10 +190,12 @@ fn schedule_panel(ui: &mut Ui, panel: &mut SchedulePreview, submit: &mut Option<
     }
     card(ui, |ui| {
         section(ui, "DESIRED SCHEDULE");
-        note(
-            ui,
-            "Host timer status is unknown. Preview uses saved settings. It does not run the CLI, install a timer or contact a publisher.",
-        );
+        if panel.status.is_none() {
+            note(
+                ui,
+                "Host timer status is unknown until checked. Preview uses saved settings and does not install a timer or contact a publisher.",
+            );
+        }
         let before = panel.binary.clone();
         path_input(
             ui,
@@ -183,16 +206,42 @@ fn schedule_panel(ui: &mut Ui, panel: &mut SchedulePreview, submit: &mut Option<
         );
         if panel.binary != before {
             panel.report = None;
+            panel.status = None;
         }
         let binary = Path::new(&panel.binary);
         if !panel.binary.is_empty() && !binary.is_absolute() {
             warning(ui, "Choose the CLI executable or enter its full path.");
         }
         ui.add_enabled_ui(binary.is_absolute(), |ui| {
-            if action(ui, "Preview schedule") {
-                *submit = Some(Job::PreviewSchedule(binary.to_path_buf()));
-            }
+            ui.horizontal_wrapped(|ui| {
+                if action(ui, "Preview schedule") {
+                    *submit = Some(Job::PreviewSchedule(binary.to_path_buf()));
+                }
+                if ui.button("Check host timer").clicked() {
+                    *submit = Some(Job::CheckSchedule(binary.to_path_buf()));
+                }
+            });
         });
+        if let Some(status) = &panel.status {
+            ui.separator();
+            row(ui, "Host timer state", status.state);
+            row(
+                ui,
+                "Matches saved settings",
+                if status.matches_config { "Yes" } else { "No" },
+            );
+            row(
+                ui,
+                "Next run",
+                status.next_run.as_deref().unwrap_or("Unknown"),
+            );
+            row(
+                ui,
+                "Last run",
+                status.last_run.as_deref().unwrap_or("None recorded"),
+            );
+            note(ui, &status.missed_check_guidance);
+        }
         let Some(report) = &panel.report else { return };
         ui.separator();
         row(ui, "Check calendar", &report.calendar);
@@ -303,9 +352,16 @@ pub fn preserve_schedule(previous: &Settings, next: &Settings) {
     let prev = previous.schedule.borrow();
     if prev.expanded || !prev.binary.is_empty() {
         let mut target = next.schedule.borrow_mut();
-        if target.report.is_none() {
+        if target.report.is_none() && target.status.is_none() {
             target.expanded = prev.expanded;
             target.binary = prev.binary.clone();
+        } else if target.binary == prev.binary {
+            if target.report.is_none() {
+                target.report = prev.report.clone();
+            }
+            if target.status.is_none() {
+                target.status = prev.status.clone();
+            }
         }
     }
 }

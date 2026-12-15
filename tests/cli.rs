@@ -1822,4 +1822,32 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
     assert!(no_vault["available_disk_bytes"].is_null());
     assert_eq!(no_vault["entries"][0]["disk_fit"], "unknown");
     assert!(!binary(&["add", "--starter", "--review"]).status.success());
+
+    // End-to-end catalog-backup -> catalog-restore via CLI.
+    let snap = root.join("cli-snap.sqlite3");
+    let backup = json(&[
+        "catalog-backup",
+        "--config",
+        cfg,
+        "--output",
+        snap.to_str().unwrap(),
+    ]);
+    for name in [
+        "catalog.sqlite3",
+        "catalog.sqlite3-wal",
+        "catalog.sqlite3-shm",
+    ] {
+        let _ = fs::remove_file(root.join("catalog").join(name));
+    }
+    let restored = json(&[
+        "catalog-restore",
+        "--config",
+        cfg,
+        "--snapshot",
+        snap.to_str().unwrap(),
+        "--sha256",
+        backup["sha256"].as_str().unwrap(),
+    ]);
+    assert_eq!(restored["vault_id"], backup["vault_id"]);
+    assert_eq!(restored["custody_count"], 2);
 }

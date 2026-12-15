@@ -77,6 +77,8 @@ struct Forms {
     revision: String,
     select: String,
     backup: String,
+    snapshot: String,
+    snapshot_sha256: String,
     backup_root: String,
     local: String,
     filter: String,
@@ -150,6 +152,8 @@ impl Desktop {
             Job::Recover(_) => {
                 "Rebuilding catalog records and checking file hashes. Keep every disk connected."
             }
+            Job::RestoreSnapshot { .. } => "Checking and restoring the catalog snapshot",
+            Job::CheckSchedule(_) => "Checking the host scheduler without changing it",
             Job::SaveSettings(_) => "Saving the reviewed setting",
             Job::Create(_) => "Creating the vault",
             Job::Inspect { .. } => "Checking GGUF structure without loading the model",
@@ -376,9 +380,7 @@ impl Desktop {
             Page::Restore(input) => restore::form(ui, input, &mut submit),
             Page::Start => self.start(ui, &mut submit),
             Page::Add => self.add(ui, &mut submit),
-            Page::Report(report) => {
-                report_page(ui, report, &mut submit, &mut go, &mut self.forms.filter)
-            }
+            Page::Report(report) => report_page(ui, report, &mut submit, &mut go, &mut self.forms),
         }
         if let Some(next) = go {
             match next {
@@ -473,7 +475,7 @@ fn report_page(
     report: &Report,
     submit: &mut Option<Job>,
     go: &mut Option<Proceed>,
-    filter: &mut String,
+    forms: &mut Forms,
 ) {
     match report {
         Report::Setup(plan) => {
@@ -527,8 +529,16 @@ fn report_page(
                 });
             }
         }
-        Report::Recovery(preview) => recovery::confirm(ui, preview, go),
+        Report::Recovery(preview) => recovery::confirm(
+            ui,
+            preview,
+            &mut forms.snapshot,
+            &mut forms.snapshot_sha256,
+            submit,
+            go,
+        ),
         Report::Rebuilt(report) => recovery::result(ui, report, submit, go),
+        Report::CatalogRestored(report) => recovery::restored(ui, report, submit, go),
         Report::Volume(plan) => pages::registration(ui, plan, submit, go),
         Report::Backup(receipt) => {
             title(ui, "Catalog backup saved");
@@ -555,7 +565,7 @@ fn report_page(
         }
         Report::Settings(settings) => preferences::show(ui, settings, submit),
         Report::Events(status) => pages::events(ui, status, submit),
-        Report::Library(status) => library(ui, status, submit, go, filter),
+        Report::Library(status) => library(ui, status, submit, go, &mut forms.filter),
         Report::Preview(intent) => {
             title(ui, "Check your request");
             note(
