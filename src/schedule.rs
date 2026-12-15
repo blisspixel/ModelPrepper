@@ -2393,6 +2393,63 @@ mod tests {
         assert!(
             crate::present::render_schedule_status(&unverified, true, 80).contains("unverified")
         );
+
+        // Cover default HostRunner::query, Systemd empty LoadState / failed active state,
+        // and partial unit files on disk.
+        let mut default_query_ok = Record {
+            calls: Vec::new(),
+            fail_at: None,
+        };
+        assert!(
+            default_query_ok
+                .query("echo", &["ok".into()])
+                .unwrap()
+                .success
+        );
+        let mut default_query_err = Record {
+            calls: Vec::new(),
+            fail_at: Some(0),
+        };
+        assert!(
+            !default_query_err
+                .query("echo", &["err".into()])
+                .unwrap()
+                .success
+        );
+
+        let mut empty_load = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: true,
+                stdout: "ActiveState=inactive\n".into(),
+                stderr: String::new(),
+            },
+            fail_run: false,
+        };
+        assert_eq!(
+            status(&planned, &mut empty_load).unwrap().state,
+            "unverified"
+        );
+        let mut enabled_failed = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: true,
+                stdout: "LoadState=loaded\nUnitFileState=enabled\nActiveState=failed\nNextElapseUSecRealtime=none\nLastTriggerUSec=0\n".into(),
+                stderr: String::new(),
+            },
+            fail_run: false,
+        };
+        assert_eq!(
+            status(&planned, &mut enabled_failed).unwrap().state,
+            "unverified"
+        );
+        assert!(non_empty_timestamp("not yet").is_none());
+
+        // Partial systemd files (missing timer) mark matches_config = false.
+        fs::remove_file(planned.unit_dir.join(TIMER)).unwrap();
+        let partial = status(&planned, &mut paused_mock).unwrap();
+        assert!(!partial.matches_config);
+        assert!(partial.unit_files_present);
     }
 
     #[test]
@@ -2407,12 +2464,9 @@ mod tests {
         let mac_plan = plan(Host::Launchd, mac_dir.path());
         let mac_shown = preview(&mac_plan).unwrap();
         install(&mac_plan, &mac_shown.preview, &mut ok).unwrap();
-        assert_eq!(
-            pause(Host::Launchd, &mac_plan.unit_dir, 501, &mut ok)
-                .unwrap()
-                .action,
-            "paused"
-        );
+        let paused_mac = pause(Host::Launchd, &mac_plan.unit_dir, 501, &mut ok).unwrap();
+        assert_eq!(paused_mac.action, "paused");
+        assert!(crate::present::render_schedule(&paused_mac, false, 80).contains("paused"));
         let mut already_loaded = QueryMock {
             calls: Vec::new(),
             query_output: QueryOutput {
@@ -2425,6 +2479,7 @@ mod tests {
         let resumed = resume(Host::Launchd, &mac_plan.unit_dir, 501, &mut already_loaded).unwrap();
         assert_eq!(resumed.action, "resumed");
         assert_eq!(resumed.enable.len(), 1);
+        assert!(crate::present::render_schedule(&resumed, false, 80).contains("resumed"));
 
         // Removing a paused launchd timer deletes the plist even when bootout fails.
         let mut paused_remove = QueryMock {
@@ -2458,7 +2513,7 @@ mod tests {
             "resumed"
         );
 
-        // CLI dispatch for schedule status, pause, and resume.
+        // CLI dispatch for schedule status, pause, and resume across current_host().
         use clap::Parser;
         let cli_dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(cli_dir.path()).unwrap();
@@ -2475,13 +2530,21 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let mut mock = QueryMock {
-            calls: Vec::new(),
-            query_output: QueryOutput {
+        let absent_query = match current_host() {
+            Host::Systemd => QueryOutput {
                 success: true,
                 stdout: "LoadState=not-found\nActiveState=inactive\n".into(),
                 stderr: String::new(),
             },
+            Host::Launchd | Host::TaskScheduler => QueryOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "not found".into(),
+            },
+        };
+        let mut mock = QueryMock {
+            calls: Vec::new(),
+            query_output: absent_query,
             fail_run: false,
         };
         let status_cmd = crate::cli::Cli::try_parse_from([
