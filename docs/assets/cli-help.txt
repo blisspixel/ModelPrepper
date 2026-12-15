@@ -29,6 +29,8 @@ Setup:
 Review a source:
   resolve            Resolve a public model to a pinned commit and inspect its
                      license evidence
+  news-check         Read bounded local model-news feeds offline into a
+                     deduplicated review inbox
   propose            Inspect a public source and persist its exact evidence and
                      destination
   proposals          Browse saved source reviews offline

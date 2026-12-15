@@ -1953,4 +1953,28 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
     assert_eq!(retention["vault_mutated"], false);
     assert_eq!(retention["removal_authorized"], false);
     assert_eq!(retention["network_contact"], false);
+
+    // Offline manual news-check via CLI.
+    let news_feed = root.join("news.json");
+    fs::write(
+        &news_feed,
+        serde_json::json!({
+            "version": "https://jsonfeed.org/version/1.1",
+            "title": "Publisher Updates",
+            "_modelprepper_source_kind": "publisher_announcement",
+            "items": [{
+                "title": "example/model remains public",
+                "url": "https://huggingface.co/example/model",
+                "date_published": "2026-12-15"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let news = json(&["news-check", "--feed", news_feed.to_str().unwrap()]);
+    assert_eq!(news["network_contact"], false);
+    assert_eq!(news["is_access_alert"], false);
+    assert_eq!(news["publisher_removal_established"], false);
+    assert_eq!(news["transfer_authorized"], false);
+    assert_eq!(news["publisher_announcement_count"], 1);
 }

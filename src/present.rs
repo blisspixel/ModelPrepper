@@ -1582,6 +1582,69 @@ pub fn render_locator_qualification(report: &crate::locator::LocatorQualificatio
     lines.join("\n")
 }
 
+pub fn render_news_inbox(report: &crate::news::NewsInboxReport) -> String {
+    let mut lines = vec![
+        format!(
+            "Model news inbox ({} item(s), {} feed(s), ref {})",
+            report.items.len(),
+            report.feeds.len(),
+            sanitize_terminal(&report.reference_date)
+        ),
+        format!(
+            "  Sources         {} publisher, {} release files, {} independent ({} unavailable)",
+            report.publisher_announcement_count,
+            report.release_files_count,
+            report.independent_reporting_count,
+            report.unavailable_feed_count
+        ),
+        format!(
+            "  Flags           {} repeated, {} contradictory, {} deceptive link(s), {} stale",
+            report.deduplicated_stories,
+            report.contradictory_stories,
+            report.deceptive_link_count,
+            report.stale_item_count
+        ),
+    ];
+    if !report.contradictions.is_empty() {
+        lines.push(format!(
+            "  Contradictions  {}",
+            report
+                .contradictions
+                .iter()
+                .map(|c| sanitize_terminal(&c.subject))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    for item in &report.items {
+        let mut tags = Vec::new();
+        if item.repeated_count > 1 {
+            tags.push("repeated");
+        }
+        if item.contradictory {
+            tags.push("contradictory");
+        }
+        if item.deceptive_link {
+            tags.push("deceptive-link");
+        }
+        if item.stale {
+            tags.push("stale");
+        }
+        let suffix = if tags.is_empty() {
+            String::new()
+        } else {
+            format!("  [{}]", tags.join(", "))
+        };
+        lines.push(format!(
+            "  - {} ({}){suffix}",
+            sanitize_terminal(&item.title),
+            sanitize_terminal(item.published_date.as_deref().unwrap_or("undated"))
+        ));
+    }
+    lines.push(format!("  Note            {}", report.guidance));
+    lines.join("\n")
+}
+
 pub fn render_tool_link_change(change: &crate::vault::ToolLinkChange) -> String {
     let mut lines = vec![
         if change.action == "linked" {
