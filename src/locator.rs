@@ -145,29 +145,37 @@ impl RecoveryLocatorManifest {
                 ),
             ));
         }
-        if self.source_id.trim().is_empty() || self.source_id.len() > 64 {
-            return Err(Error::new(
-                "invalid_manifest",
-                "source_id must be 1 to 64 characters",
-            ));
-        }
-        if let Some(release) = &self.source_release
-            && (release.trim().is_empty() || release.len() > 64)
+        if self.source_id.trim().is_empty()
+            || self.source_id.len() > 64
+            || contains_control_or_bidi(&self.source_id)
         {
             return Err(Error::new(
                 "invalid_manifest",
-                "source_release must be 1 to 64 characters when present",
+                "source_id must be 1 to 64 printable characters without control or bidi codes",
             ));
         }
-        if self.locator_uri.trim().is_empty() || self.locator_uri.len() > 2048 {
+        if let Some(release) = &self.source_release
+            && (release.trim().is_empty()
+                || release.len() > 64
+                || contains_control_or_bidi(release))
+        {
             return Err(Error::new(
                 "invalid_manifest",
-                "locator_uri must be 1 to 2048 characters",
+                "source_release must be 1 to 64 printable characters without control or bidi codes",
+            ));
+        }
+        if self.locator_uri.trim().is_empty()
+            || self.locator_uri.len() > 2048
+            || contains_control_or_bidi(&self.locator_uri)
+        {
+            return Err(Error::new(
+                "invalid_manifest",
+                "locator_uri must be 1 to 2048 printable characters without control or bidi codes",
             ));
         }
         self.repo_id = normalize_repo(&self.repo_id)?;
         validate_hex(&self.revision, 40)?;
-        if !matches!(self.representation.as_str(), "original" | "derivative") {
+        if self.representation != "original" && self.representation != "derivative" {
             return Err(Error::new(
                 "invalid_manifest",
                 "representation must be `original` or `derivative`",
@@ -239,6 +247,16 @@ pub struct LocatorQualificationReport {
     pub publisher_provenance_established: bool,
     pub redistribution_rights_checked: bool,
     pub offline_runtime_ready: bool,
+}
+
+fn contains_control_or_bidi(text: &str) -> bool {
+    text.chars().any(|ch| {
+        ch.is_control()
+            || matches!(
+                ch,
+                '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+    })
 }
 
 fn review_representation(review: &SourceReview) -> &'static str {
@@ -731,8 +749,11 @@ mod tests {
         for mutate in [
             |v: &mut serde_json::Value| v["schema_version"] = json!(2),
             |v: &mut serde_json::Value| v["source_id"] = json!(""),
+            |v: &mut serde_json::Value| v["source_id"] = json!("openface\x1b[31m"),
             |v: &mut serde_json::Value| v["source_release"] = json!("   "),
+            |v: &mut serde_json::Value| v["source_release"] = json!("v0.3.4\u{202E}"),
             |v: &mut serde_json::Value| v["locator_uri"] = json!(""),
+            |v: &mut serde_json::Value| v["locator_uri"] = json!("magnet:?xt=urn:btih:abc\n"),
             |v: &mut serde_json::Value| v["representation"] = json!("mirror"),
             |v: &mut serde_json::Value| v["infohash"] = json!("1234"),
             |v: &mut serde_json::Value| v["files"] = json!([]),
