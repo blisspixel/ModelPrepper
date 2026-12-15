@@ -103,7 +103,7 @@ fn plural<N: PartialEq + From<u8> + std::fmt::Display>(
     }
 }
 
-fn sanitize_terminal(text: &str) -> String {
+pub(crate) fn sanitize_terminal(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         let bidi = matches!(

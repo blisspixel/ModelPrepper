@@ -243,6 +243,18 @@ pub enum SetupCommand {
         #[arg(long)]
         lang: Option<String>,
     },
+    /// Launch a read-only, offline keyboard terminal view of local vault state.
+    Tui {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Initial tab: overview, models, alerts, protected, retention, or tools.
+        #[arg(long, default_value = "overview")]
+        tab: String,
+        /// Render one screen non-interactively and exit.
+        #[arg(long)]
+        once: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1157,6 +1169,36 @@ pub(crate) fn execute_with(
         Command::Setup(SetupCommand::Languages { lang }) => {
             let report = crate::i18n::languages_report(lang.as_deref());
             show(&view, &report, true, crate::present::render_languages)
+        }
+        Command::Setup(SetupCommand::Tui { config, tab, once }) => {
+            let parsed_tab = crate::tui::TuiTab::parse(&tab)?;
+            if !once {
+                return Err(Error::new(
+                    "tui_stdio_only",
+                    "run `modelprepper tui` directly over stdio, or pass `--once`",
+                ));
+            }
+            let loaded = crate::vault::locate(&Config::parse(&read_text(&config)?)?, &config)?;
+            let snapshot = crate::tui::TuiSnapshot::load(&loaded)?;
+            let screen = crate::tui::render_screen(&snapshot, parsed_tab, "", false);
+            if view.text {
+                Ok(CommandOutput::Text {
+                    body: screen,
+                    ok: true,
+                })
+            } else {
+                let value = serde_json::json!({
+                    "schema_version": 1,
+                    "tab": parsed_tab.label().to_ascii_lowercase(),
+                    "screen": screen,
+                    "overview": snapshot.overview,
+                    "alerts": snapshot.alerts,
+                    "protected": snapshot.protected,
+                    "retention": snapshot.retention,
+                    "tool_links": snapshot.tool_links,
+                });
+                Ok(CommandOutput::Json(value))
+            }
         }
         Command::Review(ReviewCommand::Resolve {
             config,

@@ -55,6 +55,51 @@ fn main() -> ExitCode {
         modelprepper::cli::Command::Setup(modelprepper::cli::SetupCommand::Setup { .. })
     );
     let error_color = color_enabled(cli.color, stderr_tty);
+    if let modelprepper::cli::Command::Setup(modelprepper::cli::SetupCommand::Tui {
+        config,
+        tab,
+        once: false,
+    }) = &cli.command
+    {
+        if force_json {
+            let error = modelprepper::Error::new(
+                "tui_json_requires_once",
+                "`modelprepper tui --json` requires `--once` for a non-interactive snapshot",
+            );
+            return finish_error(
+                &error,
+                force_json,
+                stderr_tty,
+                err_pretty,
+                false,
+                error_color,
+            );
+        }
+        let parsed_tab = match modelprepper::tui::TuiTab::parse(tab) {
+            Ok(tab) => tab,
+            Err(error) => {
+                return finish_error(
+                    &error,
+                    force_json,
+                    stderr_tty,
+                    err_pretty,
+                    false,
+                    error_color,
+                );
+            }
+        };
+        return match modelprepper::tui::run_stdio(config, parsed_tab) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => finish_error(
+                &error,
+                force_json,
+                stderr_tty,
+                err_pretty,
+                false,
+                error_color,
+            ),
+        };
+    }
     match execute_in(cli, view) {
         Ok(CommandOutput::Json(output)) => {
             let ok = output
@@ -64,25 +109,41 @@ fn main() -> ExitCode {
             finish_json(&output, pretty, ok)
         }
         Ok(CommandOutput::Text { body, ok }) => finish_text(&body, ok),
-        Err(error) => {
-            if force_json || !stderr_tty {
-                let value = serde_json::json!({"schema_version": 1, "error": error});
-                match write_json(io::stderr().lock(), &value, err_pretty) {
-                    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-                    _ => ExitCode::FAILURE,
-                }
-            } else {
-                let render = if setup {
-                    modelprepper::cli::setup_error_text
-                } else {
-                    app_error_text
-                };
-                let text = render(&error, error_color, terminal_columns());
-                match writeln!(io::stderr().lock(), "{text}") {
-                    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-                    _ => ExitCode::FAILURE,
-                }
-            }
+        Err(error) => finish_error(
+            &error,
+            force_json,
+            stderr_tty,
+            err_pretty,
+            setup,
+            error_color,
+        ),
+    }
+}
+
+fn finish_error(
+    error: &modelprepper::Error,
+    force_json: bool,
+    stderr_tty: bool,
+    err_pretty: bool,
+    setup: bool,
+    error_color: bool,
+) -> ExitCode {
+    if force_json || !stderr_tty {
+        let value = serde_json::json!({"schema_version": 1, "error": error});
+        match write_json(io::stderr().lock(), &value, err_pretty) {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
+        }
+    } else {
+        let render = if setup {
+            modelprepper::cli::setup_error_text
+        } else {
+            app_error_text
+        };
+        let text = render(error, error_color, terminal_columns());
+        match writeln!(io::stderr().lock(), "{text}") {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
         }
     }
 }

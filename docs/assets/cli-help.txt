@@ -25,6 +25,8 @@ Setup:
                      stdio
   languages          List compiled offline languages and preview localized
                      setup, review, and recovery notices
+  tui                Launch a read-only, offline keyboard terminal view of local
+                     vault state
   add                Preview a model offline, or show the dated starter list
                      with --starter
 
