@@ -30,6 +30,7 @@ pub mod schedule;
 pub mod settings;
 pub mod tool_guide;
 pub mod transfer;
+pub mod tui;
 pub mod update;
 pub mod validation;
 pub mod vault;

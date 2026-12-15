@@ -2032,4 +2032,32 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
         hub_snap["candidates"][0]["repo_id"],
         "Qwen/Qwen2.5-0.5B-Instruct"
     );
+
+    // Offline read-only terminal view (`tui --once` in both JSON and text modes).
+    let tui_json = json(&["tui", "--config", cfg, "--once", "--tab", "models"]);
+    assert_eq!(tui_json["tab"], "models");
+    assert!(
+        tui_json["screen"]
+            .as_str()
+            .unwrap()
+            .contains("ModelPrepper Terminal View (read-only, offline)")
+    );
+    let tui_text = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+        .env("MODELPREPPER_TEXT", "1")
+        .args(["tui", "--config", cfg, "--once"])
+        .output()
+        .unwrap();
+    assert!(tui_text.status.success());
+    let tui_stdout = String::from_utf8(tui_text.stdout).unwrap();
+    assert!(tui_stdout.contains("[*1:Overview*]"));
+
+    let bad_tab = binary(&["tui", "--config", cfg, "--once", "--tab", "unknown"]);
+    assert!(!bad_tab.status.success());
+    let bad_tab_err: serde_json::Value = serde_json::from_slice(&bad_tab.stderr).unwrap();
+    assert_eq!(bad_tab_err["error"]["code"], "invalid_tui_tab");
+
+    let json_no_once = binary(&["tui", "--json", "--config", cfg]);
+    assert!(!json_no_once.status.success());
+    let json_no_once_err: serde_json::Value = serde_json::from_slice(&json_no_once.stderr).unwrap();
+    assert_eq!(json_no_once_err["error"]["code"], "tui_json_requires_once");
 }
