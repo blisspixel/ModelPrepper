@@ -107,6 +107,7 @@ enum Page {
 struct Desktop {
     appearance: appearance::Appearance,
     forms: Forms,
+    starter: Option<Option<modelprepper::fit::StarterReport>>,
     opening: bool,
     in_vault: bool,
     page: Page,
@@ -164,6 +165,9 @@ impl Desktop {
             }
             Job::RestoreTools { .. } => "Rechecking and copying saved tools",
             Job::Verify { .. } => "Hashing files on disk. Large models can take a while.",
+            Job::SetProtect { protect: true, .. } => "Pinning revision in the protected stash",
+            Job::SetProtect { protect: false, .. } => "Removing explicit protection pin",
+            Job::RetentionPreview => "Evaluating retention pools in dry-run mode",
             Job::Review(_) => "Requesting evidence from Hugging Face",
             _ => "Reading local storage",
         };
@@ -251,6 +255,50 @@ impl Desktop {
         self.poll(ui.ctx());
         let busy = self.pending.is_some();
         let mut submit = None;
+        if self.in_vault && !busy && !ui.ctx().egui_wants_keyboard_input() {
+            let nav_key = ui.ctx().input(|i| {
+                if !i.modifiers.command || i.modifiers.shift || i.modifiers.alt {
+                    return None;
+                }
+                if i.key_pressed(Key::Num1) {
+                    Some(1u8)
+                } else if i.key_pressed(Key::Num2) {
+                    Some(2)
+                } else if i.key_pressed(Key::Num3) {
+                    Some(3)
+                } else if i.key_pressed(Key::Num4) {
+                    Some(4)
+                } else if i.key_pressed(Key::Num5) {
+                    Some(5)
+                } else if i.key_pressed(Key::R) {
+                    Some(6)
+                } else {
+                    None
+                }
+            });
+            match nav_key {
+                Some(1) => submit = Some(Job::Open),
+                Some(2) => self.navigate(Page::Add),
+                Some(3) => submit = Some(Job::List(None)),
+                Some(4) => submit = Some(Job::Events),
+                Some(5) => submit = Some(Job::Settings),
+                Some(6) => {
+                    submit = match &self.page {
+                        Page::Report(r) => match r.as_ref() {
+                            Report::Library(_) => Some(Job::Open),
+                            Report::List(_) => Some(Job::List(None)),
+                            Report::Events(_) => Some(Job::Events),
+                            Report::Settings(_) => Some(Job::Settings),
+                            Report::Retention(_) => Some(Job::RetentionPreview),
+                            Report::Review(rev) => Some(Job::Show(rev.plan_id.clone())),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
+        }
         let wide = ui.available_width() >= 860. && ui.available_height() >= 560.;
         if wide {
             Panel::left("navigation")
@@ -677,6 +725,80 @@ fn report_page(
             }
         }
         Report::Verified(v) => details::verified(ui, v, submit, go),
+        Report::Retention(report) => {
+            section(ui, "RETENTION DRY RUN");
+            title(ui, "Protected stash and retention preview");
+            note(ui, &report.guidance);
+            card(ui, |ui| {
+                row(ui, "Mode", report.policy.mode.as_str());
+                row(
+                    ui,
+                    "Keep revisions",
+                    &report.policy.keep_revisions.to_string(),
+                );
+                row(
+                    ui,
+                    "Protected stash",
+                    &format!(
+                        "{} copy(ies)  /  {} of {} cap",
+                        report.stash_count,
+                        bytes(report.stash_bytes),
+                        bytes(report.policy.stash_cap_bytes)
+                    ),
+                );
+                row(
+                    ui,
+                    "Regular pool",
+                    &format!(
+                        "{} copy(ies)  /  {} ({} candidate(s), {} reclaimable)",
+                        report.regular_count,
+                        bytes(report.regular_bytes),
+                        report.candidate_count,
+                        bytes(report.reclaimable_bytes)
+                    ),
+                );
+                if report.stash_over_cap {
+                    warning(
+                        ui,
+                        "Protected stash exceeds the configured cap. Stashed copies stay protected; nothing was removed.",
+                    );
+                }
+                if report.entries.is_empty() {
+                    note(ui, "No preserved copies recorded yet.");
+                } else {
+                    details::pages(ui, "Evaluated copies", &report.entries, |ui, entry| {
+                        ui.separator();
+                        let rev: String = entry.resolved_revision.chars().take(12).collect();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(&entry.repo_id)
+                                    .family(emphasis())
+                                    .strong()
+                                    .color(colors(ui).ink),
+                            );
+                            note(ui, &format!("{rev}  /  {}", entry.pool));
+                            if let Some(sz) = entry.measured_bytes {
+                                note(ui, &bytes(sz));
+                            }
+                        });
+                        let status_label = if entry.candidate_for_removal {
+                            "Candidate (requires live upstream re-check)"
+                        } else {
+                            "Kept"
+                        };
+                        let detail = if entry.keep_reasons.is_empty() {
+                            status_label.to_owned()
+                        } else {
+                            format!("{status_label}  /  {}", entry.keep_reasons.join(", "))
+                        };
+                        note(ui, &detail);
+                    });
+                }
+                if ui.button("Back to library").clicked() {
+                    *submit = Some(Job::Open);
+                }
+            });
+        }
         Report::Inspection(report) => inspection::show(ui, report),
         Report::Tools(report) => tools::show(ui, report, submit, go),
         Report::ToolRestore(report) => restore::show(ui, report, submit, go),

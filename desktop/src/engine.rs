@@ -80,6 +80,11 @@ pub enum Job {
         plan: String,
         volume: String,
     },
+    SetProtect {
+        plan: String,
+        protect: bool,
+    },
+    RetentionPreview,
 }
 
 pub enum Report {
@@ -104,6 +109,7 @@ pub enum Report {
     Replica(vault::Replica),
     List(vault::ProposalPage),
     Verified(vault::SealedVerification),
+    Retention(Box<vault::RetentionPreviewReport>),
 }
 
 /// Display a saved decision alongside the current route and storage settings.
@@ -751,6 +757,23 @@ fn execute(
         }
         Job::Verify { plan, volume } => {
             vault::verify_sealed_on_volume(&load()?.0, &plan, Some(&volume)).map(Report::Verified)
+        }
+        Job::SetProtect { plan, protect } => {
+            let located = load()?.0;
+            if protect {
+                vault::protect_plan(&located, &plan, None)?;
+            } else {
+                vault::unprotect_plan(&located, &plan)?;
+            }
+            vault::overview(&located).map(Box::new).map(Report::Library)
+        }
+        Job::RetentionPreview => {
+            let located = load()?.0;
+            let mut policy = vault::RetentionPolicy::default_for(&located);
+            policy.mode = vault::RetentionMode::MakeRoom;
+            vault::retention_preview(&located, policy)
+                .map(Box::new)
+                .map(Report::Retention)
         }
     }
 }

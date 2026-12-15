@@ -611,3 +611,84 @@ fn desktop_restores_catalog_snapshot_into_missing_catalog() {
     assert!(labels.iter().any(|s| s == "Catalog snapshot restored"));
     assert!(labels.iter().any(|s| s == "Inspect restored library"));
 }
+
+#[test]
+fn add_screen_shows_starter_models_and_retention_dry_run_renders_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let config = root.join("config.toml");
+    vault::setup(
+        &config,
+        Some(&root.join("vault")),
+        Some("5MB"),
+        Some("1MB"),
+        true,
+    )
+    .unwrap();
+    let src = root.join("baseline");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("weights.bin"), b"tiny-weights").unwrap();
+    let loaded = vault::locate(
+        &modelprepper::Config::parse(&std::fs::read_to_string(&config).unwrap()).unwrap(),
+        &config,
+    )
+    .unwrap();
+    let imported =
+        vault::import_baseline(&loaded, &src, "example/tiny", &"a".repeat(40), "primary").unwrap();
+
+    let run = |job| engine::run(&config, job, |_, _| true);
+
+    // Pin and verify Protected badge appears in Library.
+    let Report::Library(pinned) = run(Job::SetProtect {
+        plan: imported.plan_id.clone(),
+        protect: true,
+    })
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(pinned.summary.protected_originals, 1);
+
+    let ctx = Context::default();
+    let mut app = Desktop::new(false);
+    app.in_vault = true;
+    app.navigate(Page::Report(Box::new(Report::Library(pinned))));
+    let lib_labels = frame(&mut app, &ctx, 1190.);
+    assert!(lib_labels.iter().any(|s| s == "Protected"));
+    assert!(lib_labels.iter().any(|s| s == "Unpin"));
+    assert!(lib_labels.iter().any(|s| s == "Retention preview"));
+
+    // Unpin restores Pin (protect).
+    let Report::Library(unpinned) = run(Job::SetProtect {
+        plan: imported.plan_id,
+        protect: false,
+    })
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(unpinned.summary.protected_originals, 0);
+
+    // Retention dry-run preview renders without mutating the vault.
+    let Report::Retention(ret) = run(Job::RetentionPreview).unwrap() else {
+        panic!()
+    };
+    assert!(ret.dry_run);
+    assert!(!ret.vault_mutated);
+    app.navigate(Page::Report(Box::new(Report::Retention(ret))));
+    let ret_labels = frame(&mut app, &ctx, 1190.);
+    assert!(
+        ret_labels
+            .iter()
+            .any(|s| s == "Protected stash and retention preview")
+    );
+    assert!(ret_labels.iter().any(|s| s == "Back to library"));
+
+    // Add screen renders offline starter models with hardware fit.
+    app.navigate(Page::Add);
+    let add_labels = frame(&mut app, &ctx, 1190.);
+    assert!(
+        add_labels
+            .iter()
+            .any(|s| s == "STARTER MODELS (OFFLINE FIT)")
+    );
+    assert!(add_labels.iter().any(|s| s == "Use"));
+}

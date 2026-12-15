@@ -15,7 +15,7 @@ impl Desktop {
                 );
                 warning(
                     ui,
-                    "Opening an older catalog can upgrade it to schema 9. Back it up with your previous version first.",
+                    "Opening an older catalog can upgrade it to schema 11. Back it up with your previous version first.",
                 );
                 note(
                     ui,
@@ -131,6 +131,92 @@ impl Desktop {
                 });
             }
         });
+        let starter = self
+            .starter
+            .get_or_insert_with(|| modelprepper::fit::starter_report(None).ok());
+        if let Some(report) = starter.as_ref() {
+            ui.add_space(10.);
+            section(ui, "STARTER MODELS (OFFLINE FIT)");
+            card(ui, |ui| {
+                let ram = match report.hardware.total_memory_bytes {
+                    Some(total) => format!("{} RAM detected", bytes(total)),
+                    None => "RAM unknown".to_owned(),
+                };
+                let cpus = match report.hardware.cpu_threads {
+                    Some(n) => format!("{n} CPU threads"),
+                    None => "CPU threads unknown".to_owned(),
+                };
+                note(
+                    ui,
+                    &format!(
+                        "Dated {}  /  {ram}  /  {cpus}. Pick one to prefill the form, then preview offline.",
+                        report.starter_list_date
+                    ),
+                );
+                let mut picked_repo: Option<&'static str> = None;
+                for entry in &report.entries {
+                    ui.separator();
+                    ui.push_id(entry.id, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(entry.repo_id)
+                                    .family(emphasis())
+                                    .strong()
+                                    .color(colors(ui).ink),
+                            );
+                            let (fit_label, good) = match entry.memory_fit {
+                                "likely_fits" => ("Likely fits RAM", true),
+                                "tight" => ("Tight RAM", false),
+                                "insufficient" => ("Low RAM", false),
+                                _ => ("RAM unknown", false),
+                            };
+                            Frame::new()
+                                .inner_margin(Margin::symmetric(7, 2))
+                                .corner_radius(6)
+                                .fill(if good {
+                                    colors(ui).good_fill
+                                } else {
+                                    colors(ui).caution_fill
+                                })
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(fit_label)
+                                            .size(12.)
+                                            .family(emphasis())
+                                            .color(if good {
+                                                colors(ui).good
+                                            } else {
+                                                colors(ui).caution
+                                            }),
+                                    );
+                                });
+                            if ui
+                                .button("Use")
+                                .on_hover_text(format!("Prefill {}", entry.repo_id))
+                                .clicked()
+                            {
+                                picked_repo = Some(entry.repo_id);
+                            }
+                        });
+                        note(
+                            ui,
+                            &format!(
+                                "~{} disk, {}+ RAM  /  {}",
+                                bytes(entry.approx_disk_bytes),
+                                bytes(entry.min_ram_bytes),
+                                entry.summary
+                            ),
+                        );
+                    });
+                }
+                if let Some(repo) = picked_repo {
+                    self.forms.source = repo.to_owned();
+                    self.forms.revision = "main".to_owned();
+                    self.forms.select.clear();
+                    self.scroll_id += 1;
+                }
+            });
+        }
     }
 }
 
@@ -285,17 +371,22 @@ pub(super) fn library(
             );
             ui.vertical(|ui| {
                 ui.set_width(280.);
-                storage(ui, status, go);
+                storage(ui, status, submit, go);
                 schedule(ui, status);
             });
         });
     } else {
-        storage(ui, status, go);
+        storage(ui, status, submit, go);
         copies(ui, status, submit, go, filter);
         schedule(ui, status);
     }
 
-    fn storage(ui: &mut Ui, status: &vault::Overview, go: &mut Option<Proceed>) {
+    fn storage(
+        ui: &mut Ui,
+        status: &vault::Overview,
+        submit: &mut Option<Job>,
+        go: &mut Option<Proceed>,
+    ) {
         section(ui, "STORAGE");
         card(ui, |ui| {
             if let Some(used) = status.summary.recorded_bytes {
@@ -375,6 +466,10 @@ pub(super) fn library(
             ui.horizontal_wrapped(|ui| {
                 note(
                     ui,
+                    &format!("Protected   {}", status.summary.protected_originals),
+                );
+                note(
+                    ui,
                     &format!("Backup copies   {}", status.summary.backup_copies),
                 );
                 note(
@@ -397,6 +492,19 @@ pub(super) fn library(
                     .clicked()
                 {
                     *go = Some(Proceed::Disk(status.vault_id.clone()));
+                }
+                if ui
+                    .add(
+                        Button::new("Retention preview")
+                            .wrap()
+                            .min_size(vec2(ui.available_width(), 36.)),
+                    )
+                    .on_hover_text(
+                        "Dry-run retention and protected stash preview (deletes nothing)",
+                    )
+                    .clicked()
+                {
+                    *submit = Some(Job::RetentionPreview);
                 }
             });
         });
@@ -476,8 +584,11 @@ pub(super) fn library(
             .chain(status.replicas.iter().map(|copy| ("Backup", copy)))
             .filter(|(kind, copy)| {
                 query.trim().is_empty() || {
+                    let pinned = *kind == "Preserved"
+                        && status.protected.iter().any(|p| p.plan_id == copy.plan_id);
                     let fields = [
                         *kind,
+                        if pinned { "protected" } else { "" },
                         &copy.repo_id,
                         &copy.volume_label,
                         &copy.provenance,
@@ -502,22 +613,40 @@ pub(super) fn library(
                     card(ui, |ui| {
                         let disk = status.volumes.iter().find(|v| v.label == copy.volume_label);
                         let tools = restore::is_tool(&copy.repo_id, &copy.provenance);
+                        let pinned = kind == "Preserved"
+                            && status.protected.iter().any(|p| p.plan_id == copy.plan_id);
                         ui.horizontal_top(|ui| {
                             if ui.available_width() >= 230. {
                                 glyph(ui, &copy.repo_id, 48.);
                             }
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 4.;
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(&copy.repo_id)
-                                            .size(17.)
-                                            .family(emphasis())
-                                            .strong()
-                                            .color(colors(ui).ink),
-                                    )
-                                    .wrap(),
-                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&copy.repo_id)
+                                                .size(17.)
+                                                .family(emphasis())
+                                                .strong()
+                                                .color(colors(ui).ink),
+                                        )
+                                        .wrap(),
+                                    );
+                                    if pinned {
+                                        Frame::new()
+                                            .inner_margin(Margin::symmetric(7, 2))
+                                            .corner_radius(6)
+                                            .fill(colors(ui).good_fill)
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new("Protected")
+                                                        .size(12.)
+                                                        .family(emphasis())
+                                                        .color(colors(ui).good),
+                                                );
+                                            });
+                                    }
+                                });
                                 let state = disk.map_or("Unavailable", disk_state);
                                 note(
                                     ui,
@@ -561,6 +690,21 @@ pub(super) fn library(
                                     *submit = Some(Job::Verify {
                                         plan: copy.plan_id.clone(),
                                         volume: copy.volume_label.clone(),
+                                    });
+                                }
+                                if kind == "Preserved"
+                                    && ui
+                                        .button(if pinned { "Unpin" } else { "Pin (protect)" })
+                                        .on_hover_text(if pinned {
+                                            "Remove explicit protection pin (files stay kept)"
+                                        } else {
+                                            "Explicitly pin this revision in the protected stash"
+                                        })
+                                        .clicked()
+                                {
+                                    *submit = Some(Job::SetProtect {
+                                        plan: copy.plan_id.clone(),
+                                        protect: !pinned,
                                     });
                                 }
                                 if kind == "Preserved" && status.volumes.len() > 1 {
