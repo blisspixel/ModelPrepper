@@ -1,7 +1,14 @@
 //! Explicit recovery for a missing catalog. Never rescan or replace an existing one.
 use super::*;
 
-pub(super) fn confirm(ui: &mut Ui, preview: &vault::RecoveryPreview, go: &mut Option<Proceed>) {
+pub(super) fn confirm(
+    ui: &mut Ui,
+    preview: &vault::RecoveryPreview,
+    snapshot_path: &mut String,
+    snapshot_sha256: &mut String,
+    submit: &mut Option<Job>,
+    go: &mut Option<Proceed>,
+) {
     title(ui, "Recover a missing catalog");
     note(
         ui,
@@ -36,6 +43,41 @@ pub(super) fn confirm(ui: &mut Ui, preview: &vault::RecoveryPreview, go: &mut Op
         if action(ui, "Rebuild missing catalog") {
             *go = Some(Proceed::Recover);
         }
+    });
+    ui.collapsing("Restore from a catalog snapshot", |ui| {
+        note(
+            ui,
+            "Restoring a standalone snapshot keeps reviews, approvals and publisher history. Never overwrites an existing catalog.",
+        );
+        path_input(
+            ui,
+            "Snapshot file",
+            snapshot_path,
+            "Full path to catalog-backup file",
+            Pick::Binary,
+        );
+        let sha_label = ui.label("Expected SHA-256 (optional)").id;
+        ui.add(
+            eframe::egui::TextEdit::singleline(snapshot_sha256)
+                .char_limit(64)
+                .hint_text("64 lowercase hex characters"),
+        )
+        .labelled_by(sha_label);
+        let trimmed = snapshot_path.trim();
+        let snap_path = std::path::Path::new(trimmed);
+        if !trimmed.is_empty() && !snap_path.is_absolute() {
+            warning(ui, "Choose the snapshot file or enter its full path.");
+        }
+        let ready = !trimmed.is_empty() && snap_path.is_absolute();
+        ui.add_enabled_ui(ready, |ui| {
+            if action(ui, "Restore catalog snapshot") {
+                let sha = snapshot_sha256.trim();
+                *submit = Some(Job::RestoreSnapshot {
+                    snapshot: snap_path.to_path_buf(),
+                    sha256: (!sha.is_empty()).then(|| sha.to_owned()),
+                });
+            }
+        });
     });
 }
 
@@ -90,6 +132,32 @@ pub(super) fn result(
         });
     }
     if action(ui, "Inspect recovered library") {
+        *submit = Some(Job::Open);
+    }
+    if ui.button("Back to setup").clicked() {
+        *go = Some(Proceed::Edit);
+    }
+}
+
+pub(super) fn restored(
+    ui: &mut Ui,
+    report: &vault::CatalogRestore,
+    submit: &mut Option<Job>,
+    go: &mut Option<Proceed>,
+) {
+    title(ui, "Catalog snapshot restored");
+    card(ui, |ui| {
+        row(ui, "Vault", &report.vault_id);
+        row(ui, "Snapshot", &report.snapshot.display().to_string());
+        row(ui, "SHA-256", &report.sha256);
+        row(ui, "Model records", &report.custody_count.to_string());
+        row(ui, "Replica records", &report.replica_count.to_string());
+    });
+    note(
+        ui,
+        "The catalog database was restored from your snapshot without contacting a publisher.",
+    );
+    if action(ui, "Inspect restored library") {
         *submit = Some(Job::Open);
     }
     if ui.button("Back to setup").clicked() {

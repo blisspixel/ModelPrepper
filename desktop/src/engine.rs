@@ -36,6 +36,7 @@ pub enum Job {
     },
     Settings,
     PreviewSchedule(PathBuf),
+    CheckSchedule(PathBuf),
     SaveSettings(Box<crate::preferences::Change>),
     Events,
     PreviewSetup {
@@ -54,6 +55,10 @@ pub enum Job {
     Register(Box<vault::VolumeRegistration>),
     PreviewRecovery,
     Recover(Box<vault::RecoveryPreview>),
+    RestoreSnapshot {
+        snapshot: PathBuf,
+        sha256: Option<String>,
+    },
     Backup {
         vault_id: String,
         output: PathBuf,
@@ -87,6 +92,7 @@ pub enum Report {
     Volume(Box<vault::VolumeRegistration>),
     Recovery(Box<vault::RecoveryPreview>),
     Rebuilt(Box<vault::Rebuild>),
+    CatalogRestored(Box<vault::CatalogRestore>),
     Library(Box<vault::Overview>),
     Backup(vault::CatalogBackup),
     Preview(Box<Intent>),
@@ -599,9 +605,17 @@ fn execute(
         Job::Recover(preview) => vault::recover_missing(&load()?.0, &preview)
             .map(Box::new)
             .map(Report::Rebuilt),
+        Job::RestoreSnapshot { snapshot, sha256 } => {
+            vault::restore_catalog_snapshot(&load()?.0, &snapshot, sha256.as_deref())
+                .map(Box::new)
+                .map(Report::CatalogRestored)
+        }
         Job::Settings => crate::preferences::load(path).map(Report::Settings),
         Job::PreviewSchedule(binary) => {
             crate::preferences::preview(path, &binary).map(Report::Settings)
+        }
+        Job::CheckSchedule(binary) => {
+            crate::preferences::check_schedule(path, &binary).map(Report::Settings)
         }
         Job::SaveSettings(change) => crate::preferences::save(path, *change).map(Report::Settings),
         Job::Events => vault::status(&load()?.0).map(Report::Events),

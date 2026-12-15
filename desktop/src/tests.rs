@@ -557,3 +557,57 @@ fn restore_tools_requires_an_original_and_a_reviewed_new_folder() {
     assert!(restore(&parent, Some(token)).is_err());
     assert_eq!(fs::read(output.join("notes.txt")).unwrap(), b"mine");
 }
+
+#[test]
+fn desktop_restores_catalog_snapshot_into_missing_catalog() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let config = root.join("config.toml");
+    vault::setup(
+        &config,
+        Some(&root.join("vault")),
+        Some("5MB"),
+        Some("1MB"),
+        true,
+    )
+    .unwrap();
+    let run = |job| engine::run(&config, job, |_, _| true);
+    let snap = root.join("desktop-snap.sqlite3");
+    let Report::Library(overview) = run(Job::Open).unwrap() else {
+        panic!()
+    };
+    let Report::Backup(backup) = run(Job::Backup {
+        vault_id: overview.vault_id.clone(),
+        output: snap.clone(),
+    })
+    .unwrap() else {
+        panic!()
+    };
+    let loaded = vault::locate(
+        &modelprepper::Config::parse(&fs::read_to_string(&config).unwrap()).unwrap(),
+        &config,
+    )
+    .unwrap();
+    for name in [
+        "catalog.sqlite3",
+        "catalog.sqlite3-wal",
+        "catalog.sqlite3-shm",
+    ] {
+        let _ = fs::remove_file(loaded.catalog_path.join(name));
+    }
+    let Report::CatalogRestored(restored) = run(Job::RestoreSnapshot {
+        snapshot: snap,
+        sha256: Some(backup.sha256.clone()),
+    })
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(restored.vault_id, backup.vault_id);
+    let ctx = Context::default();
+    let mut app = Desktop::new(false);
+    app.navigate(Page::Report(Box::new(Report::CatalogRestored(restored))));
+    let labels = frame(&mut app, &ctx, 1190.);
+    assert!(labels.iter().any(|s| s == "Catalog snapshot restored"));
+    assert!(labels.iter().any(|s| s == "Inspect restored library"));
+}

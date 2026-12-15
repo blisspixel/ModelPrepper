@@ -175,6 +175,18 @@ pub enum SetupCommand {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Restore a saved SQLite catalog snapshot into a missing catalog directory.
+    CatalogRestore {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Previously saved standalone catalog snapshot file.
+        #[arg(long)]
+        snapshot: PathBuf,
+        /// Optional expected lowercase SHA-256 of the snapshot file.
+        #[arg(long)]
+        sha256: Option<String>,
+    },
     /// Inspect catalog, preserved copies, and disk identities offline.
     Status {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
@@ -990,6 +1002,20 @@ pub(crate) fn execute_with(
                 crate::present::render_catalog_backup(snapshot, view.color, view.columns)
             })
         }
+        Command::Setup(SetupCommand::CatalogRestore {
+            config,
+            snapshot,
+            sha256,
+        }) => {
+            let report = crate::vault::restore_catalog_snapshot(
+                &located_config(&config)?,
+                &snapshot,
+                sha256.as_deref(),
+            )?;
+            show(&view, &report, true, |report| {
+                crate::present::render_catalog_restore(report, view.color, view.columns)
+            })
+        }
         Command::Setup(SetupCommand::Settings { config, action }) => match action {
             None => {
                 let located = located_config(&config)?;
@@ -1485,8 +1511,7 @@ fn schedule_action(
     })
 }
 
-/// Render the timer for a user-selected CLI without executing it or touching the scheduler.
-pub fn preview_schedule(config: &Path, binary: &Path) -> Result<crate::schedule::ScheduleReport> {
+fn check_executable(binary: &Path) -> Result<()> {
     let invalid = || {
         Error::new(
             "schedule_unreadable",
@@ -1507,8 +1532,28 @@ pub fn preview_schedule(config: &Path, binary: &Path) -> Result<crate::schedule:
             return Err(invalid());
         }
     }
+    Ok(())
+}
+
+/// Render the timer for a user-selected CLI without executing it or touching the scheduler.
+pub fn preview_schedule(config: &Path, binary: &Path) -> Result<crate::schedule::ScheduleReport> {
+    check_executable(binary)?;
     let directory = default_unit_dir(crate::schedule::current_host())?;
     crate::schedule::preview(&schedule_plan(config, None, &directory, Some(binary))?)
+}
+
+/// Query the host scheduler for a user-selected CLI without modifying or enabling any timer.
+pub fn check_schedule_status(
+    config: &Path,
+    binary: &Path,
+) -> Result<crate::schedule::ScheduleStatus> {
+    check_executable(binary)?;
+    let directory = default_unit_dir(crate::schedule::current_host())?;
+    let mut runner = crate::schedule::SystemRunner;
+    crate::schedule::status(
+        &schedule_plan(config, None, &directory, Some(binary))?,
+        &mut runner,
+    )
 }
 
 fn schedule_plan(

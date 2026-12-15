@@ -521,6 +521,9 @@ fn next_for(error: &Error) -> String {
         "invalid_protection_reason" => {
             "keep --reason within 200 characters without control characters".into()
         }
+        "invalid_snapshot" => {
+            "choose a valid standalone catalog snapshot file created by catalog-backup".into()
+        }
         _ => "modelprepper --help".into(),
     }
 }
@@ -1306,6 +1309,25 @@ pub fn render_registration(
         lines.push(format!("  Use replica with --volume {}", r.label));
     }
     lines.join("\n")
+}
+
+pub fn render_catalog_restore(
+    report: &crate::vault::CatalogRestore,
+    color: bool,
+    columns: usize,
+) -> String {
+    [
+        verdict(color, columns, GREEN, "restored", "  catalog snapshot"),
+        field(columns, "vault", &report.vault_id),
+        field(columns, "snapshot", &display_path(&report.snapshot)),
+        field(columns, "catalog", &display_path(&report.catalog_path)),
+        field(columns, "size", &human_pair(report.size_bytes)),
+        field(columns, "sha256", &report.sha256),
+        field(columns, "models", &report.custody_count.to_string()),
+        field(columns, "replicas", &report.replica_count.to_string()),
+        next_line(color, columns, "modelprepper status --config <file>"),
+    ]
+    .join("\n")
 }
 
 pub fn render_catalog_backup(

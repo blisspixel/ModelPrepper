@@ -28,7 +28,9 @@ mod register;
 pub(crate) use register::lock_settings;
 pub use register::{VolumeRegistration, register_volume};
 mod measurement;
-pub use backup::{CatalogBackup, backup_catalog, backup_catalog_for};
+pub use backup::{
+    CatalogBackup, CatalogRestore, backup_catalog, backup_catalog_for, restore_catalog_snapshot,
+};
 pub use measurement::PayloadReads;
 mod grant;
 #[cfg(all(test, unix))]
