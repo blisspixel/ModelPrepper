@@ -12,6 +12,7 @@ mod filesystem;
 pub mod fit;
 mod http;
 pub mod hub;
+pub mod i18n;
 pub mod integrity;
 pub mod inventory;
 pub mod kit;
