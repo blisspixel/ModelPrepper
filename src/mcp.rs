@@ -553,10 +553,11 @@ mod tests {
 
     fn initialized_vault() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cat = dir.path().join("catalog");
-        let vol = dir.path().join("vol");
+        let root = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
+        let cat = root.join("catalog");
+        let vol = root.join("vol");
         std::fs::create_dir_all(&vol).expect("vol dir");
-        let config_path = dir.path().join("modelprepper.toml");
+        let config_path = root.join("modelprepper.toml");
         let mut cfg = Config::default_for(cat, vol);
         cfg.storage.min_free_bytes = 0;
         std::fs::write(&config_path, toml::to_string(&cfg).expect("toml")).expect("write config");
