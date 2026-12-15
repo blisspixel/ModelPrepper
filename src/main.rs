@@ -23,6 +23,21 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return clap_exit(error),
     };
+    if let modelprepper::cli::Command::Setup(modelprepper::cli::SetupCommand::Mcp { config }) =
+        &cli.command
+    {
+        return match modelprepper::mcp::serve_stdio(config) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                let value = serde_json::json!({
+                    "schema_version": 1,
+                    "error": {"code": "mcp_io_failed", "message": error.to_string()}
+                });
+                let _ = write_json(io::stderr().lock(), &value, false);
+                ExitCode::FAILURE
+            }
+        };
+    }
     let stdout_tty = io::stdout().is_terminal();
     let stderr_tty = io::stderr().is_terminal();
     let view = View {

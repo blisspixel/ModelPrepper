@@ -231,6 +231,12 @@ pub enum SetupCommand {
         #[arg(long)]
         version: Option<String>,
     },
+    /// Run a read-only Model Context Protocol (MCP) server over stdio.
+    Mcp {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1076,6 +1082,10 @@ pub(crate) fn execute_with(
                 crate::present::render_update(report, view.color, view.columns)
             })
         }
+        Command::Setup(SetupCommand::Mcp { .. }) => Err(Error::new(
+            "mcp_stdio_only",
+            "run `modelprepper mcp` directly over stdio",
+        )),
         Command::Review(ReviewCommand::Resolve {
             config,
             repo,

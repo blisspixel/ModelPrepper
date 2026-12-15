@@ -19,6 +19,15 @@ The plugin contains instructions only. It installs no executable, tools, hooks, 
 
 To repeat the second check, explicitly configure your own host and provide the previous public report for comparison. ModelPrepper has no built-in news poller, external inference or automatic recommendations. Its [publisher alerts](getting-started.md#publisher-alerts) come from local records.
 
+## Optional read-only MCP server
+
+For hosts that support the Model Context Protocol over stdio, `modelprepper mcp [--config FILE]` exposes a strictly read-only JSON-RPC 2.0 server backed by the same core reports as the CLI `--json` commands (`vault_brief`, `vault_status`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_tool_links`, `starter_list`, and `tool_guide`).
+
+- The configuration path is bound once at server launch (`--config FILE` or the default config location); MCP clients cannot pass filesystem paths.
+- Request lines are bounded to 64 KiB and malformed or unknown methods are rejected.
+- Approvals (`decide`), downloads (`fetch`, `watch`), schedule changes, settings mutations, and network requests are intentionally unavailable over MCP.
+- The plugin folder remains instructions-only and never launches a server automatically; configure `command: "modelprepper"` with `args: ["mcp"]` (or `["mcp", "--config", "/absolute/path/to/modelprepper.toml"]`) explicitly in your local MCP host only if you want that host to inspect your vault.
+
 ## A starter shortlist
 
 Pick a task you would miss. These publisher examples are starting points for evaluation. None implies imminent removal, a successful ModelPrepper review or a proven fit.
