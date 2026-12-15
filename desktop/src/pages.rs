@@ -759,6 +759,28 @@ pub(super) fn library(
                             row(ui, "Origin", &copy.provenance);
                             row(ui, "Revision", &copy.resolved_revision);
                             row(ui, "Plan", &copy.plan_id);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .button("Copy plan ID")
+                                    .on_hover_text(format!(
+                                        "Copy full 64-character plan ID for {}",
+                                        copy.repo_id
+                                    ))
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(copy.plan_id.clone());
+                                }
+                                if ui
+                                    .button("Copy revision")
+                                    .on_hover_text(format!(
+                                        "Copy full commit SHA for {}",
+                                        copy.repo_id
+                                    ))
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(copy.resolved_revision.clone());
+                                }
+                            });
                         });
                         if disk.is_some_and(|v| v.state == "mounted") {
                             ui.horizontal_wrapped(|ui| {

@@ -631,6 +631,7 @@ fn report_page(
                 &mut forms.language_override,
                 &mut forms.language_unsaved,
             );
+            preferences::guide_section(ui);
             ui.add_space(6.);
             ui.collapsing("Verify offline recovery locator", |ui| {
                 card(ui, |ui| {

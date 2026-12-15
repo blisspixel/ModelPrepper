@@ -551,6 +551,85 @@ pub(crate) fn language_section(
     });
 }
 
+pub(crate) fn guide_section(ui: &mut Ui) {
+    ui.add_space(6.);
+    ui.collapsing("Shortcuts, glossary & CLI companion", |ui| {
+        card(ui, |ui| {
+            ui.strong("What each stage means");
+            note(
+                ui,
+                "Preview: completely offline destination check. No publisher contact, no download.",
+            );
+            note(
+                ui,
+                "Review: fetches pinned commit metadata, file inventory, and license/config/policy evidence from Hugging Face without downloading weights or authorizing transfer.",
+            );
+            note(
+                ui,
+                "Approve: records a manual grant bound to the saved review, measured connection bounds, destination disk, and policy digest. Approval alone does not start a download until you start fetch or watch.",
+            );
+            note(
+                ui,
+                "Local adoption vs downloaded seal vs offline usability: upstream-verified local copies and downloaded seals verify file bytes, not that a model runs offline without a retained runtime and an offline task test.",
+            );
+            note(
+                ui,
+                "Protected: pins an exact saved revision into the protected stash. Every saved model stays kept by default.",
+            );
+            note(
+                ui,
+                "Retention preview: dry-run pool summary only. Never deletes files or mutates the vault.",
+            );
+            ui.separator();
+            ui.strong("Keyboard shortcuts (when no text field has focus)");
+            for (keys, dest) in [
+                ("Ctrl/Cmd+1", "Library"),
+                ("Ctrl/Cmd+2", "Add model"),
+                ("Ctrl/Cmd+3", "Saved reviews"),
+                ("Ctrl/Cmd+4", "Source events"),
+                ("Ctrl/Cmd+5", "Settings"),
+                ("Ctrl/Cmd+R", "Refresh current local view"),
+            ] {
+                row(ui, keys, dest);
+            }
+            ui.separator();
+            ui.strong("CLI, terminal view & MCP companion commands");
+            for (label, short_name, cmd) in [
+                ("Read-only terminal view", "tui", "modelprepper tui"),
+                ("Read-only MCP stdio server", "mcp", "modelprepper mcp"),
+                (
+                    "Dry-run retention preview",
+                    "retention",
+                    "modelprepper retention-preview",
+                ),
+                (
+                    "Bounded Hugging Face search",
+                    "discover",
+                    "modelprepper discover-hub --search qwen --limit 20",
+                ),
+                ("Offline languages list", "languages", "modelprepper languages"),
+            ] {
+                ui.push_id(short_name, |ui| {
+                    note(ui, label);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            eframe::egui::Label::new(eframe::egui::RichText::new(cmd).monospace())
+                                .selectable(true),
+                        );
+                        if ui
+                            .button(format!("Copy {short_name}"))
+                            .on_hover_text(format!("Copy command: {cmd}"))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(cmd.to_owned());
+                        }
+                    });
+                });
+            }
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

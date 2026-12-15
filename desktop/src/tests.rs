@@ -720,6 +720,11 @@ fn add_screen_shows_starter_models_and_retention_dry_run_renders_offline() {
     assert!(
         set_labels
             .iter()
+            .any(|s| s == "Shortcuts, glossary & CLI companion")
+    );
+    assert!(
+        set_labels
+            .iter()
             .any(|s| s == "Verify offline recovery locator")
     );
 
