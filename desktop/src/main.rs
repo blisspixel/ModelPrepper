@@ -76,6 +76,9 @@ struct Forms {
     source: String,
     revision: String,
     select: String,
+    discover_search: String,
+    discover_filter: String,
+    language_override: Option<String>,
     backup: String,
     snapshot: String,
     snapshot_sha256: String,
@@ -168,6 +171,9 @@ impl Desktop {
             Job::SetProtect { protect: true, .. } => "Pinning revision in the protected stash",
             Job::SetProtect { protect: false, .. } => "Removing explicit protection pin",
             Job::RetentionPreview => "Evaluating retention pools in dry-run mode",
+            Job::ToolLinks { verify: false } => "Reading recorded model-to-tool links",
+            Job::ToolLinks { verify: true } => "Verifying linked models and tool sets on disk",
+            Job::DiscoverHub(_) => "Running bounded Hugging Face model search",
             Job::Review(_) => "Requesting evidence from Hugging Face",
             _ => "Reading local storage",
         };
@@ -290,6 +296,7 @@ impl Desktop {
                             Report::Events(_) => Some(Job::Events),
                             Report::Settings(_) => Some(Job::Settings),
                             Report::Retention(_) => Some(Job::RetentionPreview),
+                            Report::ToolLinks(_) => Some(Job::ToolLinks { verify: false }),
                             Report::Review(rev) => Some(Job::Show(rev.plan_id.clone())),
                             _ => None,
                         },
@@ -611,7 +618,10 @@ fn report_page(
                 *submit = Some(Job::Open);
             }
         }
-        Report::Settings(settings) => preferences::show(ui, settings, submit),
+        Report::Settings(settings) => {
+            preferences::show(ui, settings, submit);
+            preferences::language_section(ui, &mut forms.language_override);
+        }
         Report::Events(status) => pages::events(ui, status, submit),
         Report::Library(status) => library(ui, status, submit, go, &mut forms.filter),
         Report::Preview(intent) => {
@@ -796,6 +806,109 @@ fn report_page(
                 }
                 if ui.button("Back to library").clicked() {
                     *submit = Some(Job::Open);
+                }
+            });
+        }
+        Report::ToolLinks(report) => {
+            section(ui, "LINKED TOOLS");
+            title(ui, "Model and tool archive links");
+            note(
+                ui,
+                "Saved links, disk verification, and offline runtime tests stay strictly separate.",
+            );
+            card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if action(ui, "Verify on disk") {
+                        *submit = Some(Job::ToolLinks { verify: true });
+                    }
+                    if ui.button("Back to library").clicked() {
+                        *submit = Some(Job::Open);
+                    }
+                });
+                if report.links.is_empty() {
+                    ui.separator();
+                    note(
+                        ui,
+                        "No model plans are linked to tool archives yet. Use `modelprepper link-tools --plan <model> --tools <tools>` to record one.",
+                    );
+                } else {
+                    details::pages(ui, "Linked sets", &report.links, |ui, link| {
+                        ui.separator();
+                        ui.strong(format!(
+                            "{}  ->  {}",
+                            link.model.repo_id, link.tools.repo_id
+                        ));
+                        note(
+                            ui,
+                            &format!(
+                                "Saved  /  Model verification: {}  /  Tool verification: {}  /  Tested: {}",
+                                link.model.verification, link.tools.verification, link.tested
+                            ),
+                        );
+                        if !link.note.is_empty() {
+                            note(ui, &format!("Note: {}", link.note));
+                        }
+                    });
+                }
+            });
+        }
+        Report::Discovery(snap) => {
+            section(ui, "BOUNDED DISCOVERY");
+            title(ui, "Hugging Face discovery snapshot");
+            note(ui, &snap.guidance);
+            card(ui, |ui| {
+                row(
+                    ui,
+                    "Scan",
+                    &format!(
+                        "{}  ({} candidate(s), {} page(s))",
+                        if snap.partial { "Partial" } else { "Complete" },
+                        snap.candidates.len(),
+                        snap.pages_fetched
+                    ),
+                );
+                if let Some(reason) = &snap.interrupted_reason {
+                    warning(ui, reason);
+                }
+                if snap.candidates.is_empty() {
+                    note(ui, "No matching models returned for this query.");
+                } else {
+                    let mut picked: Option<String> = None;
+                    details::pages(ui, "Candidates", &snap.candidates, |ui, cand| {
+                        ui.separator();
+                        ui.push_id(cand.position, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(&cand.repo_id)
+                                        .family(emphasis())
+                                        .strong()
+                                        .color(colors(ui).ink),
+                                );
+                                if let Some(tag) = &cand.pipeline_tag {
+                                    note(ui, tag);
+                                }
+                                if cand.gated {
+                                    warning(ui, "Gated");
+                                }
+                                if ui
+                                    .button("Use")
+                                    .on_hover_text(format!("Prefill {}", cand.repo_id))
+                                    .clicked()
+                                {
+                                    picked = Some(cand.repo_id.clone());
+                                }
+                            });
+                        });
+                    });
+                    if let Some(repo) = picked {
+                        forms.source = repo;
+                        forms.revision = "main".into();
+                        forms.select.clear();
+                        *go = Some(Proceed::Add);
+                    }
+                }
+                if ui.button("Back to Add model").clicked() {
+                    *go = Some(Proceed::Add);
                 }
             });
         }
