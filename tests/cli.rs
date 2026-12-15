@@ -1901,4 +1901,41 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
         mcp_lines[1]["result"]["structuredContent"]["network_contact"],
         false
     );
+
+    // Offline recovery locator qualification via CLI (mirror-only without --plan).
+    let locator_file = root.join("openface-locator.json");
+    fs::write(
+        &locator_file,
+        serde_json::json!({
+            "schema_version": 1,
+            "source_id": "openface",
+            "source_release": "v0.3.4",
+            "locator_uri": "magnet:?xt=urn:btih:7777777777777777777777777777777777777777",
+            "infohash": "7777777777777777777777777777777777777777",
+            "repo_id": "example/tiny-model",
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "representation": "original",
+            "files": [
+                {
+                    "path": "model.safetensors",
+                    "size_bytes": 1024,
+                    "digest_kind": "torrent_piece_root",
+                    "digest_value": "6666666666666666666666666666666666666666666666666666666666666666"
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let locator_out = binary(&[
+        "verify-locator",
+        "--manifest",
+        locator_file.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(!locator_out.status.success());
+    let locator_json: serde_json::Value = serde_json::from_slice(&locator_out.stdout).unwrap();
+    assert_eq!(locator_json["coverage"], "unverified_no_review");
+    assert_eq!(locator_json["publisher_provenance_established"], false);
+    assert_eq!(locator_json["network_contact"], false);
 }

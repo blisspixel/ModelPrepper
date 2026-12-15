@@ -347,7 +347,7 @@ mod tests {
         assert_eq!(next.matches[1].id, "kaggle-models");
         let tail = search(
             include_str!("../examples/discovery.toml"),
-            Some("pirateface"),
+            Some("openface"),
             20,
         )
         .unwrap();

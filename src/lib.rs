@@ -16,6 +16,7 @@ pub mod integrity;
 pub mod inventory;
 pub mod kit;
 pub mod licenses;
+pub mod locator;
 pub mod mcp;
 mod network;
 pub mod plan;

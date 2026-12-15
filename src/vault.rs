@@ -63,12 +63,13 @@ pub use restore::{
     import_baseline, keep_tools, preview_recovery, rebuild, recover_missing, replica, replica_for,
     restore_tools, verify_sealed, verify_sealed_on_volume,
 };
+#[cfg(test)]
+pub(crate) use review::ProposalSummary;
+pub use review::SourceReview;
 pub use review::{
     AddPreview, Decision, Proposal, ProposalPage, decide, preview_add, proposals, propose,
     show_proposal,
 };
-#[cfg(test)]
-pub(crate) use review::{ProposalSummary, SourceReview};
 pub use seal::{PROVENANCE_RANGED_HTTPS, Seal, SealStop, fetch, fetch_with_progress, seal_staged};
 pub use tool_links::{
     PlanToolLink, ToolDependency, ToolLinkChange, ToolLinksReport, link_tools, tool_links,

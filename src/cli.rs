@@ -481,6 +481,18 @@ pub enum LocalCopiesCommand {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
     },
+    /// Qualify a bounded local recovery manifest against a saved publisher review offline.
+    VerifyLocator {
+        /// Vault configuration file (required only when --plan is provided).
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Optional saved review plan id to compare against the recovery manifest.
+        #[arg(long)]
+        plan: Option<String>,
+        /// Path to a local schema-1 recovery locator JSON manifest.
+        #[arg(long)]
+        manifest: PathBuf,
+    },
     /// Inspect GGUF structure in a saved bundle offline, without running it.
     InspectGguf {
         /// Directory containing modelprepper-bundle.json.
@@ -1185,6 +1197,31 @@ pub(crate) fn execute_with(
         Command::LocalCopies(LocalCopiesCommand::Protected { config }) => {
             let report = crate::vault::protected_plans(&located_config(&config)?)?;
             show(&view, &report, true, crate::present::render_protected)
+        }
+        Command::LocalCopies(LocalCopiesCommand::VerifyLocator {
+            config,
+            plan,
+            manifest,
+        }) => {
+            let bytes = crate::locator::read_manifest_file(&manifest)?;
+            let proposal = match plan.as_deref() {
+                Some(plan_id) => Some(crate::vault::show_proposal(
+                    &located_config(&config)?,
+                    plan_id,
+                )?),
+                None => None,
+            };
+            let report = crate::locator::qualify_against_review(
+                &bytes,
+                proposal.as_ref().map(|p| &p.review),
+            )?;
+            let ok = report.coverage == "complete_digest_match";
+            show(
+                &view,
+                &report,
+                ok,
+                crate::present::render_locator_qualification,
+            )
         }
         Command::LocalCopies(LocalCopiesCommand::InspectGguf {
             bundle,
