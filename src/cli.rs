@@ -481,6 +481,20 @@ pub enum LocalCopiesCommand {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
     },
+    /// Preview retention pools and protected-stash usage offline in dry-run mode (never deletes files).
+    RetentionPreview {
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Retention policy mode to preview: `keep-all` (default) or `make-room`.
+        #[arg(long, default_value = "keep-all")]
+        mode: String,
+        /// Newest sealed revisions to keep per repository under `make-room` (minimum 1).
+        #[arg(long, default_value_t = 2)]
+        keep_revisions: usize,
+        /// Protected stash cap (for example 500GB); defaults to half of max_stored_bytes.
+        #[arg(long)]
+        stash_cap: Option<String>,
+    },
     /// Qualify a bounded local recovery manifest against a saved publisher review offline.
     VerifyLocator {
         /// Vault configuration file (required only when --plan is provided).
@@ -1197,6 +1211,33 @@ pub(crate) fn execute_with(
         Command::LocalCopies(LocalCopiesCommand::Protected { config }) => {
             let report = crate::vault::protected_plans(&located_config(&config)?)?;
             show(&view, &report, true, crate::present::render_protected)
+        }
+        Command::LocalCopies(LocalCopiesCommand::RetentionPreview {
+            config,
+            mode,
+            keep_revisions,
+            stash_cap,
+        }) => {
+            let located = located_config(&config)?;
+            let parsed_mode = crate::vault::RetentionMode::parse(&mode)?;
+            let stash_cap_bytes = match stash_cap.as_deref() {
+                Some(raw) => crate::settings::parse_size(raw, false)?,
+                None => located.storage.max_stored_bytes / 2,
+            };
+            let report = crate::vault::retention_preview(
+                &located,
+                crate::vault::RetentionPolicy {
+                    mode: parsed_mode,
+                    keep_revisions,
+                    stash_cap_bytes,
+                },
+            )?;
+            show(
+                &view,
+                &report,
+                true,
+                crate::present::render_retention_preview,
+            )
         }
         Command::LocalCopies(LocalCopiesCommand::VerifyLocator {
             config,

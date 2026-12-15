@@ -44,6 +44,7 @@ pub(crate) use seal::checked_stage;
 pub use setup::{Setup, setup, setup_with_backup};
 mod collection;
 mod protect;
+mod retention;
 mod tool_links;
 mod upstream;
 mod watch;
@@ -62,6 +63,10 @@ pub use restore::{
     Replica, ReplicaExpectation, ReplicaStop, SealedVerification, ToolReceipt, ToolRestore,
     import_baseline, keep_tools, preview_recovery, rebuild, recover_missing, replica, replica_for,
     restore_tools, verify_sealed, verify_sealed_on_volume,
+};
+pub use retention::{
+    RetentionEntry, RetentionMode, RetentionPolicy, RetentionPolicyView, RetentionPreviewReport,
+    retention_preview,
 };
 #[cfg(test)]
 pub(crate) use review::ProposalSummary;
