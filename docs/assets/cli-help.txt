@@ -18,8 +18,8 @@ Setup:
                   catalog
   settings        See every setting, or change one: settings set quota 400GB
   update          Check GitHub Releases or install a verified native update
-  add             Preview a model offline. Use --review to save a publisher
-                  review
+  add             Preview a model offline, or show the dated starter list with
+                  --starter
 
 Review a source:
   resolve         Resolve a public model to a pinned commit and inspect its

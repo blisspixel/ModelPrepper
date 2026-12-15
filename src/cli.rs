@@ -224,10 +224,11 @@ pub enum SetupCommand {
 #[derive(Debug, Subcommand)]
 #[command(term_width = 80)]
 pub enum ReviewCommand {
-    /// Preview a model offline. Use --review to save a publisher review.
+    /// Preview a model offline, or show the dated starter list with --starter.
     Add {
         /// Hugging Face owner/model or official model page URL.
-        source: String,
+        #[arg(required_unless_present = "starter")]
+        source: Option<String>,
         /// Existing vault configuration file.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
@@ -238,8 +239,11 @@ pub enum ReviewCommand {
         #[arg(long = "select")]
         select: Vec<String>,
         /// Contact Hugging Face for metadata and terms. Never approve or fetch weights.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "starter")]
         review: bool,
+        /// Show the dated offline starter list with local hardware and disk fit.
+        #[arg(long, conflicts_with_all = ["source", "review", "select", "revision"])]
+        starter: bool,
     },
     /// Resolve a public model to a pinned commit and inspect its license evidence.
     Resolve {
@@ -850,7 +854,25 @@ pub(crate) fn execute_with(
             revision,
             select,
             review,
+            starter,
         }) => {
+            if starter {
+                let located = if config.is_file() {
+                    Some(located_config(&config)?)
+                } else {
+                    None
+                };
+                let report = crate::fit::starter_report(located.as_ref())?;
+                return show(&view, &report, true, |report| {
+                    crate::present::render_starter(report, view.color, view.columns)
+                });
+            }
+            let source = source.ok_or_else(|| {
+                Error::new(
+                    "invalid_repo",
+                    "pass a Hugging Face owner/model or --starter",
+                )
+            })?;
             let config = located_config(&config)?;
             let choice = crate::config::FileChoice {
                 profile: (!select.is_empty())

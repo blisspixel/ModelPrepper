@@ -1800,4 +1800,26 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
             .unwrap()
             .is_empty()
     );
+
+    // Offline starter list works both with a vault and without a vault,
+    // and never contacts a publisher or authorizes a transfer.
+    let starter = json(&["add", "--starter", "--config", cfg]);
+    assert_eq!(starter["status"], "starter_preview");
+    assert_eq!(starter["publisher_host"], "huggingface.co");
+    assert_eq!(starter["network_contact"], false);
+    assert_eq!(starter["transfer_authorized"], false);
+    assert_eq!(starter["entries"].as_array().unwrap().len(), 3);
+    assert!(starter["available_disk_bytes"].as_u64().is_some());
+
+    let missing_cfg = root.join("no-vault.toml");
+    let no_vault = json(&[
+        "add",
+        "--starter",
+        "--config",
+        missing_cfg.to_str().unwrap(),
+    ]);
+    assert_eq!(no_vault["status"], "starter_preview");
+    assert!(no_vault["available_disk_bytes"].is_null());
+    assert_eq!(no_vault["entries"][0]["disk_fit"], "unknown");
+    assert!(!binary(&["add", "--starter", "--review"]).status.success());
 }
