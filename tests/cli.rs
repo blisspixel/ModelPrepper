@@ -1977,4 +1977,10 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
     assert_eq!(news["publisher_removal_established"], false);
     assert_eq!(news["transfer_authorized"], false);
     assert_eq!(news["publisher_announcement_count"], 1);
+
+    // Offline languages catalog via CLI.
+    let langs = json(&["languages", "--lang", "haw"]);
+    assert_eq!(langs["active"]["tag"], "haw");
+    assert_eq!(langs["network_contact"], false);
+    assert_eq!(langs["locales"].as_array().unwrap().len(), 13);
 }

@@ -23,6 +23,8 @@ Setup:
   update             Check GitHub Releases or install a verified native update
   mcp                Run a read-only Model Context Protocol (MCP) server over
                      stdio
+  languages          List compiled offline languages and preview localized
+                     setup, review, and recovery notices
   add                Preview a model offline, or show the dated starter list
                      with --starter
 

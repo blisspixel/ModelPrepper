@@ -32,9 +32,15 @@ pub enum LocaleId {
     Es,
     Fr,
     De,
+    Pt,
+    It,
     Ja,
+    Ko,
+    Zh,
+    Uk,
     Ar,
     Haw,
+    La,
 }
 
 impl LocaleId {
@@ -43,9 +49,15 @@ impl LocaleId {
         Self::Es,
         Self::Fr,
         Self::De,
+        Self::Pt,
+        Self::It,
         Self::Ja,
+        Self::Ko,
+        Self::Zh,
+        Self::Uk,
         Self::Ar,
         Self::Haw,
+        Self::La,
     ];
 
     pub fn tag(self) -> &'static str {
@@ -54,9 +66,15 @@ impl LocaleId {
             Self::Es => "es",
             Self::Fr => "fr",
             Self::De => "de",
+            Self::Pt => "pt",
+            Self::It => "it",
             Self::Ja => "ja",
+            Self::Ko => "ko",
+            Self::Zh => "zh",
+            Self::Uk => "uk",
             Self::Ar => "ar",
             Self::Haw => "haw",
+            Self::La => "la",
         }
     }
 
@@ -66,9 +84,15 @@ impl LocaleId {
             Self::Es => "Español",
             Self::Fr => "Français",
             Self::De => "Deutsch",
+            Self::Pt => "Português",
+            Self::It => "Italiano",
             Self::Ja => "日本語",
+            Self::Ko => "한국어",
+            Self::Zh => "中文",
+            Self::Uk => "Українська",
             Self::Ar => "العربية",
             Self::Haw => "ʻŌlelo Hawaiʻi",
+            Self::La => "Latina",
         }
     }
 
@@ -107,9 +131,15 @@ impl LocaleId {
             "es" => Some(Self::Es),
             "fr" => Some(Self::Fr),
             "de" => Some(Self::De),
+            "pt" => Some(Self::Pt),
+            "it" => Some(Self::It),
             "ja" => Some(Self::Ja),
+            "ko" => Some(Self::Ko),
+            "zh" => Some(Self::Zh),
+            "uk" => Some(Self::Uk),
             "ar" => Some(Self::Ar),
             "haw" => Some(Self::Haw),
+            "la" => Some(Self::La),
             _ => None,
         }
     }
@@ -174,6 +204,49 @@ pub struct LocaleSummary {
     pub translated_keys: usize,
     pub total_keys: usize,
     pub complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LocalizedMessageEntry {
+    pub key: MessageKey,
+    pub text: &'static str,
+    pub locale: LocaleId,
+    pub fell_back_to_english: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LanguageCatalogReport {
+    pub schema_version: u32,
+    pub active: LocaleResolution,
+    pub messages: Vec<LocalizedMessageEntry>,
+    pub locales: Vec<LocaleSummary>,
+    pub network_contact: bool,
+}
+
+/// Build an offline report of the active locale, localized core notices, and all
+/// compiled offline locales.
+pub fn languages_report(explicit_override: Option<&str>) -> LanguageCatalogReport {
+    let active = resolve_from_env(explicit_override);
+    let messages = MessageKey::ALL
+        .iter()
+        .copied()
+        .map(|key| {
+            let res = lookup(active.locale, key);
+            LocalizedMessageEntry {
+                key,
+                text: res.text,
+                locale: res.locale,
+                fell_back_to_english: res.fell_back_to_english,
+            }
+        })
+        .collect();
+    LanguageCatalogReport {
+        schema_version: 1,
+        active,
+        messages,
+        locales: catalog_report(),
+        network_contact: false,
+    }
 }
 
 /// Resolve the active locale from an explicit override, then an environment locale,
@@ -480,6 +553,168 @@ fn raw_translation(locale: LocaleId, key: MessageKey) -> Option<&'static str> {
                 "Setzen Sie MODELPREPPER_LANG=en jederzeit, um zu Englisch zurückzukehren."
             }
         }),
+        LocaleId::Pt => Some(match key {
+            MessageKey::SetupPreviewHeading => {
+                "Pré-visualização da configuração do cofre (offline)"
+            }
+            MessageKey::SetupNoFilesModified => "Nenhum arquivo ou disco foi modificado.",
+            MessageKey::SetupConfirmRequired => {
+                "Execute novamente com o token de confirmação exato para criar o cofre."
+            }
+            MessageKey::ReviewNotApprovalWarning => {
+                "Uma revisão de fonte não aprova nem inicia um download."
+            }
+            MessageKey::ApprovalManualOnly => {
+                "As transferências exigem aprovação manual explícita por revisão."
+            }
+            MessageKey::TransferNotAuthorized => "Transferência não autorizada.",
+            MessageKey::RecoveryOfflineOnly => {
+                "A recuperação funciona offline usando pacotes ou instantâneos locais."
+            }
+            MessageKey::RecoveryMissingCatalogWarning => {
+                "O banco de dados do catálogo está ausente; reconstrua a partir dos volumes marcados ou restaure um instantâneo verificado."
+            }
+            MessageKey::RecoveryNoGrantsRestored => {
+                "Reconstruir a partir de pacotes restaura apenas registros de custódia, nunca autorizações de transferência."
+            }
+            MessageKey::RecoveryVerifyLocalNext => {
+                "Verifique os arquivos locais com verify-local antes da adoção."
+            }
+            MessageKey::ReturnToEnglishHint => {
+                "Defina MODELPREPPER_LANG=en a qualquer momento para voltar ao inglês."
+            }
+        }),
+        LocaleId::It => Some(match key {
+            MessageKey::SetupPreviewHeading => "Anteprima configurazione del deposito (offline)",
+            MessageKey::SetupNoFilesModified => "Nessun file o disco è stato modificato.",
+            MessageKey::SetupConfirmRequired => {
+                "Esegui di nuovo con il token di conferma esatto per creare il deposito."
+            }
+            MessageKey::ReviewNotApprovalWarning => {
+                "Una revisione della fonte non approva né avvia alcun download."
+            }
+            MessageKey::ApprovalManualOnly => {
+                "I trasferimenti richiedono un'approvazione manuale esplicita per ogni revisione."
+            }
+            MessageKey::TransferNotAuthorized => "Trasferimento non autorizzato.",
+            MessageKey::RecoveryOfflineOnly => {
+                "Il ripristino funziona offline tramite pacchetti o snapshot locali."
+            }
+            MessageKey::RecoveryMissingCatalogWarning => {
+                "Database del catalogo mancante; ricostruisci dai volumi contrassegnati o ripristina uno snapshot verificato."
+            }
+            MessageKey::RecoveryNoGrantsRestored => {
+                "La ricostruzione dai pacchetti ripristina solo i registri di custodia, mai le autorizzazioni di trasferimento."
+            }
+            MessageKey::RecoveryVerifyLocalNext => {
+                "Verifica i file locali con verify-local prima dell'adozione."
+            }
+            MessageKey::ReturnToEnglishHint => {
+                "Imposta MODELPREPPER_LANG=en in qualsiasi momento per tornare all'inglese."
+            }
+        }),
+        LocaleId::Ko => Some(match key {
+            MessageKey::SetupPreviewHeading => "보관함 설정 미리보기 (오프라인)",
+            MessageKey::SetupNoFilesModified => "파일이나 디스크가 변경되지 않았습니다.",
+            MessageKey::SetupConfirmRequired => {
+                "보관함을 만들려면 정확한 확인 토큰으로 다시 실행하세요."
+            }
+            MessageKey::ReviewNotApprovalWarning => {
+                "소스 검토만으로는 다운로드가 승인되거나 시작되지 않습니다."
+            }
+            MessageKey::ApprovalManualOnly => "전송에는 검토마다 명시적인 수동 승인이 필요합니다.",
+            MessageKey::TransferNotAuthorized => "전송이 승인되지 않았습니다.",
+            MessageKey::RecoveryOfflineOnly => {
+                "복구는 로컬 번들 또는 스냅샷을 사용해 오프라인으로 실행됩니다."
+            }
+            MessageKey::RecoveryMissingCatalogWarning => {
+                "카탈로그 데이터베이스가 없습니다. 표시된 볼륨에서 재구축하거나 검증된 스냅샷을 복원하세요."
+            }
+            MessageKey::RecoveryNoGrantsRestored => {
+                "번들에서 재구축하면 보관 기록만 복원되며 전송 권한이나 승인은 복원되지 않습니다."
+            }
+            MessageKey::RecoveryVerifyLocalNext => {
+                "가져오기 전에 verify-local로 로컬 파일을 검증하세요."
+            }
+            MessageKey::ReturnToEnglishHint => {
+                "언제든지 MODELPREPPER_LANG=en을 설정하여 영어로 돌아갈 수 있습니다."
+            }
+        }),
+        LocaleId::Zh => Some(match key {
+            MessageKey::SetupPreviewHeading => "保管库设置预览（离线）",
+            MessageKey::SetupNoFilesModified => "未修改任何文件或磁盘。",
+            MessageKey::SetupConfirmRequired => "请使用准确的确认令牌重新运行以创建保管库。",
+            MessageKey::ReviewNotApprovalWarning => "来源审查不会批准或启动下载。",
+            MessageKey::ApprovalManualOnly => "每次传输都需要针对该审查进行明确的人工批准。",
+            MessageKey::TransferNotAuthorized => "传输未获授权。",
+            MessageKey::RecoveryOfflineOnly => "恢复使用本地包或快照在离线状态下运行。",
+            MessageKey::RecoveryMissingCatalogWarning => {
+                "目录数据库缺失；请从已标记卷重建或恢复经验证的快照。"
+            }
+            MessageKey::RecoveryNoGrantsRestored => {
+                "从包重建仅恢复保管记录，不会恢复传输授权或批准。"
+            }
+            MessageKey::RecoveryVerifyLocalNext => "在纳管前请先使用 verify-local 验证本地文件。",
+            MessageKey::ReturnToEnglishHint => "随时设置 MODELPREPPER_LANG=en 即可切换回英文。",
+        }),
+        LocaleId::Uk => Some(match key {
+            MessageKey::SetupPreviewHeading => "Попередній перегляд налаштування сховища (офлайн)",
+            MessageKey::SetupNoFilesModified => "Жодні файли чи диски не змінювалися.",
+            MessageKey::SetupConfirmRequired => {
+                "Запустіть повторно з точним токеном підтвердження, щоб створити сховище."
+            }
+            MessageKey::ReviewNotApprovalWarning => {
+                "Перевірка джерела не схвалює та не запускає завантаження."
+            }
+            MessageKey::ApprovalManualOnly => {
+                "Передачі потребують явного ручного схвалення для кожної перевірки."
+            }
+            MessageKey::TransferNotAuthorized => "Передачу не дозволено.",
+            MessageKey::RecoveryOfflineOnly => {
+                "Відновлення працює офлайн за допомогою локальних пакетів або знімків."
+            }
+            MessageKey::RecoveryMissingCatalogWarning => {
+                "База каталогу відсутня; перебудуйте з позначених томів або відновіть перевірений знімок."
+            }
+            MessageKey::RecoveryNoGrantsRestored => {
+                "Перебудова з пакетів відновлює лише записи зберігання, але ніколи не відновлює дозволи на передачу."
+            }
+            MessageKey::RecoveryVerifyLocalNext => {
+                "Перевірте локальні файли за допомогою verify-local перед додаванням."
+            }
+            MessageKey::ReturnToEnglishHint => {
+                "Встановіть MODELPREPPER_LANG=en у будь-який момент, щоб повернутися до англійської."
+            }
+        }),
+        LocaleId::La => Some(match key {
+            MessageKey::SetupPreviewHeading => "Praevisio institutionis scrinii (sine rete)",
+            MessageKey::SetupNoFilesModified => "Nulli fasciculi aut disci mutati sunt.",
+            MessageKey::SetupConfirmRequired => {
+                "Iterum exsequere cum tessera confirmationis exacta ut scrinium crees."
+            }
+            MessageKey::ReviewNotApprovalWarning => {
+                "Recognitio fontis nec approbat nec incipit transmissionem."
+            }
+            MessageKey::ApprovalManualOnly => {
+                "Transmissiones approbationem manualem expressam pro quaque recognitione requirunt."
+            }
+            MessageKey::TransferNotAuthorized => "Transmissio non concessa.",
+            MessageKey::RecoveryOfflineOnly => {
+                "Recuperatio sine rete per fasciculos aut imagines locales operatur."
+            }
+            MessageKey::RecoveryMissingCatalogWarning => {
+                "Basis catalogi deest; ex voluminibus signatis refice aut imaginem probatam restitue."
+            }
+            MessageKey::RecoveryNoGrantsRestored => {
+                "Refectio ex fasciculis sola custodiae monumenta restituit, numquam concessiones transmissionis."
+            }
+            MessageKey::RecoveryVerifyLocalNext => {
+                "Fasciculos locales cum verify-local ante adoptionem proba."
+            }
+            MessageKey::ReturnToEnglishHint => {
+                "Pone MODELPREPPER_LANG=en quovis tempore ut ad linguam Anglicam redeas."
+            }
+        }),
         LocaleId::Ja => Some(match key {
             MessageKey::SetupPreviewHeading => "保管庫セットアップのプレビュー（オフライン）",
             MessageKey::SetupNoFilesModified => "ファイルやディスクは変更されていません。",
@@ -595,11 +830,28 @@ mod tests {
         assert_eq!(LocaleId::parse("es_ES.UTF-8"), Some(LocaleId::Es));
         assert_eq!(LocaleId::parse("fr_FR@euro"), Some(LocaleId::Fr));
         assert_eq!(LocaleId::parse("de-AT"), Some(LocaleId::De));
+        assert_eq!(LocaleId::parse("pt_BR.UTF-8"), Some(LocaleId::Pt));
+        assert_eq!(LocaleId::parse("it_IT"), Some(LocaleId::It));
         assert_eq!(LocaleId::parse("ja_JP.UTF-8"), Some(LocaleId::Ja));
+        assert_eq!(LocaleId::parse("ko_KR.UTF-8"), Some(LocaleId::Ko));
+        assert_eq!(LocaleId::parse("zh-Hans"), Some(LocaleId::Zh));
+        assert_eq!(LocaleId::parse("uk_UA.UTF-8"), Some(LocaleId::Uk));
         assert_eq!(LocaleId::parse("ar_SA.UTF-8"), Some(LocaleId::Ar));
         assert_eq!(LocaleId::parse("haw_US.UTF-8"), Some(LocaleId::Haw));
+        assert_eq!(LocaleId::parse("la"), Some(LocaleId::La));
         assert_eq!(LocaleId::parse("C"), None);
         assert_eq!(LocaleId::parse(""), None);
+
+        let report_ar = languages_report(Some("ar"));
+        assert_eq!(report_ar.active.locale, LocaleId::Ar);
+        assert_eq!(report_ar.locales.len(), 13);
+        let rendered_ar = crate::present::render_languages(&report_ar);
+        assert!(rendered_ar.contains("Offline languages (13 compiled)"));
+        assert!(rendered_ar.contains("rtl"));
+
+        let report_en = languages_report(Some("en"));
+        let rendered_en = crate::present::render_languages(&report_en);
+        assert!(rendered_en.contains("verified"));
 
         let override_wins = resolve_locale(Some("haw"), Some("de_DE.UTF-8"));
         assert_eq!(override_wins.locale, LocaleId::Haw);
