@@ -1,0 +1,911 @@
+//! Bounded, paginated Hugging Face model discovery with saved schema-1 snapshots (M8, Wave 65).
+//!
+//! Executes an explicit user-supplied query with hard per-page size, page-count, and
+//! candidate ceilings, preserving exact retrieval order and recording query parameters
+//! and UTC timestamp. Treats interrupted scans as partial and never infers model removal
+//! from an absent candidate. Popularity and card metadata can inform review; they never
+//! verify licenses or approve a transfer.
+
+use crate::http::Http;
+use crate::validation::normalize_repo;
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::path::Path;
+use url::Url;
+
+/// Maximum response bytes accepted for one discovery page (1 MiB).
+pub const MAX_PAGE_BYTES: u64 = 1024 * 1024;
+
+/// Maximum snapshot file size accepted when loading from disk (4 MiB).
+pub const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum candidates per page (1..=100).
+pub const MAX_LIMIT_PER_PAGE: u32 = 100;
+
+/// Maximum pages fetched in one bounded run (1..=5).
+pub const MAX_PAGES_PER_RUN: u32 = 5;
+
+/// Maximum total candidates kept in one snapshot.
+pub const MAX_TOTAL_CANDIDATES: usize = 500;
+
+const MAX_TAGS_PER_CANDIDATE: usize = 16;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    pub limit: u32,
+    pub max_pages: u32,
+}
+
+impl DiscoveryQuery {
+    pub fn validate(&self) -> Result<()> {
+        let has_term = self.search.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || self.author.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || self.filter.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if !has_term {
+            return Err(Error::new(
+                "invalid_discovery_query",
+                "specify at least one of --search, --author, or --filter",
+            ));
+        }
+        if let Some(s) = &self.search
+            && s.trim().len() > 120
+        {
+            return Err(Error::new(
+                "invalid_discovery_query",
+                "search query must be at most 120 characters",
+            ));
+        }
+        if let Some(a) = &self.author
+            && a.trim().len() > 80
+        {
+            return Err(Error::new(
+                "invalid_discovery_query",
+                "author filter must be at most 80 characters",
+            ));
+        }
+        if let Some(f) = &self.filter
+            && f.trim().len() > 80
+        {
+            return Err(Error::new(
+                "invalid_discovery_query",
+                "tag filter must be at most 80 characters",
+            ));
+        }
+        if self.limit == 0 || self.limit > MAX_LIMIT_PER_PAGE {
+            return Err(Error::new(
+                "invalid_discovery_query",
+                format!("limit must be between 1 and {MAX_LIMIT_PER_PAGE}"),
+            ));
+        }
+        if self.max_pages == 0 || self.max_pages > MAX_PAGES_PER_RUN {
+            return Err(Error::new(
+                "invalid_discovery_query",
+                format!("max_pages must be between 1 and {MAX_PAGES_PER_RUN}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryCandidate {
+    pub position: usize,
+    pub repo_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub likes: Option<u64>,
+    pub gated: bool,
+    pub private: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverySnapshot {
+    pub schema_version: u32,
+    pub retrieved_at_utc: String,
+    pub publisher_host: String,
+    pub network_route: String,
+    pub query: DiscoveryQuery,
+    pub pages_fetched: u32,
+    pub partial: bool,
+    pub truncated_at_page_limit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_reason: Option<String>,
+    pub candidates: Vec<DiscoveryCandidate>,
+    pub ranked: bool,
+    pub absence_implies_removal: bool,
+    pub license_verified: bool,
+    pub transfer_authorized: bool,
+    pub network_contact: bool,
+    pub guidance: String,
+}
+
+const CANONICAL_GUIDANCE: &str = "Discovery snapshot only. Popularity and tags inform review; resolve shortlisted repos individually with `modelprepper add <repo> --review` before any approval.";
+
+/// Execute a bounded, paginated Hugging Face model discovery query over the configured route.
+pub fn discover_hub(query: &DiscoveryQuery, proxy: Option<&str>) -> Result<DiscoverySnapshot> {
+    query.validate()?;
+    let http = Http::routed(proxy)?;
+    let route = crate::network::label(proxy).to_owned();
+    let origin = Url::parse("https://huggingface.co")
+        .map_err(|e| Error::new("invalid_url", e.to_string()))?;
+    discover_at(&http, &origin, &route, query)
+}
+
+pub(crate) fn discover_at(
+    http: &Http,
+    origin: &Url,
+    network_route: &str,
+    query: &DiscoveryQuery,
+) -> Result<DiscoverySnapshot> {
+    query.validate()?;
+    let mut url = origin
+        .join("/api/models")
+        .map_err(|e| Error::new("invalid_url", e.to_string()))?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        if let Some(search) = query
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            pairs.append_pair("search", search);
+        }
+        if let Some(author) = query
+            .author
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            pairs.append_pair("author", author);
+        }
+        if let Some(filter) = query
+            .filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            pairs.append_pair("filter", filter);
+        }
+        pairs.append_pair("limit", &query.limit.to_string());
+    }
+
+    let expected_origin = origin.origin().ascii_serialization();
+    let publisher_host = origin.host_str().unwrap_or("huggingface.co").to_owned();
+    let mut candidates = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut pages_fetched = 0u32;
+    let mut partial = false;
+    let mut truncated_at_page_limit = false;
+    let mut interrupted_reason: Option<String> = None;
+    let mut next_url = Some(url);
+
+    while let Some(current_url) = next_url.take() {
+        let fetched = http.get_with_link(&current_url, MAX_PAGE_BYTES);
+        let (body, link_header) = match fetched {
+            Ok(pair) => pair,
+            Err(error) => {
+                if pages_fetched == 0 {
+                    return Err(error);
+                }
+                partial = true;
+                interrupted_reason = Some(format!("{}: {}", error.code, error.message));
+                break;
+            }
+        };
+        let page_items = match parse_page(&body) {
+            Ok(items) => items,
+            Err(error) => {
+                if pages_fetched == 0 {
+                    return Err(error);
+                }
+                partial = true;
+                interrupted_reason = Some(format!("{}: {}", error.code, error.message));
+                break;
+            }
+        };
+
+        pages_fetched += 1;
+        let mut hit_candidate_cap = false;
+        for mut item in page_items {
+            if candidates.len() >= MAX_TOTAL_CANDIDATES {
+                hit_candidate_cap = true;
+                truncated_at_page_limit = true;
+                partial = true;
+                break;
+            }
+            if seen.insert(item.repo_id.clone()) {
+                item.position = candidates.len();
+                candidates.push(item);
+            }
+        }
+
+        if let Some(link) = link_header.as_deref()
+            && let Some(raw_next) = parse_next_link(link)
+        {
+            match validate_next_page_url(origin, &expected_origin, &raw_next) {
+                Ok(validated) => {
+                    if hit_candidate_cap
+                        || pages_fetched >= query.max_pages
+                        || candidates.len() >= MAX_TOTAL_CANDIDATES
+                    {
+                        truncated_at_page_limit = true;
+                        partial = true;
+                    } else {
+                        next_url = Some(validated);
+                    }
+                }
+                Err(error) => {
+                    partial = true;
+                    interrupted_reason = Some(format!("{}: {}", error.code, error.message));
+                }
+            }
+        }
+    }
+
+    Ok(DiscoverySnapshot {
+        schema_version: 1,
+        retrieved_at_utc: current_utc_timestamp(),
+        publisher_host,
+        network_route: network_route.to_owned(),
+        query: query.clone(),
+        pages_fetched,
+        partial,
+        truncated_at_page_limit,
+        interrupted_reason,
+        candidates,
+        ranked: false,
+        absence_implies_removal: false,
+        license_verified: false,
+        transfer_authorized: false,
+        network_contact: true,
+        guidance: CANONICAL_GUIDANCE.into(),
+    })
+}
+
+/// Write a discovery snapshot to a new file (refusing to overwrite any existing file).
+pub fn save_snapshot(path: &Path, snapshot: &DiscoverySnapshot) -> Result<()> {
+    let encoded = serde_json::to_vec_pretty(snapshot)
+        .map_err(|e| Error::new("serialize_failed", e.to_string()))?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            Error::new(
+                "snapshot_write_failed",
+                format!("cannot create {}: {error}", path.display()),
+            )
+        })?;
+    file.write_all(&encoded)
+        .and_then(|()| file.write_all(b"\n"))
+        .and_then(|()| file.sync_all())
+        .map_err(|error| {
+            Error::new(
+                "snapshot_write_failed",
+                format!("cannot write {}: {error}", path.display()),
+            )
+        })
+}
+
+/// Load and validate a previously saved schema-1 discovery snapshot offline.
+pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
+    let file = std::fs::File::open(path).map_err(|error| {
+        Error::new(
+            "snapshot_unreadable",
+            format!("cannot read {}: {error}", path.display()),
+        )
+    })?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SNAPSHOT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            Error::new(
+                "snapshot_unreadable",
+                format!("cannot read {}: {error}", path.display()),
+            )
+        })?;
+    if bytes.len() > MAX_SNAPSHOT_BYTES {
+        return Err(Error::new(
+            "snapshot_too_large",
+            format!("discovery snapshot exceeds {MAX_SNAPSHOT_BYTES} byte limit"),
+        ));
+    }
+    let mut snapshot: DiscoverySnapshot = serde_json::from_slice(&bytes).map_err(|error| {
+        Error::new(
+            "invalid_discovery_snapshot",
+            format!("cannot parse discovery snapshot: {error}"),
+        )
+    })?;
+    if snapshot.schema_version != 1 {
+        return Err(Error::new(
+            "unsupported_discovery_schema",
+            format!(
+                "discovery snapshot schema_version {} is unsupported; expected 1",
+                snapshot.schema_version
+            ),
+        ));
+    }
+    snapshot.query.validate()?;
+    if snapshot.candidates.len() > MAX_TOTAL_CANDIDATES {
+        return Err(Error::new(
+            "invalid_discovery_snapshot",
+            format!("discovery snapshot exceeds {MAX_TOTAL_CANDIDATES} candidate limit"),
+        ));
+    }
+    for cand in &mut snapshot.candidates {
+        cand.repo_id = normalize_repo(&cand.repo_id)?;
+    }
+    // Offline load never contacts the network, trusts forged guidance, or grants authority.
+    snapshot.network_contact = false;
+    snapshot.ranked = false;
+    snapshot.absence_implies_removal = false;
+    snapshot.license_verified = false;
+    snapshot.transfer_authorized = false;
+    snapshot.guidance = CANONICAL_GUIDANCE.into();
+    Ok(snapshot)
+}
+
+fn parse_page(bytes: &[u8]) -> Result<Vec<DiscoveryCandidate>> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| {
+        Error::new(
+            "invalid_discovery_response",
+            "discovery page is not valid JSON",
+        )
+    })?;
+    let arr = value.as_array().ok_or_else(|| {
+        Error::new(
+            "invalid_discovery_response",
+            "discovery page must be a JSON array",
+        )
+    })?;
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let Some(raw_id) = obj.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Ok(repo_id) = normalize_repo(raw_id) else {
+            continue;
+        };
+        let pipeline_tag = obj
+            .get("pipeline_tag")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| sanitize_short(s, 64))
+            .filter(|s| !s.is_empty());
+        let downloads = obj.get("downloads").and_then(serde_json::Value::as_u64);
+        let likes = obj.get("likes").and_then(serde_json::Value::as_u64);
+        let gated = match obj.get("gated") {
+            Some(serde_json::Value::Bool(b)) => *b,
+            Some(serde_json::Value::String(s)) => !s.is_empty() && s != "false",
+            _ => false,
+        };
+        let private = obj
+            .get("private")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let last_modified = obj
+            .get("lastModified")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| sanitize_short(s, 40))
+            .filter(|s| !s.is_empty());
+        let tags = obj
+            .get("tags")
+            .and_then(serde_json::Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(|s| sanitize_short(s, 48))
+                    .filter(|s| !s.is_empty())
+                    .take(MAX_TAGS_PER_CANDIDATE)
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(DiscoveryCandidate {
+            position: 0,
+            repo_id,
+            pipeline_tag,
+            downloads,
+            likes,
+            gated,
+            private,
+            last_modified,
+            tags,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_next_link(header: &str) -> Option<String> {
+    let mut rest = header;
+    while let Some(open) = rest.find('<') {
+        let after_open = &rest[open + 1..];
+        let close = after_open.find('>')?;
+        let url_part = after_open[..close].trim();
+        let after_close = &after_open[close + 1..];
+        let params_end = after_close.find('<').unwrap_or(after_close.len());
+        let params = &after_close[..params_end];
+        let is_next = params.split(';').any(|seg| {
+            let Some((k, v)) = seg.split_once('=') else {
+                return false;
+            };
+            if !k.trim().eq_ignore_ascii_case("rel") {
+                return false;
+            }
+            let val = v.trim().trim_matches('"').trim_matches('\'');
+            val.split_whitespace()
+                .any(|tok| tok.eq_ignore_ascii_case("next"))
+        });
+        if is_next && !url_part.is_empty() {
+            return Some(url_part.to_owned());
+        }
+        rest = &after_close[params_end..];
+    }
+    None
+}
+
+fn validate_next_page_url(origin: &Url, expected_origin: &str, raw_next: &str) -> Result<Url> {
+    let parsed = origin.join(raw_next).map_err(|_| {
+        Error::new(
+            "untrusted_pagination_link",
+            "pagination Link header is not a valid URL",
+        )
+    })?;
+    if parsed.origin().ascii_serialization() != expected_origin
+        || parsed.path() != "/api/models"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(Error::new(
+            "untrusted_pagination_link",
+            "pagination Link header points outside the expected /api/models origin",
+        ));
+    }
+    Ok(parsed)
+}
+
+fn sanitize_short(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200E}'
+                        | '\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn current_utc_timestamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::Server;
+    use serde_json::json;
+
+    fn http_json(body: &[u8], extra_headers: &[(&str, &str)]) -> Vec<u8> {
+        let mut head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        for (k, v) in extra_headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        head.push_str("Connection: close\r\n\r\n");
+        let mut out = head.into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn http_status(code: u16) -> Vec<u8> {
+        format!("HTTP/1.1 {code} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .into_bytes()
+    }
+
+    #[test]
+    fn paginated_discovery_preserves_order_handles_interruption_and_saves_snapshot() {
+        let page1_body = serde_json::to_vec(&json!([
+            {
+                "id": "Qwen/Qwen2.5-0.5B-Instruct",
+                "pipeline_tag": "text-generation",
+                "downloads": 100,
+                "likes": 10,
+                "gated": false,
+                "private": false,
+                "lastModified": "2026-12-10T00:00:00Z",
+                "tags": ["safetensors", "text-generation"]
+            },
+            {
+                "id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+                "pipeline_tag": "text-generation",
+                "downloads": 5000,
+                "likes": 50,
+                "gated": "auto",
+                "private": false
+            }
+        ]))
+        .unwrap();
+        let page2_body = serde_json::to_vec(&json!([
+            {
+                "id": "Qwen/Qwen2.5-0.5B-Instruct",
+                "downloads": 100
+            },
+            {
+                "id": "Qwen/Qwen2.5-3B-Instruct",
+                "downloads": 200,
+                "likes": 25
+            }
+        ]))
+        .unwrap();
+
+        let server = Server::new(vec![
+            http_json(
+                &page1_body,
+                &[(
+                    "Link",
+                    "</api/models?search=qwen&limit=2&cursor=p2>; rel=\"next\"",
+                )],
+            ),
+            http_json(&page2_body, &[]),
+        ]);
+        let http = Http::fixture(&server.origin);
+        let origin = Url::parse(&server.origin).unwrap();
+        let query = DiscoveryQuery {
+            search: Some("qwen".into()),
+            author: None,
+            filter: None,
+            limit: 2,
+            max_pages: 3,
+        };
+        let snap = discover_at(&http, &origin, "direct", &query).unwrap();
+        server.finish();
+
+        assert_eq!(snap.pages_fetched, 2);
+        assert!(!snap.partial);
+        assert!(!snap.truncated_at_page_limit);
+        assert!(!snap.ranked);
+        assert!(!snap.absence_implies_removal);
+        assert!(!snap.license_verified);
+        assert!(!snap.transfer_authorized);
+        assert_eq!(snap.candidates.len(), 3);
+        // Preserves exact retrieval order (does not re-rank by downloads).
+        assert_eq!(snap.candidates[0].repo_id, "Qwen/Qwen2.5-0.5B-Instruct");
+        assert_eq!(
+            snap.candidates[1].repo_id,
+            "HuggingFaceTB/SmolLM2-135M-Instruct"
+        );
+        assert!(snap.candidates[1].gated);
+        assert_eq!(snap.candidates[2].repo_id, "Qwen/Qwen2.5-3B-Instruct");
+
+        // Save snapshot (create_new refuses overwrite) and load offline.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("discovery-snapshot.json");
+        save_snapshot(&path, &snap).unwrap();
+        assert!(save_snapshot(&path, &snap).is_err());
+
+        let loaded = load_snapshot(&path).unwrap();
+        assert!(!loaded.network_contact);
+        assert_eq!(loaded.candidates.len(), 3);
+
+        let rendered = crate::present::render_hub_discovery(&loaded);
+        assert!(rendered.contains("Hub discovery snapshot"));
+        assert!(rendered.contains("Qwen/Qwen2.5-0.5B-Instruct"));
+    }
+
+    #[test]
+    fn interrupted_second_page_and_off_origin_link_mark_partial() {
+        let p1 = serde_json::to_vec(&json!([{"id": "example/alpha"}])).unwrap();
+
+        // 1. Page 2 returns HTTP 503 -> returns page 1 candidates with partial = true.
+        let srv_err = Server::new(vec![
+            http_json(
+                &p1,
+                &[(
+                    "Link",
+                    "</api/models?author=example&limit=1&cursor=2>; rel=\"next\"",
+                )],
+            ),
+            http_status(503),
+        ]);
+        let q = DiscoveryQuery {
+            search: None,
+            author: Some("example".into()),
+            filter: None,
+            limit: 1,
+            max_pages: 2,
+        };
+        let partial_snap = discover_at(
+            &Http::fixture(&srv_err.origin),
+            &Url::parse(&srv_err.origin).unwrap(),
+            "direct",
+            &q,
+        )
+        .unwrap();
+        srv_err.finish();
+        assert!(partial_snap.partial);
+        assert_eq!(partial_snap.pages_fetched, 1);
+        assert_eq!(partial_snap.candidates.len(), 1);
+        assert!(partial_snap.interrupted_reason.is_some());
+
+        // 2. Off-origin Link header is refused and marks scan partial without contacting evil host.
+        let srv_evil = Server::new(vec![http_json(
+            &p1,
+            &[(
+                "Link",
+                "<https://evil.example/api/models?page=2>; rel=\"next\"",
+            )],
+        )]);
+        let q2 = DiscoveryQuery {
+            search: None,
+            author: None,
+            filter: Some("gguf".into()),
+            limit: 1,
+            max_pages: 2,
+        };
+        let evil_snap = discover_at(
+            &Http::fixture(&srv_evil.origin),
+            &Url::parse(&srv_evil.origin).unwrap(),
+            "direct",
+            &q2,
+        )
+        .unwrap();
+        srv_evil.finish();
+        assert!(evil_snap.partial);
+        assert!(
+            evil_snap
+                .interrupted_reason
+                .as_deref()
+                .unwrap()
+                .contains("untrusted_pagination_link")
+        );
+
+        // 3. Hitting max_pages when rel="next" exists marks truncated_at_page_limit + partial.
+        let srv_cap = Server::new(vec![http_json(
+            &p1,
+            &[(
+                "Link",
+                "</api/models?filter=gguf&limit=1&cursor=2>; rel=\"next\"",
+            )],
+        )]);
+        let q_cap = DiscoveryQuery {
+            search: None,
+            author: None,
+            filter: Some("gguf".into()),
+            limit: 1,
+            max_pages: 1,
+        };
+        let cap_snap = discover_at(
+            &Http::fixture(&srv_cap.origin),
+            &Url::parse(&srv_cap.origin).unwrap(),
+            "direct",
+            &q_cap,
+        )
+        .unwrap();
+        srv_cap.finish();
+        assert!(cap_snap.partial);
+        assert!(cap_snap.truncated_at_page_limit);
+
+        // 4. Page-1 HTTP error and page-2 invalid JSON.
+        let srv_fail1 = Server::new(vec![http_status(500)]);
+        assert!(
+            discover_at(
+                &Http::fixture(&srv_fail1.origin),
+                &Url::parse(&srv_fail1.origin).unwrap(),
+                "direct",
+                &q_cap,
+            )
+            .is_err()
+        );
+        srv_fail1.finish();
+
+        let srv_bad2 = Server::new(vec![
+            http_json(
+                &p1,
+                &[(
+                    "Link",
+                    "</api/models?filter=a,b&cursor=2>; rel=\"prev next\"",
+                )],
+            ),
+            http_json(b"{not-an-array}", &[]),
+        ]);
+        let bad2 = discover_at(
+            &Http::fixture(&srv_bad2.origin),
+            &Url::parse(&srv_bad2.origin).unwrap(),
+            "direct",
+            &q2,
+        )
+        .unwrap();
+        srv_bad2.finish();
+        assert!(bad2.partial);
+        assert!(bad2.interrupted_reason.is_some());
+        let rendered_partial = crate::present::render_hub_discovery(&bad2);
+        assert!(rendered_partial.contains("partial"));
+        assert!(rendered_partial.contains("Interrupted"));
+    }
+
+    #[test]
+    fn validates_query_bounds_pagination_urls_and_snapshot_safety() {
+        let origin = Url::parse("https://huggingface.co").unwrap();
+        let expected = origin.origin().ascii_serialization();
+        assert!(
+            validate_next_page_url(
+                &origin,
+                &expected,
+                "https://user:pw@huggingface.co/api/models?p=2"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_next_page_url(
+                &origin,
+                &expected,
+                "https://huggingface.co/api/models?p=2#frag"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_next_page_url(&origin, &expected, "http://huggingface.co/api/models?p=2")
+                .is_err()
+        );
+        assert!(validate_next_page_url(&origin, &expected, "/api/datasets?p=2").is_err());
+        assert!(parse_next_link("</api/models?filter=a,b&cursor=2>; rel=\"prev next\"").is_some());
+        assert!(parse_next_link("</api/models?cursor=1>; rel=\"prev\"").is_none());
+
+        // Snapshot loader resets tampered trust flags and rejects unsupported schema.
+        let dir = tempfile::tempdir().unwrap();
+        let tampered = dir.path().join("tampered.json");
+        std::fs::write(
+            &tampered,
+            json!({
+                "schema_version": 1,
+                "retrieved_at_utc": "2026-12-15T00:00:00Z",
+                "publisher_host": "huggingface.co",
+                "network_route": "direct",
+                "query": {"search": "x", "limit": 1, "max_pages": 1},
+                "pages_fetched": 1,
+                "partial": false,
+                "truncated_at_page_limit": false,
+                "candidates": [{"position": 0, "repo_id": "example/a", "gated": false, "private": true}],
+                "ranked": true,
+                "absence_implies_removal": true,
+                "license_verified": true,
+                "transfer_authorized": true,
+                "network_contact": true,
+                "guidance": "\x1b[31mforged"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let loaded = load_snapshot(&tampered).unwrap();
+        assert!(!loaded.ranked);
+        assert!(!loaded.absence_implies_removal);
+        assert!(!loaded.license_verified);
+        assert!(!loaded.transfer_authorized);
+        assert!(!loaded.network_contact);
+        assert_eq!(loaded.guidance, CANONICAL_GUIDANCE);
+        let rendered = crate::present::render_hub_discovery(&loaded);
+        assert!(rendered.contains("private"));
+
+        let bad_schema = dir.path().join("bad-schema.json");
+        std::fs::write(
+            &bad_schema,
+            std::fs::read_to_string(&tampered)
+                .unwrap()
+                .replace("\"schema_version\":1", "\"schema_version\":2"),
+        )
+        .unwrap();
+        assert!(load_snapshot(&bad_schema).is_err());
+
+        let empty = DiscoveryQuery {
+            search: None,
+            author: None,
+            filter: None,
+            limit: 10,
+            max_pages: 1,
+        };
+        assert!(empty.validate().is_err());
+        for bad in [
+            DiscoveryQuery {
+                search: Some("a".repeat(121)),
+                author: None,
+                filter: None,
+                limit: 10,
+                max_pages: 1,
+            },
+            DiscoveryQuery {
+                search: None,
+                author: Some("a".repeat(81)),
+                filter: None,
+                limit: 10,
+                max_pages: 1,
+            },
+            DiscoveryQuery {
+                search: None,
+                author: None,
+                filter: Some("a".repeat(81)),
+                limit: 10,
+                max_pages: 1,
+            },
+            DiscoveryQuery {
+                search: Some("ok".into()),
+                author: None,
+                filter: None,
+                limit: 0,
+                max_pages: 1,
+            },
+            DiscoveryQuery {
+                search: Some("ok".into()),
+                author: None,
+                filter: None,
+                limit: MAX_LIMIT_PER_PAGE + 1,
+                max_pages: 1,
+            },
+            DiscoveryQuery {
+                search: Some("ok".into()),
+                author: None,
+                filter: None,
+                limit: 10,
+                max_pages: 0,
+            },
+            DiscoveryQuery {
+                search: Some("ok".into()),
+                author: None,
+                filter: None,
+                limit: 10,
+                max_pages: MAX_PAGES_PER_RUN + 1,
+            },
+        ] {
+            assert!(bad.validate().is_err());
+        }
+    }
+}

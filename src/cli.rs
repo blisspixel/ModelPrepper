@@ -290,6 +290,33 @@ pub enum ReviewCommand {
         #[arg(long, default_value_t = 30)]
         stale_days: u32,
     },
+    /// Run a bounded, paginated Hugging Face model discovery query or inspect a saved snapshot offline.
+    DiscoverHub {
+        /// Read network routing from this vault configuration.
+        #[arg(long, conflicts_with = "from_snapshot")]
+        config: Option<PathBuf>,
+        /// Free-text model search query.
+        #[arg(long, conflicts_with = "from_snapshot")]
+        search: Option<String>,
+        /// Filter by Hugging Face author/organization.
+        #[arg(long, conflicts_with = "from_snapshot")]
+        author: Option<String>,
+        /// Filter by Hugging Face tag (for example safetensors or gguf).
+        #[arg(long, conflicts_with = "from_snapshot")]
+        filter: Option<String>,
+        /// Maximum candidates per page (1 to 100).
+        #[arg(long, default_value_t = 20, conflicts_with = "from_snapshot")]
+        limit: u32,
+        /// Maximum pages to fetch in one run (1 to 5).
+        #[arg(long, default_value_t = 2, conflicts_with = "from_snapshot")]
+        max_pages: u32,
+        /// Optional new file path to save the schema-1 discovery snapshot JSON.
+        #[arg(long, conflicts_with = "from_snapshot")]
+        output: Option<PathBuf>,
+        /// Inspect a previously saved schema-1 discovery snapshot completely offline.
+        #[arg(long)]
+        from_snapshot: Option<PathBuf>,
+    },
     /// Inspect a public source and persist its exact evidence and destination.
     Propose {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
@@ -1146,6 +1173,36 @@ pub(crate) fn execute_with(
             let report = crate::news::read_feed_files(&feeds, stale_days)?;
             let ok = report.unavailable_feed_count == 0;
             show(&view, &report, ok, crate::present::render_news_inbox)
+        }
+        Command::Review(ReviewCommand::DiscoverHub {
+            config,
+            search,
+            author,
+            filter,
+            limit,
+            max_pages,
+            output,
+            from_snapshot,
+        }) => {
+            let report = if let Some(path) = from_snapshot {
+                crate::hub_discovery::load_snapshot(&path)?
+            } else {
+                let query = crate::hub_discovery::DiscoveryQuery {
+                    search,
+                    author,
+                    filter,
+                    limit,
+                    max_pages,
+                };
+                query.validate()?;
+                let snap =
+                    crate::hub_discovery::discover_hub(&query, network_proxy(config)?.as_deref())?;
+                if let Some(out_path) = output {
+                    crate::hub_discovery::save_snapshot(&out_path, &snap)?;
+                }
+                snap
+            };
+            show(&view, &report, true, crate::present::render_hub_discovery)
         }
         Command::LocalCopies(LocalCopiesCommand::VerifyLocal {
             config,

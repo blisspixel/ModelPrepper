@@ -12,6 +12,7 @@ mod filesystem;
 pub mod fit;
 mod http;
 pub mod hub;
+pub mod hub_discovery;
 pub mod i18n;
 pub mod integrity;
 pub mod inventory;

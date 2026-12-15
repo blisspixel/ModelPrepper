@@ -1645,6 +1645,58 @@ pub fn render_news_inbox(report: &crate::news::NewsInboxReport) -> String {
     lines.join("\n")
 }
 
+pub fn render_hub_discovery(report: &crate::hub_discovery::DiscoverySnapshot) -> String {
+    let status = if report.partial {
+        "partial"
+    } else {
+        "complete"
+    };
+    let mut lines = vec![
+        format!(
+            "Hub discovery snapshot ({}, {} candidate(s), {} page(s), {})",
+            status,
+            report.candidates.len(),
+            report.pages_fetched,
+            sanitize_terminal(&report.retrieved_at_utc)
+        ),
+        format!(
+            "  Host / route    {}  ({})",
+            sanitize_terminal(&report.publisher_host),
+            sanitize_terminal(&report.network_route)
+        ),
+    ];
+    if let Some(reason) = &report.interrupted_reason {
+        lines.push(format!("  Interrupted     {}", sanitize_terminal(reason)));
+    }
+    for cand in &report.candidates {
+        let mut flags = Vec::new();
+        if let Some(tag) = &cand.pipeline_tag {
+            flags.push(sanitize_terminal(tag));
+        }
+        if cand.gated {
+            flags.push("gated".into());
+        }
+        if cand.private {
+            flags.push("private".into());
+        }
+        let suffix = if flags.is_empty() {
+            String::new()
+        } else {
+            format!("  [{}]", flags.join(", "))
+        };
+        lines.push(format!(
+            "  {}. {}{suffix}",
+            cand.position.saturating_add(1),
+            sanitize_terminal(&cand.repo_id)
+        ));
+    }
+    lines.push(format!(
+        "  Note            {}",
+        sanitize_terminal(&report.guidance)
+    ));
+    lines.join("\n")
+}
+
 pub fn render_languages(report: &crate::i18n::LanguageCatalogReport) -> String {
     let dir = match report.active.direction {
         crate::i18n::TextDirection::Ltr => "ltr",
