@@ -367,6 +367,12 @@ fn next_for(error: &Error) -> String {
             "check the host scheduler status, then rerun schedule preview".into()
         }
         "schedule_remove_failed" => "modelprepper schedule remove".into(),
+        "schedule_not_installed" => {
+            "run modelprepper schedule preview and schedule install first".into()
+        }
+        "schedule_pause_failed" | "schedule_resume_failed" | "schedule_status_failed" => {
+            "inspect the host scheduler directly, then retry modelprepper schedule status".into()
+        }
         "schedule_unreadable" => {
             "pass absolute paths; the config file and its parent must be readable".into()
         }
@@ -1742,6 +1748,64 @@ pub fn render_update(report: &crate::update::UpdateReport, color: bool, columns:
     lines.join("\n")
 }
 
+pub fn render_schedule_status(
+    status: &crate::schedule::ScheduleStatus,
+    color: bool,
+    columns: usize,
+) -> String {
+    let code = match status.state {
+        "active" => GREEN,
+        "paused" | "drifted" | "absent" => YELLOW,
+        _ => RED,
+    };
+    let mut lines = vec![verdict(color, columns, code, status.state, "")];
+    lines.push(field(
+        columns,
+        "host",
+        match status.host {
+            crate::schedule::Host::Systemd => "systemd",
+            crate::schedule::Host::Launchd => "launchd",
+            crate::schedule::Host::TaskScheduler => "task scheduler",
+        },
+    ));
+    lines.push(field(
+        columns,
+        "installed",
+        if status.installed { "yes" } else { "no" },
+    ));
+    lines.push(field(
+        columns,
+        "enabled",
+        match status.enabled {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "unknown",
+        },
+    ));
+    lines.push(field(
+        columns,
+        "matches config",
+        if status.matches_config { "yes" } else { "no" },
+    ));
+    lines.push(field(columns, "frequency", status.frequency.as_str()));
+    lines.push(field(columns, "calendar", &status.calendar));
+    lines.push(field(columns, "download UTC", &status.download_window_utc));
+    lines.push(field(columns, "watches", &status.watch_count.to_string()));
+    lines.push(field(
+        columns,
+        "next run",
+        status.next_run.as_deref().unwrap_or("unknown"),
+    ));
+    lines.push(field(
+        columns,
+        "last run",
+        status.last_run.as_deref().unwrap_or("none recorded"),
+    ));
+    lines.push(field(columns, "preview", &status.preview));
+    lines.push(next_line(color, columns, &status.missed_check_guidance));
+    lines.join("\n")
+}
+
 pub fn render_schedule(
     report: &crate::schedule::ScheduleReport,
     color: bool,
@@ -1750,6 +1814,8 @@ pub fn render_schedule(
     let (code, word) = match report.action.as_str() {
         "installed" => (GREEN, "installed"),
         "removed" => (GREEN, "removed"),
+        "resumed" => (GREEN, "resumed"),
+        "paused" => (YELLOW, "paused"),
         "absent" => (YELLOW, "absent"),
         _ => (YELLOW, "preview"),
     };

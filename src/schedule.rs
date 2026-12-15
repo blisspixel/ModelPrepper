@@ -134,8 +134,53 @@ pub struct ScheduleReport {
     pub workspace_bytes: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryOutput {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ScheduleStatus {
+    pub schema_version: u32,
+    pub host: Host,
+    /// One of: "active", "paused", "drifted", "absent", "unverified".
+    pub state: &'static str,
+    pub installed: bool,
+    pub enabled: Option<bool>,
+    pub matches_config: bool,
+    pub unit_files_present: bool,
+    pub frequency: Frequency,
+    pub calendar: String,
+    pub download_window_utc: String,
+    pub watch_count: usize,
+    pub next_run: Option<String>,
+    pub last_run: Option<String>,
+    pub missed_check_guidance: String,
+    pub preview: String,
+    pub query_command: Vec<String>,
+    pub transfer_authorized: bool,
+    pub workspace_bytes: Option<u64>,
+}
+
 pub trait HostRunner {
     fn run(&mut self, program: &str, args: &[String]) -> io::Result<()>;
+
+    fn query(&mut self, program: &str, args: &[String]) -> io::Result<QueryOutput> {
+        match self.run(program, args) {
+            Ok(()) => Ok(QueryOutput {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            }),
+            Err(error) => Ok(QueryOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: error.to_string(),
+            }),
+        }
+    }
 }
 
 pub struct SystemRunner;
@@ -151,6 +196,18 @@ impl HostRunner for SystemRunner {
         } else {
             Err(io::Error::other(format!("{program} exited {status}")))
         }
+    }
+
+    fn query(&mut self, program: &str, args: &[String]) -> io::Result<QueryOutput> {
+        let executable = resolve_host_program(program);
+        let output = std::process::Command::new(&executable)
+            .args(args)
+            .output()?;
+        Ok(QueryOutput {
+            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
     }
 }
 
@@ -253,15 +310,179 @@ pub fn install(
     }
     // launchd bootstrap fails when the label is already loaded. A missing
     // agent makes bootout fail, and that is not an install failure.
+    let mut launchd_was_loaded = false;
     if plan.host == Host::Launchd
         && let Some(boot) = report.remove.first()
     {
-        let _ = run_one(runner, boot);
+        launchd_was_loaded = run_one(runner, boot).is_ok();
     }
     if let Err(error) = run_all(runner, &report.enable) {
-        return Err(rollback(&written, error));
+        let had_prior = written.iter().any(|(_, prior)| prior.is_some());
+        let rollback_err = rollback(&written, error);
+        if plan.host == Host::Systemd {
+            let reload = words(&["systemctl", "--user", "daemon-reload"]);
+            let _ = run_one(runner, &reload);
+        } else if plan.host == Host::Launchd
+            && had_prior
+            && launchd_was_loaded
+            && let Some(enable) = report.enable.first()
+        {
+            let _ = run_one(runner, enable);
+        }
+        return Err(rollback_err);
     }
     report.action = "installed".to_owned();
+    Ok(report)
+}
+
+/// Inspect the host scheduler state and compare on-disk unit files against the
+/// desired preview without modifying any files or enabling any timer.
+pub fn status(plan: &SchedulePlan, runner: &mut dyn HostRunner) -> Result<ScheduleStatus> {
+    let desired = preview(plan)?;
+    let mut present_count = 0usize;
+    let mut matches_config = !desired.files.is_empty();
+    for file in &desired.files {
+        let path = Path::new(&file.path);
+        match previous_unit(path) {
+            Ok(Some(existing)) => {
+                present_count += 1;
+                if existing != file.body {
+                    matches_config = false;
+                }
+            }
+            Ok(None) => {
+                matches_config = false;
+            }
+            Err(_) => {
+                present_count += 1;
+                matches_config = false;
+            }
+        }
+    }
+    let unit_files_present = present_count > 0;
+    if present_count != desired.files.len() {
+        matches_config = false;
+    }
+
+    let query_command = status_command(plan.host, plan.uid);
+    let output = query_one(runner, &query_command)
+        .map_err(|error| failed("schedule_status_failed", &error))?;
+
+    let (installed, enabled, next_run, last_run, raw_active, query_verified) =
+        parse_host_status(plan.host, &output, unit_files_present);
+
+    let state = if !query_verified {
+        "unverified"
+    } else if !installed && !unit_files_present {
+        "absent"
+    } else if raw_active {
+        if matches_config { "active" } else { "drifted" }
+    } else if enabled == Some(false) {
+        "paused"
+    } else {
+        "unverified"
+    };
+
+    let missed_check_guidance = match state {
+        "absent" => "No host timer is installed. Run `modelprepper schedule preview` and `schedule install` to enable scheduled watch passes.".into(),
+        "paused" => "Timer is paused. Run `modelprepper schedule resume` to re-enable it, or run `modelprepper watch` manually to catch up on missed checks.".into(),
+        "drifted" => "Installed timer files differ from your current configuration. Run `modelprepper schedule preview` and reinstall with the new digest.".into(),
+        "active" => {
+            if last_run.is_none() {
+                "Timer is active with no recorded prior run yet. If the host was powered off across a scheduled start, run `modelprepper watch` once manually.".into()
+            } else {
+                "Timer is active and matches current configuration. If the host was offline across a scheduled start, run `modelprepper watch` once manually.".into()
+            }
+        }
+        _ => "Host scheduler state could not be confirmed. Check the host scheduler directly before relying on unattended checks.".into(),
+    };
+
+    Ok(ScheduleStatus {
+        schema_version: 1,
+        host: plan.host,
+        state,
+        installed: installed || unit_files_present,
+        enabled,
+        matches_config,
+        unit_files_present,
+        frequency: desired.frequency,
+        calendar: desired.calendar,
+        download_window_utc: desired.download_window_utc,
+        watch_count: desired.watch_count,
+        next_run,
+        last_run,
+        missed_check_guidance,
+        preview: desired.preview,
+        query_command,
+        transfer_authorized: false,
+        workspace_bytes: None,
+    })
+}
+
+/// Pause an installed timer without deleting its unit files.
+pub fn pause(
+    host: Host,
+    unit_dir: &Path,
+    uid: u32,
+    runner: &mut dyn HostRunner,
+) -> Result<ScheduleReport> {
+    let unit_dir = absolute_dir(unit_dir)?;
+    let names = file_names(host);
+    let paths: Vec<PathBuf> = names.iter().map(|name| unit_dir.join(name)).collect();
+    let mut any_unit = false;
+    for path in &paths {
+        if previous_unit(path)
+            .map_err(|error| failed("schedule_pause_failed", &error))?
+            .is_some()
+        {
+            any_unit = true;
+        }
+    }
+    if !any_unit {
+        return Err(Error::new(
+            "schedule_not_installed",
+            "no ModelPrepper timer files are installed to pause",
+        ));
+    }
+    let commands = pause_commands(host, uid);
+    run_all(runner, &commands).map_err(|error| failed("schedule_pause_failed", &error))?;
+    Ok(blank_report(host, "paused", commands))
+}
+
+/// Resume a previously installed timer using its existing unit files on disk.
+pub fn resume(
+    host: Host,
+    unit_dir: &Path,
+    uid: u32,
+    runner: &mut dyn HostRunner,
+) -> Result<ScheduleReport> {
+    let unit_dir = absolute_dir(unit_dir)?;
+    let names = file_names(host);
+    let paths: Vec<PathBuf> = names.iter().map(|name| unit_dir.join(name)).collect();
+    for path in &paths {
+        if previous_unit(path)
+            .map_err(|error| failed("schedule_resume_failed", &error))?
+            .is_none()
+        {
+            return Err(Error::new(
+                "schedule_not_installed",
+                "installed ModelPrepper timer files are missing; preview and install again",
+            ));
+        }
+    }
+    let commands = resume_commands(host, uid, &paths)?;
+    if host == Host::Launchd {
+        // launchd bootstrap fails if already loaded; query first so resume is idempotent.
+        let check = status_command(host, uid);
+        if query_one(runner, &check).is_ok_and(|out| out.success) {
+            let mut report = blank_report(host, "resumed", Vec::new());
+            report.enable = commands;
+            return Ok(report);
+        }
+    }
+    run_all(runner, &commands).map_err(|error| failed("schedule_resume_failed", &error))?;
+    let mut report = blank_report(host, "resumed", Vec::new());
+    report.enable = commands;
     Ok(report)
 }
 
@@ -276,11 +497,18 @@ pub fn remove(
     let paths: Vec<PathBuf> = names.iter().map(|name| unit_dir.join(name)).collect();
     let existed = paths.iter().any(|path| path.exists());
     let commands = remove_commands(host, uid, &paths);
-    // Disable before deleting so a failed host command leaves the files in place.
-    if let Some(disable) = commands.first()
-        && let Err(error) = run_one(runner, disable)
-    {
-        return Err(failed("schedule_remove_failed", &error));
+    // Disable before deleting so a failed host command leaves existing files in place.
+    // When no unit files exist on disk, a missing-timer exit from the host is treated as absent.
+    // On launchd, a paused timer is already unloaded, so confirm via `launchctl print` before failing.
+    if let Some(disable) = commands.first() {
+        let result = run_one(runner, disable);
+        if existed && let Err(error) = result {
+            let already_unloaded = host == Host::Launchd
+                && query_one(runner, &status_command(host, uid)).is_ok_and(|out| !out.success);
+            if !already_unloaded {
+                return Err(failed("schedule_remove_failed", &error));
+            }
+        }
     }
     let mut deleted = false;
     for path in &paths {
@@ -290,7 +518,8 @@ pub fn remove(
             Err(error) => return Err(failed("schedule_remove_failed", &error)),
         }
     }
-    if let Some(reload) = commands.get(1)
+    if (deleted || existed)
+        && let Some(reload) = commands.get(1)
         && let Err(error) = run_one(runner, reload)
     {
         return Err(Error::new(
@@ -959,6 +1188,180 @@ fn remove_commands(host: Host, uid: u32, paths: &[PathBuf]) -> Vec<Vec<String>> 
     }
 }
 
+fn pause_commands(host: Host, uid: u32) -> Vec<Vec<String>> {
+    match host {
+        Host::Systemd => vec![words(&["systemctl", "--user", "disable", "--now", TIMER])],
+        Host::Launchd => vec![words(&[
+            "launchctl",
+            "bootout",
+            &format!("gui/{uid}/{LABEL}"),
+        ])],
+        Host::TaskScheduler => vec![words(&[
+            "schtasks", "/Change", "/TN", TASK_NAME, "/DISABLE",
+        ])],
+    }
+}
+
+fn resume_commands(host: Host, uid: u32, paths: &[PathBuf]) -> Result<Vec<Vec<String>>> {
+    match host {
+        Host::Systemd => Ok(vec![words(&[
+            "systemctl",
+            "--user",
+            "enable",
+            "--now",
+            TIMER,
+        ])]),
+        Host::Launchd => {
+            let plist = paths
+                .first()
+                .ok_or_else(|| Error::new("schedule_not_installed", "missing launchd plist"))?;
+            Ok(vec![words(&[
+                "launchctl",
+                "bootstrap",
+                &format!("gui/{uid}"),
+                &absolute_text(plist)?,
+            ])])
+        }
+        Host::TaskScheduler => Ok(vec![words(&[
+            "schtasks", "/Change", "/TN", TASK_NAME, "/ENABLE",
+        ])]),
+    }
+}
+
+fn status_command(host: Host, uid: u32) -> Vec<String> {
+    match host {
+        Host::Systemd => words(&[
+            "systemctl",
+            "--user",
+            "show",
+            TIMER,
+            "--property=LoadState,UnitFileState,ActiveState,NextElapseUSecRealtime,LastTriggerUSec",
+        ]),
+        Host::Launchd => words(&["launchctl", "print", &format!("gui/{uid}/{LABEL}")]),
+        Host::TaskScheduler => {
+            words(&["schtasks", "/Query", "/TN", TASK_NAME, "/FO", "LIST", "/V"])
+        }
+    }
+}
+
+fn query_one(runner: &mut dyn HostRunner, command: &[String]) -> io::Result<QueryOutput> {
+    let (program, args) = command
+        .split_first()
+        .ok_or_else(|| io::Error::other("empty schedule command"))?;
+    runner.query(program, args)
+}
+
+fn non_empty_timestamp(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("n/a")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("not yet")
+        || trimmed == "0"
+    {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn parse_host_status(
+    host: Host,
+    output: &QueryOutput,
+    unit_files_present: bool,
+) -> (
+    bool,
+    Option<bool>,
+    Option<String>,
+    Option<String>,
+    bool,
+    bool,
+) {
+    match host {
+        Host::Systemd => {
+            if !output.success {
+                return (false, None, None, None, false, false);
+            }
+            let mut load_state = "";
+            let mut unit_file_state = "";
+            let mut active_state = "";
+            let mut next_run = None;
+            let mut last_run = None;
+            for line in output.stdout.lines() {
+                if let Some((key, value)) = line.split_once('=') {
+                    match key.trim() {
+                        "LoadState" => load_state = value.trim(),
+                        "UnitFileState" => unit_file_state = value.trim(),
+                        "ActiveState" => active_state = value.trim(),
+                        "NextElapseUSecRealtime" => next_run = non_empty_timestamp(value),
+                        "LastTriggerUSec" => last_run = non_empty_timestamp(value),
+                        _ => {}
+                    }
+                }
+            }
+            if load_state.is_empty() {
+                return (false, None, None, None, false, false);
+            }
+            if load_state == "not-found" {
+                let enabled = if unit_files_present {
+                    Some(false)
+                } else {
+                    None
+                };
+                return (false, enabled, None, None, false, true);
+            }
+            let active = active_state == "active";
+            let enabled = match unit_file_state {
+                "enabled" | "enabled-runtime" => Some(true),
+                "disabled" | "masked" | "static" => Some(false),
+                _ => Some(active),
+            };
+            (true, enabled, next_run, last_run, active, true)
+        }
+        Host::Launchd => {
+            if output.success {
+                (true, Some(true), None, None, true, true)
+            } else if unit_files_present {
+                (true, Some(false), None, None, false, true)
+            } else {
+                (false, None, None, None, false, true)
+            }
+        }
+        Host::TaskScheduler => {
+            if !output.success {
+                let enabled = if unit_files_present {
+                    Some(false)
+                } else {
+                    None
+                };
+                return (false, enabled, None, None, false, true);
+            }
+            let mut status_text = "";
+            let mut next_run = None;
+            let mut last_run = None;
+            for line in output.stdout.lines() {
+                if let Some((key, value)) = line.split_once(':') {
+                    match key.trim() {
+                        "Status" => status_text = value.trim(),
+                        "Next Run Time" => next_run = non_empty_timestamp(value),
+                        "Last Run Time" => last_run = non_empty_timestamp(value),
+                        _ => {}
+                    }
+                }
+            }
+            if status_text.is_empty() {
+                // Non-English or unexpected schtasks output: stay unverified rather than guessing active.
+                return (true, None, next_run, last_run, false, false);
+            }
+            let disabled = status_text.eq_ignore_ascii_case("Disabled");
+            let active = !disabled
+                && (status_text.eq_ignore_ascii_case("Ready")
+                    || status_text.eq_ignore_ascii_case("Running"));
+            (true, Some(!disabled), next_run, last_run, active, true)
+        }
+    }
+}
+
 fn file_names(host: Host) -> &'static [&'static str] {
     match host {
         Host::Systemd => &[SERVICE, TIMER],
@@ -1394,7 +1797,8 @@ mod tests {
         };
         let failed = install(&planned, &shown.preview, &mut runner).unwrap_err();
         assert_eq!(failed.code, "schedule_install_failed");
-        assert_eq!(runner.calls.len(), 2);
+        assert_eq!(runner.calls.len(), 3);
+        assert_eq!(runner.calls[2][2], "daemon-reload");
         assert!(!planned.unit_dir.join(SERVICE).exists());
         assert!(!planned.unit_dir.join(TIMER).exists());
 
@@ -1774,5 +2178,247 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "overlapping_vault_paths");
+    }
+
+    struct QueryMock {
+        calls: Vec<Vec<String>>,
+        query_output: QueryOutput,
+        fail_run: bool,
+    }
+
+    impl HostRunner for QueryMock {
+        fn run(&mut self, program: &str, args: &[String]) -> io::Result<()> {
+            let mut line = vec![program.to_owned()];
+            line.extend(args.iter().cloned());
+            self.calls.push(line);
+            if self.fail_run {
+                Err(io::Error::other("host scheduler error"))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn query(&mut self, program: &str, args: &[String]) -> io::Result<QueryOutput> {
+            let mut line = vec![program.to_owned()];
+            line.extend(args.iter().cloned());
+            self.calls.push(line);
+            Ok(self.query_output.clone())
+        }
+    }
+
+    #[test]
+    fn status_distinguishes_absent_active_drifted_and_paused_across_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let planned = plan(Host::Systemd, dir.path());
+
+        // Absent when neither unit files nor host registration exist.
+        let mut absent_mock = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: true,
+                stdout: "LoadState=not-found\nActiveState=inactive\n".into(),
+                stderr: String::new(),
+            },
+            fail_run: false,
+        };
+        let absent = status(&planned, &mut absent_mock).unwrap();
+        assert_eq!(absent.state, "absent");
+        assert!(!absent.installed);
+        assert!(!absent.matches_config);
+        assert!(!absent.transfer_authorized);
+        assert!(absent.workspace_bytes.is_none());
+
+        // Host query failure stays unverified rather than falsely reporting absent or paused.
+        let mut failed_mock = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "Failed to connect to bus".into(),
+            },
+            fail_run: false,
+        };
+        assert_eq!(
+            status(&planned, &mut failed_mock).unwrap().state,
+            "unverified"
+        );
+
+        // Install, then check active with next/last run timestamps.
+        let shown = preview(&planned).unwrap();
+        let mut ok_runner = Record {
+            calls: Vec::new(),
+            fail_at: None,
+        };
+        install(&planned, &shown.preview, &mut ok_runner).unwrap();
+
+        let mut active_mock = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: true,
+                stdout: "LoadState=loaded\nUnitFileState=enabled\nActiveState=active\nNextElapseUSecRealtime=Tue 2026-12-15 00:05:00 UTC\nLastTriggerUSec=Mon 2026-12-14 00:05:00 UTC\n".into(),
+                stderr: String::new(),
+            },
+            fail_run: false,
+        };
+        let active = status(&planned, &mut active_mock).unwrap();
+        assert_eq!(active.state, "active");
+        assert!(active.installed);
+        assert_eq!(active.enabled, Some(true));
+        assert!(active.matches_config);
+        assert_eq!(
+            active.next_run.as_deref(),
+            Some("Tue 2026-12-15 00:05:00 UTC")
+        );
+        assert_eq!(
+            active.last_run.as_deref(),
+            Some("Mon 2026-12-14 00:05:00 UTC")
+        );
+
+        // Changing desired frequency reports drifted while host is still active.
+        let mut changed = planned.clone();
+        changed.frequency = Frequency::Hourly;
+        let drifted = status(&changed, &mut active_mock).unwrap();
+        assert_eq!(drifted.state, "drifted");
+        assert!(!drifted.matches_config);
+
+        // Paused when unit files exist but host reports disabled/inactive.
+        let mut paused_mock = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: true,
+                stdout: "LoadState=loaded\nUnitFileState=disabled\nActiveState=inactive\nNextElapseUSecRealtime=n/a\nLastTriggerUSecRealtime=\n".into(),
+                stderr: String::new(),
+            },
+            fail_run: false,
+        };
+        let paused = status(&planned, &mut paused_mock).unwrap();
+        assert_eq!(paused.state, "paused");
+        assert_eq!(paused.enabled, Some(false));
+        assert!(paused.next_run.is_none());
+        assert!(paused.last_run.is_none());
+
+        // TaskScheduler parsing: Ready -> active, Disabled -> paused.
+        let win_dir = tempfile::tempdir().unwrap();
+        let win_plan = plan(Host::TaskScheduler, win_dir.path());
+        let win_shown = preview(&win_plan).unwrap();
+        install(&win_plan, &win_shown.preview, &mut ok_runner).unwrap();
+        let mut win_ready = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: true,
+                stdout:
+                    "Status: Ready\nNext Run Time: 12/15/2026 12:05:00 AM\nLast Run Time: N/A\n"
+                        .into(),
+                stderr: String::new(),
+            },
+            fail_run: false,
+        };
+        let win_active = status(&win_plan, &mut win_ready).unwrap();
+        assert_eq!(win_active.state, "active");
+        assert_eq!(
+            win_active.next_run.as_deref(),
+            Some("12/15/2026 12:05:00 AM")
+        );
+        assert!(win_active.last_run.is_none());
+
+        let mut win_disabled = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: true,
+                stdout: "Status: Disabled\nNext Run Time: N/A\n".into(),
+                stderr: String::new(),
+            },
+            fail_run: false,
+        };
+        assert_eq!(
+            status(&win_plan, &mut win_disabled).unwrap().state,
+            "paused"
+        );
+    }
+
+    #[test]
+    fn pause_resume_and_absent_remove_handle_lifecycle_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let planned = plan(Host::Systemd, dir.path());
+
+        // Pause and resume refuse when no unit files exist.
+        let mut runner = Record {
+            calls: Vec::new(),
+            fail_at: None,
+        };
+        assert_eq!(
+            pause(Host::Systemd, &planned.unit_dir, 501, &mut runner)
+                .unwrap_err()
+                .code,
+            "schedule_not_installed"
+        );
+        assert_eq!(
+            resume(Host::Systemd, &planned.unit_dir, 501, &mut runner)
+                .unwrap_err()
+                .code,
+            "schedule_not_installed"
+        );
+
+        // Removing when absent succeeds cleanly even if the host command returns non-zero.
+        let mut failing_remove = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "not found".into(),
+            },
+            fail_run: true,
+        };
+        let absent = remove(Host::Systemd, &planned.unit_dir, 501, &mut failing_remove).unwrap();
+        assert_eq!(absent.action, "absent");
+
+        // Install, pause (unit files remain), then resume.
+        let shown = preview(&planned).unwrap();
+        install(&planned, &shown.preview, &mut runner).unwrap();
+        let paused = pause(Host::Systemd, &planned.unit_dir, 501, &mut runner).unwrap();
+        assert_eq!(paused.action, "paused");
+        assert!(planned.unit_dir.join(SERVICE).is_file());
+        assert!(planned.unit_dir.join(TIMER).is_file());
+
+        let resumed = resume(Host::Systemd, &planned.unit_dir, 501, &mut runner).unwrap();
+        assert_eq!(resumed.action, "resumed");
+        assert_eq!(resumed.enable.len(), 1);
+        assert!(resumed.remove.is_empty());
+    }
+
+    #[test]
+    fn launchd_reinstall_rollback_rebootstraps_prior_plist() {
+        let dir = tempfile::tempdir().unwrap();
+        let planned = plan(Host::Launchd, dir.path());
+        let shown = preview(&planned).unwrap();
+        let mut ok = Record {
+            calls: Vec::new(),
+            fail_at: None,
+        };
+        install(&planned, &shown.preview, &mut ok).unwrap();
+        let original = fs::read_to_string(planned.unit_dir.join(PLIST)).unwrap();
+
+        let mut updated = planned.clone();
+        updated.frequency = Frequency::Hourly;
+        let updated_preview = preview(&updated).unwrap();
+
+        // Call 0 is bootout (ok), call 1 is bootstrap of new plist (fails),
+        // call 2 is rollback bootstrap of the restored prior plist.
+        let mut fail_bootstrap = Record {
+            calls: Vec::new(),
+            fail_at: Some(1),
+        };
+        assert_eq!(
+            install(&updated, &updated_preview.preview, &mut fail_bootstrap)
+                .unwrap_err()
+                .code,
+            "schedule_install_failed"
+        );
+        assert_eq!(
+            fs::read_to_string(planned.unit_dir.join(PLIST)).unwrap(),
+            original
+        );
+        assert_eq!(fail_bootstrap.calls.len(), 3);
+        assert_eq!(fail_bootstrap.calls[2][1], "bootstrap");
     }
 }

@@ -343,6 +343,19 @@ pub enum ScheduleAction {
     },
     /// Remove only the ModelPrepper timer.
     Remove,
+    /// Inspect host scheduler state and compare installed timer files against config.
+    Status {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Downloads (staging) folder. Defaults to the `downloads-folder` setting.
+        #[arg(long)]
+        stage: Option<PathBuf>,
+    },
+    /// Pause the installed timer without deleting its unit files.
+    Pause,
+    /// Resume a previously installed timer using its existing unit files.
+    Resume,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1393,6 +1406,19 @@ fn schedule_action(
         )?,
         ScheduleAction::Remove => {
             crate::schedule::remove(host, &directory, schedule_uid(), runner)?
+        }
+        ScheduleAction::Status { config, stage } => {
+            let status = crate::schedule::status(
+                &schedule_plan(&config, stage.as_deref(), &directory, None)?,
+                runner,
+            )?;
+            return show(view, &status, true, |status| {
+                crate::present::render_schedule_status(status, view.color, view.columns)
+            });
+        }
+        ScheduleAction::Pause => crate::schedule::pause(host, &directory, schedule_uid(), runner)?,
+        ScheduleAction::Resume => {
+            crate::schedule::resume(host, &directory, schedule_uid(), runner)?
         }
     };
     show(view, &report, true, |report| {
