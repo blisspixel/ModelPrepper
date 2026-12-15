@@ -2,10 +2,10 @@ preview  offline, source unchecked
   Hugging Face  Qwen/Qwen2.5-0.5B-Instruct
   requested ref  main
   file profile  publisher-safetensors-v1
-  network route  direct
-  models  /home/pueo/.cache/tmp/modelprepper-demo-DMzbEK/vault/models
-  downloads  /home/pueo/.cache/tmp/modelprepp...-DMzbEK/vault/modelprepper-stage
-  disk free  971.2 GB (904.5 GiB)
+  network route  direct -> huggingface.co
+  models  /home/pueo/.cache/tmp/modelprepper-demo-buk9fx/vault/models
+  downloads  /home/pueo/.cache/tmp/modelprepp...-buk9fx/vault/modelprepper-stage
+  disk free  968.2 GB (901.7 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
   payload size  unknown until review

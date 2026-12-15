@@ -2444,6 +2444,75 @@ pub fn render_collection_export(
     lines.join("\n")
 }
 
+pub fn render_starter(report: &crate::fit::StarterReport, color: bool, columns: usize) -> String {
+    let mut lines = vec![
+        verdict(
+            color,
+            columns,
+            CYAN,
+            "starter list",
+            &format!("  offline, dated {}", report.starter_list_date),
+        ),
+        field(
+            columns,
+            "network route",
+            &format!("{} -> {}", report.network_route, report.publisher_host),
+        ),
+        field(
+            columns,
+            "host",
+            &format!(
+                "{}/{} ({} threads)",
+                report.hardware.os,
+                report.hardware.arch,
+                report
+                    .hardware
+                    .cpu_threads
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "unknown".into())
+            ),
+        ),
+        field(
+            columns,
+            "host memory",
+            &report
+                .hardware
+                .total_memory_bytes
+                .map(human_pair)
+                .unwrap_or_else(|| "unknown".into()),
+        ),
+    ];
+    if let Some(free) = report.available_disk_bytes {
+        lines.push(field(columns, "disk free", &human_pair(free)));
+    }
+    for entry in &report.entries {
+        lines.push(format!(
+            "\n  {}  ({})",
+            sanitize_terminal(entry.repo_id),
+            entry.id
+        ));
+        lines.push(format!(
+            "    approx disk: {} ({})  min RAM: {} ({})",
+            human_pair(entry.approx_disk_bytes),
+            entry.disk_fit,
+            human_pair(entry.min_ram_bytes),
+            entry.memory_fit
+        ));
+        lines.push(format!("    {}", sanitize_terminal(entry.summary)));
+        lines.push(format!(
+            "    Review: {}",
+            sanitize_terminal(&entry.review_command)
+        ));
+    }
+    lines.push(String::new());
+    lines.extend(wrap_words(
+        "No publisher contact, license check or transfer approval. Availability and exact sizes stay unknown until --review.",
+        columns,
+    ));
+    lines.extend(wrap_words(report.local_folder_guidance, columns));
+    lines.join("\n")
+}
+
 pub fn render_add(plan: &crate::vault::AddPreview, color: bool, columns: usize) -> String {
     let mut lines = vec![
         verdict(
@@ -2461,7 +2530,11 @@ pub fn render_add(plan: &crate::vault::AddPreview, color: bool, columns: usize) 
         lines.push(field(columns, "requested file", path));
     }
     lines.extend([
-        field(columns, "network route", plan.network_route),
+        field(
+            columns,
+            "network route",
+            &format!("{} -> {}", plan.network_route, plan.publisher_host),
+        ),
         field(columns, "models", &display_path(&plan.destination)),
         field(columns, "downloads", &display_path(&plan.staging)),
         field(columns, "disk free", &human_pair(plan.available_bytes)),

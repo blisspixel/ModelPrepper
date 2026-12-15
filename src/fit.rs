@@ -1,0 +1,379 @@
+//! Offline hardware fit probe and dated starter list for first-copy onboarding.
+//! Never contacts a publisher, never approves a transfer, and never discloses
+//! private paths or proxy credentials.
+use crate::{Config, Result};
+use serde::Serialize;
+
+pub const STARTER_LIST_DATE: &str = "2026-12-14";
+pub const PUBLISHER_HOST: &str = "huggingface.co";
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct HardwareProbe {
+    pub os: &'static str,
+    pub arch: &'static str,
+    pub cpu_threads: Option<usize>,
+    pub total_memory_bytes: Option<u64>,
+    pub available_memory_bytes: Option<u64>,
+    pub memory_status: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StarterModel {
+    pub id: &'static str,
+    pub repo_id: &'static str,
+    pub role: &'static str,
+    pub suggested_profile: &'static str,
+    pub approx_disk_bytes: u64,
+    pub min_ram_bytes: u64,
+    pub summary: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StarterAssessment {
+    pub id: &'static str,
+    pub repo_id: &'static str,
+    pub role: &'static str,
+    pub suggested_profile: &'static str,
+    pub approx_disk_bytes: u64,
+    pub min_ram_bytes: u64,
+    pub summary: &'static str,
+    pub disk_fit: &'static str,
+    pub memory_fit: &'static str,
+    pub review_command: String,
+    pub license_checked: bool,
+    pub availability_checked: bool,
+    pub transfer_authorized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StarterReport {
+    pub schema_version: u32,
+    pub status: &'static str,
+    pub starter_list_date: &'static str,
+    pub publisher_host: &'static str,
+    pub network_route: &'static str,
+    pub hardware: HardwareProbe,
+    pub available_disk_bytes: Option<u64>,
+    pub reserve_bytes: Option<u64>,
+    pub storage_limit_bytes: Option<u64>,
+    pub entries: Vec<StarterAssessment>,
+    pub local_folder_guidance: &'static str,
+    pub network_contact: bool,
+    pub transfer_authorized: bool,
+}
+
+pub const STARTER_MODELS: &[StarterModel] = &[
+    StarterModel {
+        id: "tiny-cpu",
+        repo_id: "HuggingFaceTB/SmolLM2-135M-Instruct",
+        role: "text",
+        suggested_profile: "publisher-safetensors-v1",
+        approx_disk_bytes: 350_000_000,
+        min_ram_bytes: 1_000_000_000,
+        summary: "Tiny text model for verifying an offline workflow on CPU-only or constrained hosts.",
+    },
+    StarterModel {
+        id: "small-text",
+        repo_id: "Qwen/Qwen2.5-0.5B-Instruct",
+        role: "text",
+        suggested_profile: "publisher-safetensors-v1",
+        approx_disk_bytes: 1_100_000_000,
+        min_ram_bytes: 2_000_000_000,
+        summary: "Small instruction-following text model with a modest disk and memory footprint.",
+    },
+    StarterModel {
+        id: "general-text",
+        repo_id: "Qwen/Qwen2.5-3B-Instruct",
+        role: "text",
+        suggested_profile: "publisher-safetensors-v1",
+        approx_disk_bytes: 6_500_000_000,
+        min_ram_bytes: 8_000_000_000,
+        summary: "Compact general-purpose text model suited to laptops and small servers with 8 GB+ RAM.",
+    },
+];
+
+/// Parse `MemTotal` and `MemAvailable` (in KiB) from `/proc/meminfo` text.
+pub fn parse_proc_meminfo(text: &str) -> (Option<u64>, Option<u64>) {
+    let mut total = None;
+    let mut available = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total = parse_kib_field(rest);
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            available = parse_kib_field(rest);
+        }
+    }
+    (total, available)
+}
+
+fn parse_kib_field(rest: &str) -> Option<u64> {
+    let mut parts = rest.split_whitespace();
+    let count: u64 = parts.next()?.parse().ok()?;
+    let unit = parts.next().unwrap_or("kB");
+    if unit.eq_ignore_ascii_case("kB") {
+        count.checked_mul(1024)
+    } else {
+        None
+    }
+}
+
+/// Probe local hardware offline without failing if memory is unreadable.
+pub fn probe_hardware() -> HardwareProbe {
+    let cpu_threads = std::thread::available_parallelism()
+        .ok()
+        .map(std::num::NonZeroUsize::get);
+    let (total_memory_bytes, available_memory_bytes) = read_host_memory();
+    let memory_status = if total_memory_bytes.is_some() {
+        "measured"
+    } else {
+        "unknown"
+    };
+    HardwareProbe {
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        cpu_threads,
+        total_memory_bytes,
+        available_memory_bytes,
+        memory_status,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_host_memory() -> (Option<u64>, Option<u64>) {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open("/proc/meminfo") else {
+        return (None, None);
+    };
+    let mut buf = String::new();
+    if file.take(16 * 1024).read_to_string(&mut buf).is_err() {
+        return (None, None);
+    }
+    parse_proc_meminfo(&buf)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_host_memory() -> (Option<u64>, Option<u64>) {
+    (None, None)
+}
+
+pub fn assess_entry(
+    entry: &StarterModel,
+    hardware: &HardwareProbe,
+    available_disk_bytes: Option<u64>,
+    reserve_bytes: Option<u64>,
+    storage_limit_bytes: Option<u64>,
+) -> StarterAssessment {
+    let disk_fit = match (available_disk_bytes, reserve_bytes, storage_limit_bytes) {
+        (Some(free), Some(reserve), Some(limit)) => {
+            if entry.approx_disk_bytes > limit {
+                "exceeds_limit"
+            } else if free.saturating_sub(reserve) < entry.approx_disk_bytes {
+                "exceeds_free"
+            } else if free.saturating_sub(reserve) < entry.approx_disk_bytes.saturating_mul(2) {
+                "tight"
+            } else {
+                "fits"
+            }
+        }
+        _ => "unknown",
+    };
+
+    let memory_fit = match hardware.total_memory_bytes {
+        None => "unknown",
+        Some(total) if total >= entry.min_ram_bytes => "likely_fits",
+        Some(total) if total >= entry.min_ram_bytes / 2 => "tight",
+        Some(_) => "insufficient",
+    };
+
+    StarterAssessment {
+        id: entry.id,
+        repo_id: entry.repo_id,
+        role: entry.role,
+        suggested_profile: entry.suggested_profile,
+        approx_disk_bytes: entry.approx_disk_bytes,
+        min_ram_bytes: entry.min_ram_bytes,
+        summary: entry.summary,
+        disk_fit,
+        memory_fit,
+        review_command: format!("modelprepper add {} --review", entry.repo_id),
+        license_checked: false,
+        availability_checked: false,
+        transfer_authorized: false,
+    }
+}
+
+/// Build an offline starter report using optional vault limits and route.
+pub fn starter_report(config: Option<&Config>) -> Result<StarterReport> {
+    let hardware = probe_hardware();
+    let (route, available, reserve, limit) = match config {
+        Some(cfg) => {
+            let route = crate::network::label(cfg.proxy());
+            let status = crate::vault::status(cfg).ok();
+            let free = status.and_then(|st| {
+                st.volumes
+                    .into_iter()
+                    .find(|v| v.label == cfg.storage.default_volume)
+                    .and_then(|v| v.available_bytes)
+            });
+            (
+                route,
+                free,
+                Some(cfg.storage.min_free_bytes),
+                Some(cfg.storage.max_stored_bytes),
+            )
+        }
+        None => (crate::network::label(None), None, None, None),
+    };
+    Ok(starter_report_with(
+        hardware, route, available, reserve, limit,
+    ))
+}
+
+pub fn starter_report_with(
+    hardware: HardwareProbe,
+    network_route: &'static str,
+    available_disk_bytes: Option<u64>,
+    reserve_bytes: Option<u64>,
+    storage_limit_bytes: Option<u64>,
+) -> StarterReport {
+    let entries = STARTER_MODELS
+        .iter()
+        .map(|entry| {
+            assess_entry(
+                entry,
+                &hardware,
+                available_disk_bytes,
+                reserve_bytes,
+                storage_limit_bytes,
+            )
+        })
+        .collect();
+    StarterReport {
+        schema_version: 1,
+        status: "starter_preview",
+        starter_list_date: STARTER_LIST_DATE,
+        publisher_host: PUBLISHER_HOST,
+        network_route,
+        hardware,
+        available_disk_bytes,
+        reserve_bytes,
+        storage_limit_bytes,
+        entries,
+        local_folder_guidance: "Already have model files locally? Run `modelprepper add <repo> --review`, then `modelprepper verify-local --config <file> --plan <id> --path <dir>` and `modelprepper adopt --config <file> --plan <id> --path <dir> --copy`.",
+        network_contact: false,
+        transfer_authorized: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_proc_meminfo_handles_valid_and_malformed_inputs() {
+        let sample = "MemTotal:       16384000 kB\nMemFree:         2048000 kB\nMemAvailable:    8192000 kB\n";
+        let (total, avail) = parse_proc_meminfo(sample);
+        assert_eq!(total, Some(16_384_000 * 1024));
+        assert_eq!(avail, Some(8_192_000 * 1024));
+
+        assert_eq!(parse_proc_meminfo("MemTotal: bad kB\n"), (None, None));
+        assert_eq!(parse_proc_meminfo("MemTotal: 100 MB\n"), (None, None));
+        assert_eq!(parse_proc_meminfo(""), (None, None));
+    }
+
+    #[test]
+    fn starter_report_separates_known_and_unknown_memory_and_disk_fit() {
+        let unknown_hw = HardwareProbe {
+            os: "macos",
+            arch: "aarch64",
+            cpu_threads: Some(8),
+            total_memory_bytes: None,
+            available_memory_bytes: None,
+            memory_status: "unknown",
+        };
+        let unknown = starter_report_with(unknown_hw, "direct", None, None, None);
+        assert!(!unknown.network_contact);
+        assert!(!unknown.transfer_authorized);
+        assert_eq!(unknown.publisher_host, "huggingface.co");
+        assert!(unknown.entries.iter().all(|e| e.memory_fit == "unknown"));
+        assert!(unknown.entries.iter().all(|e| e.disk_fit == "unknown"));
+        assert!(unknown.entries.iter().all(|e| !e.license_checked));
+
+        let constrained_hw = HardwareProbe {
+            os: "linux",
+            arch: "x86_64",
+            cpu_threads: Some(4),
+            total_memory_bytes: Some(4_000_000_000),
+            available_memory_bytes: Some(2_000_000_000),
+            memory_status: "measured",
+        };
+        // 3 GB free with 1 GB reserve -> 2 GB usable; 5 GB storage limit.
+        let report = starter_report_with(
+            constrained_hw,
+            "socks5h",
+            Some(3_000_000_000),
+            Some(1_000_000_000),
+            Some(5_000_000_000),
+        );
+        assert_eq!(report.network_route, "socks5h");
+        assert_eq!(report.entries[0].disk_fit, "fits");
+        assert_eq!(report.entries[0].memory_fit, "likely_fits");
+        assert_eq!(report.entries[1].disk_fit, "tight");
+        assert_eq!(report.entries[1].memory_fit, "likely_fits");
+        assert_eq!(report.entries[2].disk_fit, "exceeds_limit");
+        assert_eq!(report.entries[2].memory_fit, "tight");
+
+        // Tiny RAM (512 MB) and tiny free space (500 MB free, 400 MB reserve) -> insufficient + exceeds_free.
+        let tiny_hw = HardwareProbe {
+            os: "linux",
+            arch: "x86_64",
+            cpu_threads: Some(2),
+            total_memory_bytes: Some(500_000_000),
+            available_memory_bytes: Some(250_000_000),
+            memory_status: "measured",
+        };
+        let tiny = starter_report_with(
+            tiny_hw,
+            "blocked",
+            Some(500_000_000),
+            Some(400_000_000),
+            Some(10_000_000_000),
+        );
+        assert_eq!(tiny.entries[0].disk_fit, "exceeds_free");
+        assert_eq!(tiny.entries[0].memory_fit, "tight");
+        assert_eq!(tiny.entries[1].memory_fit, "insufficient");
+    }
+
+    #[test]
+    fn probe_hardware_runs_offline_without_error() {
+        let hw = probe_hardware();
+        assert!(!hw.os.is_empty());
+        assert!(!hw.arch.is_empty());
+        assert!(matches!(hw.memory_status, "measured" | "unknown"));
+
+        let no_vault = starter_report(None).unwrap();
+        assert_eq!(no_vault.status, "starter_preview");
+        assert!(no_vault.available_disk_bytes.is_none());
+        let text_unknown = crate::present::render_starter(&no_vault, false, 80);
+        assert!(text_unknown.contains("starter list"));
+        assert!(text_unknown.contains("huggingface.co"));
+
+        let known = starter_report_with(
+            HardwareProbe {
+                os: "linux",
+                arch: "x86_64",
+                cpu_threads: Some(4),
+                total_memory_bytes: Some(8_000_000_000),
+                available_memory_bytes: Some(4_000_000_000),
+                memory_status: "measured",
+            },
+            "direct",
+            Some(20_000_000_000),
+            Some(1_000_000_000),
+            Some(50_000_000_000),
+        );
+        let text_known = crate::present::render_starter(&known, true, 80);
+        assert!(text_known.contains("disk free"));
+        assert!(text_known.contains("verify-local"));
+    }
+}

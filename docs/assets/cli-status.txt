@@ -1,11 +1,11 @@
-ready  vault 8241a765
+ready  vault 507e3a1e
   catalog  0 originals, 0 backups, 0 without a backup
   quota  primary  0 B of 1 GB
   checks  daily configured, 0 watched, timer not checked
   downloads  any time
   source alerts  0 open
   network route  direct
-  primary  mounted  btrfs  971.2 GB (904.5 GiB) free
-  path  /home/pueo/.cache/tmp/modelprepper-demo-DMzbEK/vault/models
+  primary  mounted  btrfs  968.2 GB (901.7 GiB) free
+  path  /home/pueo/.cache/tmp/modelprepper-demo-buk9fx/vault/models
   preserved  none yet
 next: modelprepper add <org/model>

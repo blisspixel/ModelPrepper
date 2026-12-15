@@ -9,6 +9,7 @@ mod discover;
 pub mod download_window;
 pub mod error;
 mod filesystem;
+pub mod fit;
 mod http;
 pub mod hub;
 pub mod integrity;
