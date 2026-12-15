@@ -115,6 +115,13 @@ impl Desktop {
                         .size(13.)
                         .color(colors(ui).muted),
                 );
+                if self.in_vault {
+                    ui.label(
+                        RichText::new("Shortcuts: Ctrl/Cmd+1-5, R")
+                            .size(11.)
+                            .color(colors(ui).muted),
+                    );
+                }
                 self.appearance.selector(ui, false);
                 ui.add_space(6.);
                 ui.painter().hline(
