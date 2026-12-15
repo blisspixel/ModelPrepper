@@ -275,6 +275,15 @@ pub enum ReviewCommand {
         #[arg(long, default_value = "main")]
         revision: String,
     },
+    /// Read bounded local model-news feeds offline into a deduplicated review inbox.
+    NewsCheck {
+        /// Path to a local JSON Feed 1.1, RSS 2.0, or Atom file. Repeat as needed.
+        #[arg(long = "feed", required = true)]
+        feeds: Vec<PathBuf>,
+        /// Mark items older than this many days as stale.
+        #[arg(long, default_value_t = 30)]
+        stale_days: u32,
+    },
     /// Inspect a public source and persist its exact evidence and destination.
     Propose {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
@@ -1122,6 +1131,11 @@ pub(crate) fn execute_with(
             show(&view, &resolved, true, |resolved| {
                 crate::present::render_resolution(resolved, view.color, view.columns)
             })
+        }
+        Command::Review(ReviewCommand::NewsCheck { feeds, stale_days }) => {
+            let report = crate::news::read_feed_files(&feeds, stale_days)?;
+            let ok = report.unavailable_feed_count == 0;
+            show(&view, &report, ok, crate::present::render_news_inbox)
         }
         Command::LocalCopies(LocalCopiesCommand::VerifyLocal {
             config,

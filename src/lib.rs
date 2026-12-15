@@ -20,6 +20,7 @@ pub mod licenses;
 pub mod locator;
 pub mod mcp;
 mod network;
+pub mod news;
 pub mod plan;
 mod present;
 mod readiness;
