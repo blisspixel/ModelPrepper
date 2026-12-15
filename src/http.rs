@@ -55,6 +55,10 @@ impl Http {
     }
 
     pub fn get(&self, url: &Url, limit: u64) -> Result<Vec<u8>> {
+        self.get_with_link(url, limit).map(|(body, _)| body)
+    }
+
+    pub(crate) fn get_with_link(&self, url: &Url, limit: u64) -> Result<(Vec<u8>, Option<String>)> {
         let mut response = self.open(url, None).map_err(source_status_for_rejected)?;
         let status = response.status().as_u16();
         if status != 200 {
@@ -63,7 +67,15 @@ impl Http {
                 format!("source returned HTTP {status}"),
             ));
         }
-        read_body(&mut response, limit)
+        let links: Vec<&str> = response
+            .headers()
+            .get_all("link")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        let link = (!links.is_empty()).then(|| links.join(", "));
+        let body = read_body(&mut response, limit)?;
+        Ok((body, link))
     }
 
     pub(crate) fn open(

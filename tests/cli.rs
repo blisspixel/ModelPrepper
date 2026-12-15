@@ -1983,4 +1983,53 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
     assert_eq!(langs["active"]["tag"], "haw");
     assert_eq!(langs["network_contact"], false);
     assert_eq!(langs["locales"].as_array().unwrap().len(), 13);
+
+    // Offline hub discovery snapshot replay via CLI (--from-snapshot).
+    let snap_file = root.join("hub-discovery.json");
+    fs::write(
+        &snap_file,
+        serde_json::json!({
+            "schema_version": 1,
+            "retrieved_at_utc": "2026-12-15T12:00:00Z",
+            "publisher_host": "huggingface.co",
+            "network_route": "direct",
+            "query": {
+                "search": "qwen",
+                "limit": 10,
+                "max_pages": 1
+            },
+            "pages_fetched": 1,
+            "partial": false,
+            "truncated_at_page_limit": false,
+            "candidates": [{
+                "position": 0,
+                "repo_id": "Qwen/Qwen2.5-0.5B-Instruct",
+                "pipeline_tag": "text-generation",
+                "downloads": 100,
+                "likes": 10,
+                "gated": false,
+                "private": false
+            }],
+            "ranked": false,
+            "absence_implies_removal": false,
+            "license_verified": false,
+            "transfer_authorized": false,
+            "network_contact": true,
+            "guidance": "Snapshot only."
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let hub_snap = json(&[
+        "discover-hub",
+        "--from-snapshot",
+        snap_file.to_str().unwrap(),
+    ]);
+    assert_eq!(hub_snap["network_contact"], false);
+    assert_eq!(hub_snap["ranked"], false);
+    assert_eq!(hub_snap["transfer_authorized"], false);
+    assert_eq!(
+        hub_snap["candidates"][0]["repo_id"],
+        "Qwen/Qwen2.5-0.5B-Instruct"
+    );
 }
