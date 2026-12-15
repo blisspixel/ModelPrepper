@@ -100,11 +100,17 @@ impl Desktop {
     pub(super) fn add(&mut self, ui: &mut Ui, submit: &mut Option<Job>) {
         section(ui, "SOURCE");
         title(ui, "Add a model");
+        let f = &mut self.forms;
+        let active_locale =
+            modelprepper::i18n::resolve_from_env(f.language_override.as_deref()).locale;
         note(
             ui,
-            "Preview the destination offline. You decide when to contact the publisher.",
+            modelprepper::i18n::lookup(
+                active_locale,
+                modelprepper::i18n::MessageKey::ReviewNotApprovalWarning,
+            )
+            .text,
         );
-        let f = &mut self.forms;
         card(ui, |ui| {
             input(
                 ui,
@@ -168,6 +174,35 @@ impl Desktop {
                             max_pages: 1,
                         },
                     ));
+                }
+            });
+        });
+        ui.add_space(6.);
+        ui.collapsing("Read local model news feed (offline)", |ui| {
+            card(ui, |ui| {
+                note(
+                    ui,
+                    "Inspect a local RSS 2.0, Atom, or JSON Feed 1.1 file completely offline (1 MiB cap). Headlines never establish removal or authorize downloads.",
+                );
+                path_input(
+                    ui,
+                    "Local feed file",
+                    &mut f.news_feed_path,
+                    "Full path to model-news.json, .rss, or .atom",
+                    Pick::Feed,
+                );
+                let trimmed = f.news_feed_path.trim();
+                let abs = !trimmed.is_empty() && std::path::Path::new(trimmed).is_absolute();
+                if !trimmed.is_empty() && !abs {
+                    warning(ui, "Enter a full path or choose a file with Browse.");
+                }
+                if ui
+                    .add_enabled(abs, Button::new("Read feed offline"))
+                    .clicked()
+                {
+                    *submit = Some(Job::NewsCheck {
+                        path: std::path::PathBuf::from(trimmed),
+                    });
                 }
             });
         });

@@ -78,7 +78,10 @@ struct Forms {
     select: String,
     discover_search: String,
     discover_filter: String,
+    news_feed_path: String,
+    locator_manifest_path: String,
     language_override: Option<String>,
+    language_unsaved: bool,
     backup: String,
     snapshot: String,
     snapshot_sha256: String,
@@ -129,6 +132,7 @@ impl Desktop {
                     .unwrap_or_default()
                     .into(),
                 revision: "main".into(),
+                language_override: appearance::load_language(),
                 ..Default::default()
             },
             smoke,
@@ -174,6 +178,8 @@ impl Desktop {
             Job::ToolLinks { verify: false } => "Reading recorded model-to-tool links",
             Job::ToolLinks { verify: true } => "Verifying linked models and tool sets on disk",
             Job::DiscoverHub(_) => "Running bounded Hugging Face model search",
+            Job::NewsCheck { .. } => "Reading local model news feed offline",
+            Job::VerifyLocator { .. } => "Qualifying offline recovery locator manifest",
             Job::Review(_) => "Requesting evidence from Hugging Face",
             _ => "Reading local storage",
         };
@@ -620,7 +626,51 @@ fn report_page(
         }
         Report::Settings(settings) => {
             preferences::show(ui, settings, submit);
-            preferences::language_section(ui, &mut forms.language_override);
+            preferences::language_section(
+                ui,
+                &mut forms.language_override,
+                &mut forms.language_unsaved,
+            );
+            ui.add_space(6.);
+            ui.collapsing("Verify offline recovery locator", |ui| {
+                card(ui, |ui| {
+                    let active =
+                        modelprepper::i18n::resolve_from_env(forms.language_override.as_deref())
+                            .locale;
+                    note(
+                        ui,
+                        modelprepper::i18n::lookup(
+                            active,
+                            modelprepper::i18n::MessageKey::RecoveryOfflineOnly,
+                        )
+                        .text,
+                    );
+                    note(
+                        ui,
+                        "Inspects a local recovery locator JSON manifest completely offline. Never contacts mirrors, never trusts witness signatures as publisher provenance, and never authorizes downloads.",
+                    );
+                    path_input(
+                        ui,
+                        "Manifest JSON file",
+                        &mut forms.locator_manifest_path,
+                        "Full path to locator-manifest.json",
+                        Pick::LocatorManifest,
+                    );
+                    let trimmed = forms.locator_manifest_path.trim();
+                    let abs = !trimmed.is_empty() && std::path::Path::new(trimmed).is_absolute();
+                    if !trimmed.is_empty() && !abs {
+                        warning(ui, "Enter a full path or choose a file with Browse.");
+                    }
+                    if ui
+                        .add_enabled(abs, Button::new("Verify locator offline"))
+                        .clicked()
+                    {
+                        *submit = Some(Job::VerifyLocator {
+                            manifest: std::path::PathBuf::from(trimmed),
+                        });
+                    }
+                });
+            });
         }
         Report::Events(status) => pages::events(ui, status, submit),
         Report::Library(status) => library(ui, status, submit, go, &mut forms.filter),
@@ -909,6 +959,136 @@ fn report_page(
                 }
                 if ui.button("Back to Add model").clicked() {
                     *go = Some(Proceed::Add);
+                }
+            });
+        }
+        Report::NewsInbox(report) => {
+            section(ui, "OFFLINE MODEL NEWS INBOX");
+            title(ui, "Local model news feed review");
+            note(ui, report.guidance);
+            card(ui, |ui| {
+                row(
+                    ui,
+                    "Summary",
+                    &format!(
+                        "{} item(s)  /  {} feed(s)  /  {} stale  /  {} deceptive link(s)",
+                        report.items.len(),
+                        report.feeds.len(),
+                        report.stale_item_count,
+                        report.deceptive_link_count
+                    ),
+                );
+                if report.unavailable_feed_count > 0 {
+                    for feed in report.feeds.iter().filter(|f| f.retrieval_outcome != "ok") {
+                        let detail = feed
+                            .detail
+                            .as_deref()
+                            .unwrap_or("unreadable or invalid feed");
+                        warning(
+                            ui,
+                            &format!("Feed {} ({}): {detail}", feed.label, feed.retrieval_outcome),
+                        );
+                    }
+                }
+                for conflict in &report.contradictions {
+                    warning(
+                        ui,
+                        &format!(
+                            "Conflicting claims for {}: {}",
+                            conflict.subject, conflict.note
+                        ),
+                    );
+                }
+                if report.items.is_empty() {
+                    note(ui, "No news items were parsed from the selected feed.");
+                } else {
+                    details::pages(ui, "Headlines", &report.items, |ui, item| {
+                        ui.separator();
+                        ui.strong(&item.title);
+                        let date = item.published_date.as_deref().unwrap_or("date unknown");
+                        let source = item
+                            .citations
+                            .first()
+                            .map(|c| c.source.as_str())
+                            .unwrap_or("local feed");
+                        let kind = match item.source_kind {
+                            modelprepper::news::NewsSourceKind::PublisherAnnouncement => {
+                                "publisher announcement"
+                            }
+                            modelprepper::news::NewsSourceKind::ReleaseFiles => "release files",
+                            modelprepper::news::NewsSourceKind::IndependentReporting => {
+                                "independent reporting"
+                            }
+                        };
+                        note(ui, &format!("{source}  /  {kind}  /  {date}"));
+                        if item.contradictory {
+                            warning(
+                                ui,
+                                "Conflicting claims appear for this story; verify directly with a fresh publisher review.",
+                            );
+                        }
+                        if item.deceptive_link {
+                            let reasons = if item.link_warnings.is_empty() {
+                                "non-standard link".to_owned()
+                            } else {
+                                item.link_warnings.join(", ")
+                            };
+                            warning(
+                                ui,
+                                &format!(
+                                    "Deceptive link warning ({reasons}). Inspect before opening."
+                                ),
+                            );
+                        }
+                        if item.stale {
+                            note(ui, "Older than stale window.");
+                        }
+                        note(ui, &item.link);
+                    });
+                }
+                if ui.button("Back to Add model").clicked() {
+                    *go = Some(Proceed::Add);
+                }
+            });
+        }
+        Report::Locator(report) => {
+            section(ui, "OFFLINE RECOVERY LOCATOR");
+            title(ui, "Recovery locator qualification");
+            note(
+                ui,
+                "Offline manifest qualification only. Never contacts mirrors, never verifies publisher provenance, and never authorizes transfers.",
+            );
+            card(ui, |ui| {
+                row(ui, "Coverage", report.coverage);
+                row(ui, "Source", &report.source_id);
+                row(
+                    ui,
+                    "Manifest repo",
+                    &format!("{} ({})", report.manifest_repo_id, report.manifest_revision),
+                );
+                row(ui, "Representation", &report.manifest_representation);
+                row(ui, "Manifest SHA-256", &report.manifest_sha256);
+                row(
+                    ui,
+                    "Witness signature",
+                    if report.witness_signature_present {
+                        "Present (third-party only, not publisher provenance)"
+                    } else {
+                        "Absent"
+                    },
+                );
+                for blocker in &report.blockers {
+                    warning(ui, &blocker.replace('_', " "));
+                }
+                if !report.files.is_empty() {
+                    details::pages(ui, "Declared files", &report.files, |ui, f| {
+                        ui.separator();
+                        ui.strong(&f.path);
+                        note(ui, &format!("Status: {}", f.status));
+                    });
+                }
+                if ui.button("Back to Settings").clicked() {
+                    *submit = Some(Job::Settings);
                 }
             });
         }

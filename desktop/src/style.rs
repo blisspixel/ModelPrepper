@@ -346,6 +346,8 @@ pub enum Pick {
     Config,
     SaveConfig,
     Snapshot,
+    Feed,
+    LocatorManifest,
 }
 
 pub fn path_input(ui: &mut Ui, label: &str, value: &mut String, hint: &str, kind: Pick) {
@@ -371,6 +373,10 @@ pub fn path_input(ui: &mut Ui, label: &str, value: &mut String, hint: &str, kind
                 Pick::Config => dialog.add_filter("Configuration", &["toml"]).pick_file(),
                 Pick::SaveConfig => dialog.set_file_name("config.toml").save_file(),
                 Pick::Snapshot => dialog.set_file_name("catalog-backup.sqlite3").save_file(),
+                Pick::Feed => dialog
+                    .add_filter("Feed files", &["json", "xml", "rss", "atom"])
+                    .pick_file(),
+                Pick::LocatorManifest => dialog.add_filter("JSON manifest", &["json"]).pick_file(),
             };
             if let Some(path) = picked {
                 if let Some(s) = path.to_str() {
