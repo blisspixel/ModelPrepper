@@ -43,6 +43,9 @@ Local copies:
                   link
   tool-links      List linked model plans and tool sets, optionally verifying
                   files on disk
+  protect         Explicitly protect one preserved revision, or remove its
+                  protection pin
+  protected       List explicitly protected revisions offline
   inspect-gguf    Inspect GGUF structure in a saved bundle offline, without
                   running it
   verify-sealed   Hash one preserved plan on its custody volume or a named

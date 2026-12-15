@@ -211,6 +211,7 @@ pub(crate) fn custody_matches(
                     && other.base_revision.as_deref() == Some(entry.revision.as_str())
             })
             .count() as u64;
+        let explicitly_protected = super::protect::any_protected(&catalog.db, &plan_ids)?;
         entries.push(CollectionCustodyEntry {
             repo_id: entry.repo_id.clone(),
             revision: entry.revision.clone(),
@@ -225,6 +226,7 @@ pub(crate) fn custody_matches(
                 dependents,
                 super::upstream::state(&catalog.db, &entry.repo_id)?,
                 gaps.binary_search(&entry.repo_id).is_ok(),
+                explicitly_protected,
             ),
             revision_shape: revision_shape(&entry.revision),
             measured_bytes,

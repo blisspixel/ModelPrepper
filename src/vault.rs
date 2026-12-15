@@ -41,6 +41,7 @@ mod setup;
 pub(crate) use seal::checked_stage;
 pub use setup::{Setup, setup, setup_with_backup};
 mod collection;
+mod protect;
 mod tool_links;
 mod upstream;
 mod watch;
@@ -51,6 +52,9 @@ pub(crate) use collection::{
     custody_matches, list_collections, read_collection, remove_collection, write_collection,
 };
 pub use grant::{Grant, current_grant, record_grant};
+pub use protect::{
+    ProtectChange, ProtectedPlan, ProtectedReport, protect_plan, protected_plans, unprotect_plan,
+};
 pub use restore::{
     BaselineImport, PROVENANCE_LOCAL_BASELINE, PROVENANCE_UNRECORDED, Rebuild, RecoveryPreview,
     Replica, ReplicaExpectation, ReplicaStop, SealedVerification, ToolReceipt, ToolRestore,
@@ -71,7 +75,7 @@ pub use tool_links::{
 pub use upstream::UpstreamEvent;
 pub use watch::{WatchEntry, WatchReport, run_watches};
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Identity {
     schema_version: u32,
@@ -95,6 +99,8 @@ pub struct Status {
     pub upstream: Vec<UpstreamEvent>,
     /// Repositories with a gap in publisher history after bundle recovery.
     pub unknown_upstream_history: Vec<String>,
+    /// Preserved revisions explicitly locked by the owner.
+    pub protected: Vec<ProtectedPlan>,
 }
 
 #[derive(Debug, Serialize)]
@@ -430,7 +436,7 @@ fn open_catalog_mode(
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db)?;
-    if (!new && !matches!(version, 1..=10)) || (new && version != 0) {
+    if (!new && !matches!(version, 1..=11)) || (new && version != 0) {
         return Err(Error::new(
             "unsupported_catalog_schema",
             "catalog schema is not supported",
@@ -655,6 +661,21 @@ fn open_catalog_mode(
             )
             .map_err(db)?;
     }
+    if version < 11 {
+        connection
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS protected_plans (
+                plan_id TEXT PRIMARY KEY CHECK(length(plan_id)=64),
+                reason TEXT NOT NULL DEFAULT '' CHECK(length(reason) <= 200),
+                protected_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                FOREIGN KEY (plan_id) REFERENCES custody(plan_id) ON DELETE RESTRICT
+             ) STRICT;
+             PRAGMA user_version=11;
+             COMMIT;",
+            )
+            .map_err(db)?;
+    }
     let catalog = Catalog {
         db: connection,
         _writer: writer,
@@ -873,6 +894,7 @@ impl std::ops::Deref for Overview {
 pub struct Summary {
     pub open_alerts: usize,
     pub originals: usize,
+    pub protected_originals: usize,
     pub backup_copies: usize,
     pub originals_without_backup: usize,
     pub default_volume: String,
@@ -894,6 +916,7 @@ pub fn overview(config: &Config) -> Result<Overview> {
     let summary = Summary {
         open_alerts: status.upstream.iter().filter(|e| e.open).count(),
         originals: status.preserved.len(),
+        protected_originals: status.protected.len(),
         backup_copies: status.replicas.len(),
         originals_without_backup: status
             .preserved
@@ -980,6 +1003,7 @@ fn report(catalog: &Catalog, config: &Config) -> Result<Status> {
         replicas: replica_copies(catalog)?,
         upstream: upstream::events(catalog)?,
         unknown_upstream_history: upstream::gaps(&catalog.db)?,
+        protected: protect::list_locked(catalog)?,
     })
 }
 

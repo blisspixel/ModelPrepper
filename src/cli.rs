@@ -440,6 +440,25 @@ pub enum LocalCopiesCommand {
         #[arg(long)]
         verify: bool,
     },
+    /// Explicitly protect one preserved revision, or remove its protection pin.
+    Protect {
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Exact preserved plan id from status.
+        #[arg(long)]
+        plan: String,
+        /// Optional short reason for protecting this revision.
+        #[arg(long, conflicts_with = "remove")]
+        reason: Option<String>,
+        /// Remove the explicit protection pin without deleting custody or files.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// List explicitly protected revisions offline.
+    Protected {
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+    },
     /// Inspect GGUF structure in a saved bundle offline, without running it.
     InspectGguf {
         /// Directory containing modelprepper-bundle.json.
@@ -1090,6 +1109,24 @@ pub(crate) fn execute_with(
                 crate::vault::tool_links(&located_config(&config)?, plan.as_deref(), verify)?;
             let ok = report.all_verified.unwrap_or(true);
             show(&view, &report, ok, crate::present::render_tool_links)
+        }
+        Command::LocalCopies(LocalCopiesCommand::Protect {
+            config,
+            plan,
+            reason,
+            remove,
+        }) => {
+            let located = located_config(&config)?;
+            let report = if remove {
+                crate::vault::unprotect_plan(&located, &plan)?
+            } else {
+                crate::vault::protect_plan(&located, &plan, reason.as_deref())?
+            };
+            show(&view, &report, true, crate::present::render_protect_change)
+        }
+        Command::LocalCopies(LocalCopiesCommand::Protected { config }) => {
+            let report = crate::vault::protected_plans(&located_config(&config)?)?;
+            show(&view, &report, true, crate::present::render_protected)
         }
         Command::LocalCopies(LocalCopiesCommand::InspectGguf {
             bundle,
