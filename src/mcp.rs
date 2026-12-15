@@ -260,7 +260,9 @@ fn allowed_args(tool_name: &str) -> Option<&'static [&'static str]> {
         "vault_brief" | "vault_status" | "vault_alerts" | "vault_settings" | "vault_protected"
         | "starter_list" => Some(&[]),
         "vault_tool_links" => Some(&["plan"]),
+        "vault_retention_preview" => Some(&["mode", "keep_revisions"]),
         "tool_guide" => Some(&["topic"]),
+        "catalog_languages" => Some(&["lang"]),
         _ => None,
     }
 }
@@ -307,9 +309,24 @@ fn handle_tool_call(config_path: &Path, id: Value, params: Option<&Value>) -> Va
             Ok(plan) => call_vault_tool_links(config_path, plan),
             Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
         },
+        "vault_retention_preview" => {
+            let mode = match optional_string_arg(args, "mode") {
+                Ok(m) => m,
+                Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+            };
+            let keep_revisions = match optional_usize_arg(args, "keep_revisions") {
+                Ok(k) => k,
+                Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+            };
+            call_vault_retention_preview(config_path, mode, keep_revisions)
+        }
         "starter_list" => call_starter_list(config_path),
         "tool_guide" => match optional_string_arg(args, "topic") {
             Ok(topic) => call_tool_guide(topic),
+            Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+        },
+        "catalog_languages" => match optional_string_arg(args, "lang") {
+            Ok(lang) => call_catalog_languages(lang),
             Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
         },
         _ => unreachable!("checked by allowed_args"),
@@ -329,6 +346,21 @@ fn optional_string_arg<'a>(
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.as_str())),
         Some(_) => Err(format!("argument `{key}` must be a string")),
+    }
+}
+
+fn optional_usize_arg(
+    args: &Map<String, Value>,
+    key: &str,
+) -> std::result::Result<Option<usize>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(num)) => num
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .map(Some)
+            .ok_or_else(|| format!("argument `{key}` must be a non-negative integer")),
+        Some(_) => Err(format!("argument `{key}` must be a non-negative integer")),
     }
 }
 
@@ -395,6 +427,22 @@ fn call_vault_tool_links(config_path: &Path, plan: Option<&str>) -> Result<Value
     to_value(crate::vault::tool_links(&located, plan, false)?)
 }
 
+fn call_vault_retention_preview(
+    config_path: &Path,
+    mode: Option<&str>,
+    keep_revisions: Option<usize>,
+) -> Result<Value> {
+    let located = load_located(config_path)?;
+    let mut policy = crate::vault::RetentionPolicy::default_for(&located);
+    if let Some(raw_mode) = mode {
+        policy.mode = crate::vault::RetentionMode::parse(raw_mode)?;
+    }
+    if let Some(keep) = keep_revisions {
+        policy.keep_revisions = keep;
+    }
+    to_value(crate::vault::retention_preview(&located, policy)?)
+}
+
 fn call_starter_list(config_path: &Path) -> Result<Value> {
     let located = load_located(config_path).ok();
     to_value(crate::fit::starter_report(located.as_ref())?)
@@ -402,6 +450,10 @@ fn call_starter_list(config_path: &Path) -> Result<Value> {
 
 fn call_tool_guide(topic: Option<&str>) -> Result<Value> {
     to_value(crate::tool_guide::report(topic)?)
+}
+
+fn call_catalog_languages(lang: Option<&str>) -> Result<Value> {
+    to_value(crate::i18n::languages_report(lang))
 }
 
 fn readonly_annotations() -> Value {
@@ -468,6 +520,27 @@ pub fn tool_definitions() -> Vec<Value> {
             "annotations": annotations
         }),
         json!({
+            "name": "vault_retention_preview",
+            "description": "Preview retention pools and protected-stash usage offline in strict dry-run mode without deleting or mutating anything (same report as `modelprepper retention-preview --json`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["keep-all", "make-room"],
+                        "description": "Optional retention mode to preview (defaults to keep-all)."
+                    },
+                    "keep_revisions": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional newest sealed revisions to keep per repository under make-room."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": annotations
+        }),
+        json!({
             "name": "starter_list",
             "description": "Return the offline dated starter list paired with local hardware memory and disk fit estimates (same report as `modelprepper add --starter --json`).",
             "inputSchema": empty_schema,
@@ -483,6 +556,21 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "enum": ["run", "coding", "agent", "modify", "recover"],
                         "description": "Optional tool guide topic."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": annotations
+        }),
+        json!({
+            "name": "catalog_languages",
+            "description": "List compiled offline languages and localized setup, review-vs-approval, and recovery notices (same report as `modelprepper languages --json`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "lang": {
+                        "type": "string",
+                        "description": "Optional BCP-47 locale override."
                     }
                 },
                 "additionalProperties": false
@@ -596,7 +684,7 @@ mod tests {
         assert_eq!(lines[1]["result"], json!({}));
 
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 10);
         for tool in tools {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             assert_eq!(tool["annotations"]["destructiveHint"], false);
@@ -615,8 +703,10 @@ mod tests {
             "vault_settings",
             "vault_protected",
             "vault_tool_links",
+            "vault_retention_preview",
             "starter_list",
             "tool_guide",
+            "catalog_languages",
         ] {
             let req = json!({
                 "jsonrpc": "2.0",
@@ -702,6 +792,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bad_topic["result"]["isError"], true);
+
+        let ret = handle_line(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "r",
+                "method": "tools/call",
+                "params": { "name": "vault_retention_preview", "arguments": { "mode": "make-room", "keep_revisions": 2 } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(ret["result"]["isError"], false);
+        assert_eq!(ret["result"]["structuredContent"]["dry_run"], true);
+
+        let langs = handle_line(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "la",
+                "method": "tools/call",
+                "params": { "name": "catalog_languages", "arguments": { "lang": "la" } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(langs["result"]["isError"], false);
+        assert_eq!(langs["result"]["structuredContent"]["active"]["tag"], "la");
     }
 
     #[test]
@@ -767,6 +885,9 @@ mod tests {
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_brief","arguments":"bad"}}),
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_brief","arguments":{"config":"/etc/passwd"}}}),
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_tool_links","arguments":{"plan":42}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_retention_preview","arguments":{"keep_revisions":"two"}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_retention_preview","arguments":{"mode":42}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"catalog_languages","arguments":{"lang":42}}}),
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tool_guide","arguments":{"topic":42}}}),
         ] {
             let resp = handle_line(&missing_cfg, &bad_call.to_string()).unwrap();

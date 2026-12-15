@@ -1645,6 +1645,49 @@ pub fn render_news_inbox(report: &crate::news::NewsInboxReport) -> String {
     lines.join("\n")
 }
 
+pub fn render_languages(report: &crate::i18n::LanguageCatalogReport) -> String {
+    let dir = match report.active.direction {
+        crate::i18n::TextDirection::Ltr => "ltr",
+        crate::i18n::TextDirection::Rtl => "rtl",
+    };
+    let status = match report.active.status {
+        crate::i18n::TranslationStatus::Verified => "verified",
+        crate::i18n::TranslationStatus::Draft => "draft",
+    };
+    let mut lines = vec![
+        format!(
+            "Offline languages ({} compiled)  active: {} ({}, {}, {})",
+            report.locales.len(),
+            report.active.tag,
+            report.active.native_name,
+            dir,
+            status
+        ),
+        String::new(),
+        "Core notices:".into(),
+    ];
+    for msg in &report.messages {
+        lines.push(format!("  {}", sanitize_terminal(msg.text)));
+    }
+    lines.push(String::new());
+    lines.push("Available offline locales:".into());
+    for loc in &report.locales {
+        let ldir = match loc.direction {
+            crate::i18n::TextDirection::Ltr => "ltr",
+            crate::i18n::TextDirection::Rtl => "rtl",
+        };
+        let lstatus = match loc.status {
+            crate::i18n::TranslationStatus::Verified => "verified",
+            crate::i18n::TranslationStatus::Draft => "draft",
+        };
+        lines.push(format!(
+            "  {:<5} {}  [{}, {}, {}/{}]",
+            loc.tag, loc.native_name, ldir, lstatus, loc.translated_keys, loc.total_keys
+        ));
+    }
+    lines.join("\n")
+}
+
 pub fn render_tool_link_change(change: &crate::vault::ToolLinkChange) -> String {
     let mut lines = vec![
         if change.action == "linked" {

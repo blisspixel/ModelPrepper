@@ -237,6 +237,12 @@ pub enum SetupCommand {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
     },
+    /// List compiled offline languages and preview localized setup, review, and recovery notices.
+    Languages {
+        /// Optional BCP-47 locale override (for example `es`, `ar`, `haw`, `la`, or `en`).
+        #[arg(long)]
+        lang: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1121,6 +1127,10 @@ pub(crate) fn execute_with(
             "mcp_stdio_only",
             "run `modelprepper mcp` directly over stdio",
         )),
+        Command::Setup(SetupCommand::Languages { lang }) => {
+            let report = crate::i18n::languages_report(lang.as_deref());
+            show(&view, &report, true, crate::present::render_languages)
+        }
         Command::Review(ReviewCommand::Resolve {
             config,
             repo,
