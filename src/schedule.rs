@@ -2334,6 +2334,241 @@ mod tests {
             status(&win_plan, &mut win_disabled).unwrap().state,
             "paused"
         );
+
+        // Localized / unexpected schtasks output stays unverified.
+        let mut win_localized = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: true,
+                stdout: "Statut: Desactive\n".into(),
+                stderr: String::new(),
+            },
+            fail_run: false,
+        };
+        assert_eq!(
+            status(&win_plan, &mut win_localized).unwrap().state,
+            "unverified"
+        );
+
+        // Launchd status: absent, active (loaded), paused (unloaded with plist on disk).
+        let mac_dir = tempfile::tempdir().unwrap();
+        let mac_plan = plan(Host::Launchd, mac_dir.path());
+        let mut mac_unloaded = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "Could not find service".into(),
+            },
+            fail_run: false,
+        };
+        assert_eq!(
+            status(&mac_plan, &mut mac_unloaded).unwrap().state,
+            "absent"
+        );
+        let mac_shown = preview(&mac_plan).unwrap();
+        install(&mac_plan, &mac_shown.preview, &mut ok_runner).unwrap();
+        let mut mac_loaded = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: true,
+                stdout: "state = waiting\n".into(),
+                stderr: String::new(),
+            },
+            fail_run: false,
+        };
+        assert_eq!(status(&mac_plan, &mut mac_loaded).unwrap().state, "active");
+        assert_eq!(
+            status(&mac_plan, &mut mac_unloaded).unwrap().state,
+            "paused"
+        );
+
+        // Render every status state through present::render_schedule_status.
+        for report in [&absent, &active, &drifted, &paused, &win_active] {
+            let text = crate::present::render_schedule_status(report, false, 80);
+            assert!(text.contains(report.state));
+            assert!(text.contains(&report.preview));
+        }
+        let unverified = status(&win_plan, &mut win_localized).unwrap();
+        assert!(
+            crate::present::render_schedule_status(&unverified, true, 80).contains("unverified")
+        );
+    }
+
+    #[test]
+    fn pause_resume_and_remove_work_on_launchd_task_scheduler_and_cli() {
+        let mut ok = Record {
+            calls: Vec::new(),
+            fail_at: None,
+        };
+
+        // Launchd: pause, idempotent resume when already loaded, and remove when paused.
+        let mac_dir = tempfile::tempdir().unwrap();
+        let mac_plan = plan(Host::Launchd, mac_dir.path());
+        let mac_shown = preview(&mac_plan).unwrap();
+        install(&mac_plan, &mac_shown.preview, &mut ok).unwrap();
+        assert_eq!(
+            pause(Host::Launchd, &mac_plan.unit_dir, 501, &mut ok)
+                .unwrap()
+                .action,
+            "paused"
+        );
+        let mut already_loaded = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            fail_run: true,
+        };
+        let resumed = resume(Host::Launchd, &mac_plan.unit_dir, 501, &mut already_loaded).unwrap();
+        assert_eq!(resumed.action, "resumed");
+        assert_eq!(resumed.enable.len(), 1);
+
+        // Removing a paused launchd timer deletes the plist even when bootout fails.
+        let mut paused_remove = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "not loaded".into(),
+            },
+            fail_run: true,
+        };
+        let removed = remove(Host::Launchd, &mac_plan.unit_dir, 501, &mut paused_remove).unwrap();
+        assert_eq!(removed.action, "removed");
+        assert!(!mac_plan.unit_dir.join(PLIST).exists());
+
+        // TaskScheduler: pause and resume.
+        let win_dir = tempfile::tempdir().unwrap();
+        let win_plan = plan(Host::TaskScheduler, win_dir.path());
+        let win_shown = preview(&win_plan).unwrap();
+        install(&win_plan, &win_shown.preview, &mut ok).unwrap();
+        assert_eq!(
+            pause(Host::TaskScheduler, &win_plan.unit_dir, 501, &mut ok)
+                .unwrap()
+                .action,
+            "paused"
+        );
+        assert_eq!(
+            resume(Host::TaskScheduler, &win_plan.unit_dir, 501, &mut ok)
+                .unwrap()
+                .action,
+            "resumed"
+        );
+
+        // CLI dispatch for schedule status, pause, and resume.
+        use clap::Parser;
+        let cli_dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(cli_dir.path()).unwrap();
+        let cfg_path = root.join("config.toml");
+        let cfg = cfg_path.to_str().unwrap();
+        let units = root.join("units");
+        let stage = root.join("stage");
+        fs::write(
+            &cfg_path,
+            toml::to_string(&crate::Config::default_for(
+                "catalog".into(),
+                "models".into(),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut mock = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: true,
+                stdout: "LoadState=not-found\nActiveState=inactive\n".into(),
+                stderr: String::new(),
+            },
+            fail_run: false,
+        };
+        let status_cmd = crate::cli::Cli::try_parse_from([
+            "modelprepper",
+            "schedule",
+            "status",
+            "--config",
+            cfg,
+            "--stage",
+            stage.to_str().unwrap(),
+        ])
+        .unwrap();
+        let crate::cli::CommandOutput::Json(val) = crate::cli::execute_with(
+            status_cmd,
+            crate::cli::View::piped(),
+            &mut mock,
+            Some(&units),
+        )
+        .unwrap() else {
+            panic!("status json");
+        };
+        assert_eq!(val["state"], "absent");
+
+        let preview_cmd = crate::cli::Cli::try_parse_from([
+            "modelprepper",
+            "schedule",
+            "preview",
+            "--config",
+            cfg,
+            "--stage",
+            stage.to_str().unwrap(),
+        ])
+        .unwrap();
+        let crate::cli::CommandOutput::Json(prev) = crate::cli::execute_with(
+            preview_cmd,
+            crate::cli::View::piped(),
+            &mut mock,
+            Some(&units),
+        )
+        .unwrap() else {
+            panic!("preview json");
+        };
+        let install_cmd = crate::cli::Cli::try_parse_from([
+            "modelprepper",
+            "schedule",
+            "install",
+            "--config",
+            cfg,
+            "--stage",
+            stage.to_str().unwrap(),
+            "--preview",
+            prev["preview"].as_str().unwrap(),
+        ])
+        .unwrap();
+        crate::cli::execute_with(
+            install_cmd,
+            crate::cli::View::piped(),
+            &mut mock,
+            Some(&units),
+        )
+        .unwrap();
+
+        let pause_cmd =
+            crate::cli::Cli::try_parse_from(["modelprepper", "schedule", "pause"]).unwrap();
+        let crate::cli::CommandOutput::Json(p) = crate::cli::execute_with(
+            pause_cmd,
+            crate::cli::View::piped(),
+            &mut mock,
+            Some(&units),
+        )
+        .unwrap() else {
+            panic!("pause json");
+        };
+        assert_eq!(p["action"], "paused");
+
+        let resume_cmd =
+            crate::cli::Cli::try_parse_from(["modelprepper", "schedule", "resume"]).unwrap();
+        let crate::cli::CommandOutput::Json(r) = crate::cli::execute_with(
+            resume_cmd,
+            crate::cli::View::piped(),
+            &mut mock,
+            Some(&units),
+        )
+        .unwrap() else {
+            panic!("resume json");
+        };
+        assert_eq!(r["action"], "resumed");
     }
 
     #[test]

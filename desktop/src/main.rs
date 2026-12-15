@@ -221,10 +221,7 @@ impl Desktop {
                 self.navigate(Page::Local(review));
             }
             Ok(report) => {
-                if let (
-                    Page::Report(prev),
-                    Report::Settings(next_settings),
-                ) = (&self.page, &report)
+                if let (Page::Report(prev), Report::Settings(next_settings)) = (&self.page, &report)
                     && let Report::Settings(prev_settings) = prev.as_ref()
                 {
                     preferences::preserve_schedule(prev_settings, next_settings);
