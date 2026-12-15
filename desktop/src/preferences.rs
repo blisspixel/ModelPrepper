@@ -199,7 +199,15 @@ fn schedule_panel(ui: &mut Ui, panel: &mut SchedulePreview, submit: &mut Option<
         row(ui, "Time zone", &report.timezone);
         row(ui, "Download hours (UTC)", &report.download_window_utc);
         row(ui, "Watches", &report.watch_count.to_string());
+        row(ui, "Preview digest", &report.preview);
         note(ui, &report.window_advice);
+        note(
+            ui,
+            &format!(
+                "Install from CLI: modelprepper schedule install --config \"{}\" --preview {}",
+                report.config, report.preview
+            ),
+        );
         ui.collapsing("Paths and proposed files", |ui| {
             if let Some(cli) = report.command.first() {
                 row(ui, "CLI", cli);
@@ -289,6 +297,17 @@ pub fn save(path: &Path, change: Change) -> Result<Box<Settings>> {
         }
     ));
     Ok(updated)
+}
+
+pub fn preserve_schedule(previous: &Settings, next: &Settings) {
+    let prev = previous.schedule.borrow();
+    if prev.expanded || !prev.binary.is_empty() {
+        let mut target = next.schedule.borrow_mut();
+        if target.report.is_none() {
+            target.expanded = prev.expanded;
+            target.binary = prev.binary.clone();
+        }
+    }
 }
 
 pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
