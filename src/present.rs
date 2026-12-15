@@ -517,6 +517,10 @@ fn next_for(error: &Error) -> String {
         "invalid_frequency" => {
             "choose hourly, 6h, daily or weekly for check-frequency".into()
         }
+        "plan_not_protected" => "modelprepper protected --config <file>".into(),
+        "invalid_protection_reason" => {
+            "keep --reason within 200 characters without control characters".into()
+        }
         _ => "modelprepper --help".into(),
     }
 }
@@ -1412,6 +1416,59 @@ pub fn render_tool_guide(report: &crate::tool_guide::GuideReport) -> String {
         "\nPrepare a dedicated folder. See modelprepper keep-tools --help for the preview command."
             .into(),
     );
+    lines.join("\n")
+}
+
+pub fn render_protect_change(change: &crate::vault::ProtectChange) -> String {
+    let mut lines = vec![
+        if change.action == "protected" {
+            "Revision explicitly protected"
+        } else {
+            "Explicit protection removed"
+        }
+        .to_owned(),
+        format!(
+            "  Model  {} @ {}",
+            sanitize_terminal(&change.repo_id),
+            sanitize_terminal(&change.resolved_revision)
+        ),
+        format!("  Plan   {}", sanitize_terminal(&change.plan_id)),
+    ];
+    if !change.reason.is_empty() {
+        lines.push(format!("  Reason {}", sanitize_terminal(&change.reason)));
+    }
+    lines.push(format!(
+        "  Recovery sidecar  {}",
+        if change.sidecar_synced {
+            "synced"
+        } else {
+            "catalog only (mounted writable volume needed for sidecar)"
+        }
+    ));
+    lines.push("All saved models remain kept by default. No files were deleted.".into());
+    lines.join("\n")
+}
+
+pub fn render_protected(report: &crate::vault::ProtectedReport) -> String {
+    if report.protected.is_empty() {
+        return "No explicitly protected revisions. Every saved model stays kept by default; use modelprepper protect --plan <id> to pin one.".into();
+    }
+    let mut lines = vec![format!(
+        "Explicitly protected revisions ({})",
+        report.protected.len()
+    )];
+    for item in &report.protected {
+        lines.push(format!(
+            "\n  {} ({})  volume: {}  pinned: {}",
+            sanitize_terminal(&item.repo_id),
+            sanitize_terminal(&short_id(&item.plan_id)),
+            sanitize_terminal(&item.volume_label),
+            sanitize_terminal(&item.protected_at_utc)
+        ));
+        if !item.reason.is_empty() {
+            lines.push(format!("    Reason  {}", sanitize_terminal(&item.reason)));
+        }
+    }
     lines.join("\n")
 }
 
@@ -3296,6 +3353,7 @@ mod tests {
             replicas: Vec::new(),
             upstream: Vec::new(),
             unknown_upstream_history: Vec::new(),
+            protected: Vec::new(),
         };
         let text = render_status(&status, false, 80);
         assert!(
@@ -3628,6 +3686,7 @@ mod tests {
             replicas: Vec::new(),
             upstream: Vec::new(),
             unknown_upstream_history: Vec::new(),
+            protected: Vec::new(),
         };
         let blocked_text = render_status(&blocked, true, 40);
         assert!(blocked_text.contains("offline"), "{blocked_text}");

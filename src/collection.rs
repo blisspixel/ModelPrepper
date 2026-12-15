@@ -296,6 +296,7 @@ pub(crate) fn retirement_blocks(
     dependents: u64,
     upstream: Option<bool>,
     history_unknown: bool,
+    explicitly_protected: bool,
 ) -> Vec<&'static str> {
     let mut blocks = Vec::new();
     if custody_rows == 0 {
@@ -313,6 +314,9 @@ pub(crate) fn retirement_blocks(
     }
     if history_unknown {
         blocks.push("upstream history unknown after recovery");
+    }
+    if explicitly_protected {
+        blocks.push("explicitly protected");
     }
     blocks.push("retirement is not approved");
     blocks
@@ -1431,7 +1435,7 @@ mod tests {
     #[test]
     fn an_upstream_record_is_a_reason_to_keep_a_copy_before_the_approval() {
         assert_eq!(
-            retirement_blocks(1, 0, Some(true), false),
+            retirement_blocks(1, 0, Some(true), false, false),
             vec![
                 "last sealed copy",
                 "upstream unavailable",
@@ -1439,15 +1443,16 @@ mod tests {
             ]
         );
         assert_eq!(
-            retirement_blocks(2, 1, Some(false), false),
+            retirement_blocks(2, 1, Some(false), false, true),
             vec![
                 "declared dependents",
                 "upstream was unavailable",
+                "explicitly protected",
                 "retirement is not approved"
             ]
         );
         assert_eq!(
-            retirement_blocks(2, 0, None, false),
+            retirement_blocks(2, 0, None, false, false),
             vec!["retirement is not approved"]
         );
     }
@@ -2575,7 +2580,7 @@ base_revision = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
         let version: u32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         let entries: i64 = connection
             .query_row("SELECT COUNT(*) FROM collection_entries", [], |row| {
                 row.get(0)
@@ -2763,7 +2768,7 @@ base_revision = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         assert_eq!(show(&config, "kept").unwrap().entries.len(), 1);
         assert_eq!(
             show(&config, "offline coding").unwrap_err().code,

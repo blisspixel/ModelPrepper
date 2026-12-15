@@ -1776,4 +1776,28 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
         "--remove",
     ]);
     assert_eq!(unlinked["action"], "unlinked");
+
+    // Protect and unprotect the preserved model via CLI (JSON and text).
+    let protected = json(&[
+        "protect",
+        "--config",
+        cfg,
+        "--plan",
+        model_id,
+        "--reason",
+        "Primary offline baseline",
+    ]);
+    assert_eq!(protected["action"], "protected");
+    assert_eq!(protected["sidecar_synced"], true);
+    let listed = json(&["protected", "--config", cfg]);
+    assert_eq!(listed["protected"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["protected"][0]["plan_id"], model_id);
+    let unprotected = json(&["protect", "--config", cfg, "--plan", model_id, "--remove"]);
+    assert_eq!(unprotected["action"], "unprotected");
+    assert!(
+        json(&["protected", "--config", cfg])["protected"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

@@ -106,6 +106,7 @@ struct Found {
     relative: String,
     manifest: String,
     files: Vec<ManifestFile>,
+    protected: Option<super::protect::Sidecar>,
 }
 
 /// Count each recorded payload on a volume, including replicas. A retry can
@@ -294,6 +295,9 @@ fn replica_with(
         sweep_published(&published, sweep_files)?;
         disks.check()?;
         record_replica(&catalog, &row, volume_label)?;
+        if let Some(sidecar) = super::protect::load_sidecar_for(&catalog.db, plan_id)? {
+            super::protect::write_sidecar(&published, &sidecar)?;
+        }
         return Ok(replica_view(
             &row,
             volume_label,
@@ -336,6 +340,9 @@ fn replica_with(
     }
     disks.check()?;
     record_replica(&catalog, &row, volume_label)?;
+    if let Some(sidecar) = super::protect::load_sidecar_for(&catalog.db, plan_id)? {
+        super::protect::write_sidecar(&published, &sidecar)?;
+    }
     Ok(replica_view(
         &row,
         volume_label,
@@ -1045,6 +1052,14 @@ fn record_found(catalog: &Catalog, default_volume: &str, group: &[Found]) -> Res
             &item.manifest,
         )?;
     }
+    if let Some(sidecar) = group
+        .iter()
+        .find(|item| item.volume_label == default_volume)
+        .and_then(|item| item.protected.as_ref())
+        .or_else(|| group.iter().find_map(|item| item.protected.as_ref()))
+    {
+        super::protect::restore_record(&tx, sidecar)?;
+    }
     tx.commit().map_err(super::db)
 }
 
@@ -1508,6 +1523,7 @@ fn inspect(root: &Path, label: &str, bundle_path: &Path) -> Result<Found> {
     } else {
         bundle.provenance
     };
+    let protected = super::protect::read_sidecar(directory, &bundle.bundle_id)?;
     Ok(Found {
         bundle_id: bundle.bundle_id,
         repo: bundle.repo_id,
@@ -1517,6 +1533,7 @@ fn inspect(root: &Path, label: &str, bundle_path: &Path) -> Result<Found> {
         relative,
         manifest: manifest_json(&files)?,
         files,
+        protected,
     })
 }
 
@@ -2149,7 +2166,7 @@ fn conflict() -> Error {
     )
 }
 
-fn safe_relative(path: &str) -> bool {
+pub(super) fn safe_relative(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && !path.contains('\\')
