@@ -1494,6 +1494,61 @@ pub fn render_protected(report: &crate::vault::ProtectedReport) -> String {
     lines.join("\n")
 }
 
+pub fn render_retention_preview(report: &crate::vault::RetentionPreviewReport) -> String {
+    let mut lines = vec![
+        format!(
+            "Retention preview (dry run)  mode: {}  keep-revisions: {}",
+            report.policy.mode.as_str(),
+            report.policy.keep_revisions
+        ),
+        format!(
+            "  Protected stash  {} copy(ies), {} / {} cap{}",
+            report.stash_count,
+            human_pair(report.stash_bytes),
+            human_pair(report.policy.stash_cap_bytes),
+            if report.stash_over_cap {
+                " (over cap)"
+            } else {
+                ""
+            }
+        ),
+        format!(
+            "  Regular pool     {} copy(ies), {} ({} candidate(s), {} reclaimable)",
+            report.regular_count,
+            human_pair(report.regular_bytes),
+            report.candidate_count,
+            human_pair(report.reclaimable_bytes)
+        ),
+    ];
+    for entry in &report.entries {
+        let state = if entry.candidate_for_removal {
+            "candidate (requires live upstream re-check)"
+        } else {
+            "kept"
+        };
+        if entry.keep_reasons.is_empty() {
+            lines.push(format!(
+                "  {} ({})  [{}]  {}",
+                sanitize_terminal(&entry.repo_id),
+                sanitize_terminal(&short_id(&entry.plan_id)),
+                entry.pool,
+                state
+            ));
+        } else {
+            lines.push(format!(
+                "  {} ({})  [{}]  {}  {}",
+                sanitize_terminal(&entry.repo_id),
+                sanitize_terminal(&short_id(&entry.plan_id)),
+                entry.pool,
+                state,
+                entry.keep_reasons.join(", ")
+            ));
+        }
+    }
+    lines.push(format!("  Note  {}", sanitize_terminal(&report.guidance)));
+    lines.join("\n")
+}
+
 pub fn render_locator_qualification(report: &crate::locator::LocatorQualificationReport) -> String {
     let mut lines = vec![
         format!("Recovery locator qualification: {}", report.coverage),

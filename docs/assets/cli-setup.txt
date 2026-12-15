@@ -1,8 +1,8 @@
 preview  no files written
-  models  /home/pueo/.cache/tmp/modelprepper-demo-UcXbv3/vault/models
-  catalog  /home/pueo/.cache/tmp/modelprepper-demo-UcXbv3/vault/catalog
-  downloads  /home/pueo/.cache/tmp/modelprepp...-UcXbv3/vault/modelprepper-stage
-  config  /home/pueo/.cache/tmp/modelprepper-demo-UcXbv3/config.toml
+  models  /home/pueo/.cache/tmp/modelprepper-demo-BkRT5m/vault/models
+  catalog  /home/pueo/.cache/tmp/modelprepper-demo-BkRT5m/vault/catalog
+  downloads  /home/pueo/.cache/tmp/modelprepp...-BkRT5m/vault/modelprepper-stage
+  config  /home/pueo/.cache/tmp/modelprepper-demo-BkRT5m/config.toml
   disk free  961.3 GB (895.3 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)

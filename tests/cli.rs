@@ -1938,4 +1938,19 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
     assert_eq!(locator_json["coverage"], "unverified_no_review");
     assert_eq!(locator_json["publisher_provenance_established"], false);
     assert_eq!(locator_json["network_contact"], false);
+
+    // Dry-run retention preview via CLI (never mutates vault or removes files).
+    let retention = json(&[
+        "retention-preview",
+        "--config",
+        cfg,
+        "--mode",
+        "make-room",
+        "--keep-revisions",
+        "1",
+    ]);
+    assert_eq!(retention["dry_run"], true);
+    assert_eq!(retention["vault_mutated"], false);
+    assert_eq!(retention["removal_authorized"], false);
+    assert_eq!(retention["network_contact"], false);
 }
