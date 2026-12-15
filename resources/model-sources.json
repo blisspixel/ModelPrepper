@@ -13,6 +13,7 @@
     { "id": "ollama", "roles": ["host", "local_import", "discovery"], "modelprepper_status": "research_candidate", "references": ["https://docs.ollama.com/api/tags", "https://github.com/ollama/ollama/blob/main/docs/api.md"] },
     { "id": "zenodo", "roles": ["host", "discovery"], "modelprepper_status": "research_candidate", "references": ["https://developers.zenodo.org/"] },
     { "id": "internet-archive", "roles": ["recovery", "discovery"], "modelprepper_status": "research_candidate", "references": ["https://archive.org/developers/"] },
-    { "id": "pirateface", "roles": ["recovery", "discovery"], "modelprepper_status": "research_candidate", "references": ["https://pirateface.co/how-it-works", "https://pirateface.co/"] }
+    { "id": "pirateface", "roles": ["recovery", "discovery"], "modelprepper_status": "research_candidate", "references": ["https://pirateface.co/how-it-works", "https://pirateface.co/"] },
+    { "id": "openface", "roles": ["recovery", "discovery"], "modelprepper_status": "research_candidate", "references": ["https://github.com/openface-ai/openface", "https://github.com/openface-ai/openface/releases/tag/v0.3.4"] }
   ]
 }

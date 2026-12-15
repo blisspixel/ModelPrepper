@@ -1494,6 +1494,39 @@ pub fn render_protected(report: &crate::vault::ProtectedReport) -> String {
     lines.join("\n")
 }
 
+pub fn render_locator_qualification(report: &crate::locator::LocatorQualificationReport) -> String {
+    let mut lines = vec![
+        format!("Recovery locator qualification: {}", report.coverage),
+        format!(
+            "  Source          {} ({})",
+            sanitize_terminal(&report.source_id),
+            sanitize_terminal(report.source_release.as_deref().unwrap_or("unversioned"))
+        ),
+        format!(
+            "  Manifest        {} ({} / {})",
+            sanitize_terminal(&report.manifest_repo_id),
+            sanitize_terminal(&short_id(&report.manifest_revision)),
+            sanitize_terminal(&report.manifest_representation)
+        ),
+        format!(
+            "  Manifest SHA256 {}",
+            sanitize_terminal(&short_id(&report.manifest_sha256))
+        ),
+        format!(
+            "  Files           {} matched, {} uncomparable, {} missing, {} conflicting",
+            report.matched_files,
+            report.uncomparable_files,
+            report.missing_files,
+            report.conflicting_files
+        ),
+    ];
+    if !report.blockers.is_empty() {
+        lines.push(format!("  Blockers        {}", report.blockers.join(", ")));
+    }
+    lines.push("  Note            Offline metadata check only. Does not contact peers, approve transfers, or prove local bytes; run verify-local --config --plan on any donor folder.".into());
+    lines.join("\n")
+}
+
 pub fn render_tool_link_change(change: &crate::vault::ToolLinkChange) -> String {
     let mut lines = vec![
         if change.action == "linked" {
