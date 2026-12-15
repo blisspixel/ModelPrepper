@@ -1850,4 +1850,55 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
     ]);
     assert_eq!(restored["vault_id"], backup["vault_id"]);
     assert_eq!(restored["custody_count"], 2);
+
+    // End-to-end read-only MCP stdio session via the compiled binary.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+        .args(["mcp", "--config", cfg])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn modelprepper mcp");
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().expect("stdin");
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"vault_brief"}}}}"#
+        )
+        .unwrap();
+    }
+    let output = child.wait_with_output().expect("wait mcp");
+    assert!(
+        output.status.success(),
+        "mcp exited with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mcp_lines: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(mcp_lines.len(), 2);
+    assert_eq!(mcp_lines[0]["result"]["serverInfo"]["name"], "modelprepper");
+    assert_eq!(mcp_lines[1]["result"]["isError"], false);
+    assert_eq!(
+        mcp_lines[1]["result"]["structuredContent"]["recorded_originals"],
+        2
+    );
+    assert_eq!(
+        mcp_lines[1]["result"]["structuredContent"]["network_contact"],
+        false
+    );
 }

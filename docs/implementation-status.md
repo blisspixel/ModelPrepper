@@ -8,7 +8,7 @@ Opening a catalog upgrades it to schema 11. [Transfer measurements](storage.md#t
 
 The [desktop preview](desktop.md) has separate portable archives and builds from a separate Rust workspace. It can create and open a vault, inspect catalog entries, verify a copy, preview a model request offline and save or inspect source reviews. It can approve or reject a saved review, refresh a grant, download, pause at a checkpoint and resume. It can also check and copy an existing folder using a saved review, register an optional backup volume at first setup, create a verified replica and save a catalog snapshot. It can preview a missing catalog and rebuild it from marked volumes. The CLI still handles scheduling, moves, baseline imports and rescanning an existing catalog.
 
-[Agent skills](agent-skills.md) provide instructions for local CLI reports and public news research in an external host. No inference provider, feed reader or agent server is built in.
+[Agent skills](agent-skills.md) provide instructions for local CLI reports and public news research in an external host, and `modelprepper mcp` provides an optional read-only stdio MCP server over the same local reports. No inference provider, feed reader or automatic agent action is built in.
 
 ## Executable features
 
@@ -18,6 +18,7 @@ The [desktop guide](desktop.md) and [workflow comparison](workflows.md) describe
 | --- | --- | --- |
 | config init/check | Exclusive config creation and strict validation. | No automatic configuration migration. |
 | brief | Local counts of saved originals, reviews, watches, alerts and history gaps with disk and reserve checks. | No publisher refresh, inference, payload verification or automatic decisions. |
+| mcp | Optional read-only stdio MCP server (`modelprepper mcp [--config FILE]`) exposing `vault_brief`, `vault_status`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_tool_links`, `starter_list`, and `tool_guide` with core `--json` payloads, 64 KiB request line cap, and config bound at launch. | Strictly read-only and offline: no approvals, downloads, schedule edits, settings mutations, disk rehashing, or client-supplied file paths. |
 | alerts | List open publisher access events and return a failing status on request. Library shows alerts on refresh. | No background notifications or network requests. |
 | add-volume | Register a backup disk in an initialized vault from the CLI or desktop. Preview checks the folder and warns about shared filesystems. Confirmation rechecks the selection and preserves existing approvals. | No automatic replication or proof of independent media. See [interruption handling](contracts.md#backup-disk-registration). |
 | init | Bundled local SQLite, writer lock, stable vault/disk UUIDs, empty-directory adoption. The catalog filesystem is classified before the database is created. A volume is classified before its marker is written. | Full power-loss recovery remains open. FAT, exFAT, an unknown type, a read-only mount, and a network catalog are refused. A network payload volume is allowed by policy and was not mounted live. |

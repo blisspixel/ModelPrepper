@@ -1,0 +1,831 @@
+//! Read-only Model Context Protocol (MCP) server over newline-delimited JSON-RPC 2.0 stdio.
+//!
+//! Exposes strictly read-only vault inspection and offline guidance tools backed by the
+//! same core Rust reports as the CLI `--json` commands. Approvals, downloads, schedule
+//! changes, settings mutations, and arbitrary file paths are intentionally unavailable.
+
+use crate::{Config, Error, Result};
+use serde_json::{Map, Value, json};
+use std::io::{self, BufRead, Read, Write};
+use std::path::Path;
+
+/// MCP protocol version advertised by this read-only server.
+pub const PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// Maximum accepted JSON-RPC request line length (64 KiB).
+pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+
+/// Maximum accepted configuration file size (2 MiB, matching CLI text inputs).
+const MAX_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
+
+const ERR_PARSE: i64 = -32700;
+const ERR_INVALID_REQUEST: i64 = -32600;
+const ERR_METHOD_NOT_FOUND: i64 = -32601;
+const ERR_INVALID_PARAMS: i64 = -32602;
+
+const SERVER_INSTRUCTIONS: &str = "Read-only ModelPrepper vault inspection server. Tools return the same JSON reports as the CLI. Approvals, downloads, schedule changes, settings mutations, and network requests are intentionally unavailable over MCP.";
+
+/// Run the read-only MCP server on standard input and output.
+pub fn serve_stdio(config_path: &Path) -> io::Result<()> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    serve(config_path, stdin.lock(), stdout.lock())
+}
+
+/// Serve newline-delimited JSON-RPC 2.0 requests from `reader` and write responses to `writer`.
+pub fn serve<R: BufRead, W: Write>(
+    config_path: &Path,
+    mut reader: R,
+    mut writer: W,
+) -> io::Result<()> {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let response = match read_bounded_line(&mut reader, &mut buf, MAX_REQUEST_BYTES)? {
+            ReadLine::Eof => return Ok(()),
+            ReadLine::TooLong => Some(rpc_error(
+                Value::Null,
+                ERR_INVALID_REQUEST,
+                format!("request exceeds {MAX_REQUEST_BYTES} byte limit"),
+            )),
+            ReadLine::Line => match std::str::from_utf8(&buf) {
+                Err(_) => Some(rpc_error(
+                    Value::Null,
+                    ERR_PARSE,
+                    "invalid UTF-8 in request",
+                )),
+                Ok(text) => {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        handle_line(config_path, trimmed)
+                    }
+                }
+            },
+        };
+        if let Some(reply) = response
+            && !write_response(&mut writer, &reply)?
+        {
+            return Ok(());
+        }
+    }
+}
+
+enum ReadLine {
+    Eof,
+    Line,
+    TooLong,
+}
+
+fn fill_buf_retry<R: BufRead>(reader: &mut R) -> io::Result<&[u8]> {
+    loop {
+        match reader.fill_buf() {
+            Ok(_) => return reader.fill_buf(),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<ReadLine> {
+    let mut total = 0usize;
+    loop {
+        let available = fill_buf_retry(reader)?;
+        if available.is_empty() {
+            return Ok(if total == 0 {
+                ReadLine::Eof
+            } else {
+                ReadLine::Line
+            });
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if total.saturating_add(take) > limit {
+                reader.consume(take);
+                return Ok(ReadLine::TooLong);
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(ReadLine::Line);
+        }
+        let len = available.len();
+        if total.saturating_add(len) > limit {
+            reader.consume(len);
+            drain_until_newline(reader)?;
+            return Ok(ReadLine::TooLong);
+        }
+        buf.extend_from_slice(available);
+        total += len;
+        reader.consume(len);
+    }
+}
+
+fn drain_until_newline<R: BufRead>(reader: &mut R) -> io::Result<()> {
+    loop {
+        let available = fill_buf_retry(reader)?;
+        if available.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let len = available.len();
+        reader.consume(len);
+    }
+}
+
+fn write_response<W: Write>(writer: &mut W, response: &Value) -> io::Result<bool> {
+    let encoded = serde_json::to_string(response).map_err(io::Error::other)?;
+    match writeln!(writer, "{encoded}").and_then(|()| writer.flush()) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Process one JSON-RPC 2.0 request line. Returns `None` for notifications.
+pub fn handle_line(config_path: &Path, line: &str) -> Option<Value> {
+    let parsed: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(_) => return Some(rpc_error(Value::Null, ERR_PARSE, "invalid JSON")),
+    };
+    handle_message(config_path, parsed)
+}
+
+fn is_valid_request_id(value: &Value) -> bool {
+    matches!(value, Value::String(_) | Value::Number(_))
+}
+
+fn error_id(raw: Option<&Value>) -> Value {
+    raw.filter(|value| is_valid_request_id(value))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn require_optional_object_params(params: Option<&Value>) -> std::result::Result<(), &'static str> {
+    match params {
+        None | Some(Value::Null) | Some(Value::Object(_)) => Ok(()),
+        Some(_) => Err("params must be an object"),
+    }
+}
+
+fn handle_message(config_path: &Path, message: Value) -> Option<Value> {
+    let Some(obj) = message.as_object() else {
+        return Some(rpc_error(
+            Value::Null,
+            ERR_INVALID_REQUEST,
+            "request must be a JSON object",
+        ));
+    };
+    let raw_id = obj.get("id");
+    if let Some(id) = raw_id
+        && !is_valid_request_id(id)
+    {
+        return Some(rpc_error(
+            Value::Null,
+            ERR_INVALID_REQUEST,
+            "id must be a string or number",
+        ));
+    }
+    let reply_id = error_id(raw_id);
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Some(rpc_error(
+            reply_id,
+            ERR_INVALID_REQUEST,
+            "jsonrpc must be \"2.0\"",
+        ));
+    }
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        return Some(rpc_error(
+            reply_id,
+            ERR_INVALID_REQUEST,
+            "method must be a string",
+        ));
+    };
+    // JSON-RPC 2.0 notifications omit `id` and never receive a response.
+    let id = raw_id?.clone();
+    let params = obj.get("params");
+
+    match method {
+        "initialize" => {
+            if let Err(msg) = require_optional_object_params(params) {
+                return Some(rpc_error(id, ERR_INVALID_PARAMS, msg));
+            }
+            Some(rpc_result(
+                id,
+                json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {
+                        "tools": {
+                            "listChanged": false
+                        }
+                    },
+                    "serverInfo": {
+                        "name": "modelprepper",
+                        "version": env!("CARGO_PKG_VERSION")
+                    },
+                    "instructions": SERVER_INSTRUCTIONS
+                }),
+            ))
+        }
+        "ping" => {
+            if let Err(msg) = require_optional_object_params(params) {
+                return Some(rpc_error(id, ERR_INVALID_PARAMS, msg));
+            }
+            Some(rpc_result(id, json!({})))
+        }
+        "tools/list" => {
+            if let Err(msg) = require_optional_object_params(params) {
+                return Some(rpc_error(id, ERR_INVALID_PARAMS, msg));
+            }
+            Some(rpc_result(id, json!({ "tools": tool_definitions() })))
+        }
+        "tools/call" => Some(handle_tool_call(config_path, id, params)),
+        _ => Some(rpc_error(
+            id,
+            ERR_METHOD_NOT_FOUND,
+            format!("method not found: {method}"),
+        )),
+    }
+}
+
+fn allowed_args(tool_name: &str) -> Option<&'static [&'static str]> {
+    match tool_name {
+        "vault_brief" | "vault_status" | "vault_alerts" | "vault_settings" | "vault_protected"
+        | "starter_list" => Some(&[]),
+        "vault_tool_links" => Some(&["plan"]),
+        "tool_guide" => Some(&["topic"]),
+        _ => None,
+    }
+}
+
+fn handle_tool_call(config_path: &Path, id: Value, params: Option<&Value>) -> Value {
+    let Some(obj) = params.and_then(Value::as_object) else {
+        return rpc_error(id, ERR_INVALID_PARAMS, "params must be an object");
+    };
+    let Some(name) = obj.get("name").and_then(Value::as_str) else {
+        return rpc_error(id, ERR_INVALID_PARAMS, "tool name must be a string");
+    };
+    let Some(allowed) = allowed_args(name) else {
+        return rpc_error(
+            id,
+            ERR_INVALID_PARAMS,
+            format!("unknown or unavailable read-only tool: {name}"),
+        );
+    };
+    let empty = Map::new();
+    let args = match obj.get("arguments") {
+        None | Some(Value::Null) => &empty,
+        Some(Value::Object(map)) => map,
+        Some(_) => {
+            return rpc_error(id, ERR_INVALID_PARAMS, "tool arguments must be an object");
+        }
+    };
+    for key in args.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return rpc_error(
+                id,
+                ERR_INVALID_PARAMS,
+                format!("unexpected argument: {key}"),
+            );
+        }
+    }
+
+    let outcome = match name {
+        "vault_brief" => call_vault_brief(config_path),
+        "vault_status" => call_vault_status(config_path),
+        "vault_alerts" => call_vault_alerts(config_path),
+        "vault_settings" => call_vault_settings(config_path),
+        "vault_protected" => call_vault_protected(config_path),
+        "vault_tool_links" => match optional_string_arg(args, "plan") {
+            Ok(plan) => call_vault_tool_links(config_path, plan),
+            Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+        },
+        "starter_list" => call_starter_list(config_path),
+        "tool_guide" => match optional_string_arg(args, "topic") {
+            Ok(topic) => call_tool_guide(topic),
+            Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+        },
+        _ => unreachable!("checked by allowed_args"),
+    };
+
+    match outcome {
+        Ok(report) => tool_ok(id, report),
+        Err(error) => tool_err(id, &error),
+    }
+}
+
+fn optional_string_arg<'a>(
+    args: &'a Map<String, Value>,
+    key: &str,
+) -> std::result::Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.as_str())),
+        Some(_) => Err(format!("argument `{key}` must be a string")),
+    }
+}
+
+fn read_bounded_config(config_path: &Path) -> Result<String> {
+    let file = std::fs::File::open(config_path)
+        .map_err(|_| Error::new("config_unreadable", "cannot read configured vault file"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::new("config_unreadable", "cannot read configured vault file"))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(Error::new(
+            "config_too_large",
+            format!("configured vault file exceeds {MAX_CONFIG_BYTES} byte limit"),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        Error::new(
+            "config_unreadable",
+            "configured vault file is not valid UTF-8",
+        )
+    })
+}
+
+fn load_located(config_path: &Path) -> Result<Config> {
+    let text = read_bounded_config(config_path)?;
+    let loaded = Config::parse(&text)?;
+    crate::vault::locate(&loaded, config_path)
+}
+
+fn to_value(report: impl serde::Serialize) -> Result<Value> {
+    serde_json::to_value(report).map_err(|error| Error::new("serialize_failed", error.to_string()))
+}
+
+fn call_vault_brief(config_path: &Path) -> Result<Value> {
+    let located = load_located(config_path)?;
+    to_value(crate::vault::brief(&located)?)
+}
+
+fn call_vault_status(config_path: &Path) -> Result<Value> {
+    let located = load_located(config_path)?;
+    to_value(crate::vault::overview(&located)?)
+}
+
+fn call_vault_alerts(config_path: &Path) -> Result<Value> {
+    let located = load_located(config_path)?;
+    to_value(crate::vault::alerts(&located)?)
+}
+
+fn call_vault_settings(config_path: &Path) -> Result<Value> {
+    let located = load_located(config_path)?;
+    let stored = crate::vault::stored_bytes(&located).ok();
+    to_value(crate::settings::view(config_path, &located, stored))
+}
+
+fn call_vault_protected(config_path: &Path) -> Result<Value> {
+    let located = load_located(config_path)?;
+    to_value(crate::vault::protected_plans(&located)?)
+}
+
+fn call_vault_tool_links(config_path: &Path, plan: Option<&str>) -> Result<Value> {
+    let located = load_located(config_path)?;
+    // Strictly catalog-only: never triggers disk rehashing over MCP.
+    to_value(crate::vault::tool_links(&located, plan, false)?)
+}
+
+fn call_starter_list(config_path: &Path) -> Result<Value> {
+    let located = load_located(config_path).ok();
+    to_value(crate::fit::starter_report(located.as_ref())?)
+}
+
+fn call_tool_guide(topic: Option<&str>) -> Result<Value> {
+    to_value(crate::tool_guide::report(topic)?)
+}
+
+fn readonly_annotations() -> Value {
+    json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    })
+}
+
+/// Return the list of read-only MCP tool definitions.
+pub fn tool_definitions() -> Vec<Value> {
+    let empty_schema = json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    });
+    let annotations = readonly_annotations();
+    vec![
+        json!({
+            "name": "vault_brief",
+            "description": "Summarize local disk warnings, preserved counts, and latest open alert age without listing model names or paths (same report as `modelprepper brief --json`).",
+            "inputSchema": empty_schema,
+            "annotations": annotations
+        }),
+        json!({
+            "name": "vault_status",
+            "description": "Inspect the local catalog, preserved copies, replica counts, disk identities, and saved publisher alerts offline (same report as `modelprepper status --json`).",
+            "inputSchema": empty_schema,
+            "annotations": annotations
+        }),
+        json!({
+            "name": "vault_alerts",
+            "description": "List unresolved publisher access changes recorded in the local catalog without contacting any network host (same report as `modelprepper alerts --json`).",
+            "inputSchema": empty_schema,
+            "annotations": annotations
+        }),
+        json!({
+            "name": "vault_settings",
+            "description": "Read current vault configuration settings including storage quota, reserve, weekly transfer cap, download window, and check frequency (same report as `modelprepper settings --json`).",
+            "inputSchema": empty_schema,
+            "annotations": annotations
+        }),
+        json!({
+            "name": "vault_protected",
+            "description": "List revision plans explicitly protected from future cleanup or retention previews (same report as `modelprepper protected --json`).",
+            "inputSchema": empty_schema,
+            "annotations": annotations
+        }),
+        json!({
+            "name": "vault_tool_links",
+            "description": "List recorded catalog links between preserved model plans and local tool archives without rehashing disk files (same report as `modelprepper tool-links --json`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "plan": {
+                        "type": "string",
+                        "description": "Optional plan ID to filter recorded tool links."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": annotations
+        }),
+        json!({
+            "name": "starter_list",
+            "description": "Return the offline dated starter list paired with local hardware memory and disk fit estimates (same report as `modelprepper add --starter --json`).",
+            "inputSchema": empty_schema,
+            "annotations": annotations
+        }),
+        json!({
+            "name": "tool_guide",
+            "description": "Return offline preparation guidance for local model tooling (same report as `modelprepper tool-guide --json`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "topic": {
+                        "type": "string",
+                        "enum": ["run", "coding", "agent", "modify", "recover"],
+                        "description": "Optional tool guide topic."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": annotations
+        }),
+    ]
+}
+
+fn rpc_result(id: Value, result: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result
+    })
+}
+
+fn rpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message.into()
+        }
+    })
+}
+
+fn tool_ok(id: Value, report: Value) -> Value {
+    let text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_owned());
+    rpc_result(
+        id,
+        json!({
+            "content": [{ "type": "text", "text": text }],
+            "structuredContent": report,
+            "isError": false
+        }),
+    )
+}
+
+fn tool_err(id: Value, error: &Error) -> Value {
+    let payload = json!({ "error": error });
+    let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned());
+    rpc_result(
+        id,
+        json!({
+            "content": [{ "type": "text", "text": text }],
+            "structuredContent": payload,
+            "isError": true
+        }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufReader, Cursor};
+
+    struct BrokenPipeWriter;
+    impl Write for BrokenPipeWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn initialized_vault() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cat = dir.path().join("catalog");
+        let vol = dir.path().join("vol");
+        std::fs::create_dir_all(&vol).expect("vol dir");
+        let config_path = dir.path().join("modelprepper.toml");
+        let mut cfg = Config::default_for(cat, vol);
+        cfg.storage.min_free_bytes = 0;
+        std::fs::write(&config_path, toml::to_string(&cfg).expect("toml")).expect("write config");
+        let loaded = Config::parse(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        let located = crate::vault::locate(&loaded, &config_path).unwrap();
+        crate::vault::initialize(&located).unwrap();
+        (dir, config_path)
+    }
+
+    #[test]
+    fn initialize_ping_and_tools_list_return_readonly_contract() {
+        let (_dir, cfg) = initialized_vault();
+        let input = [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).to_string(),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": null}).to_string(),
+        ]
+        .join("\r\n")
+            + "\r\n\r\n";
+
+        let mut out = Vec::new();
+        let reader = BufReader::with_capacity(16, Cursor::new(input.as_bytes()));
+        serve(&cfg, reader, &mut out).expect("serve");
+        let lines: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        // Notification produces no reply, so 3 responses total.
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["id"], 1);
+        assert_eq!(lines[0]["result"]["protocolVersion"], PROTOCOL_VERSION);
+        assert_eq!(lines[0]["result"]["serverInfo"]["name"], "modelprepper");
+        assert_eq!(lines[1]["id"], 2);
+        assert_eq!(lines[1]["result"], json!({}));
+
+        let tools = lines[2]["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 8);
+        for tool in tools {
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+            assert_eq!(tool["annotations"]["openWorldHint"], false);
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        }
+    }
+
+    #[test]
+    fn all_readonly_tools_match_core_reports() {
+        let (_dir, cfg) = initialized_vault();
+        for tool_name in [
+            "vault_brief",
+            "vault_status",
+            "vault_alerts",
+            "vault_settings",
+            "vault_protected",
+            "vault_tool_links",
+            "starter_list",
+            "tool_guide",
+        ] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": tool_name,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": {} }
+            })
+            .to_string();
+            let resp = handle_line(&cfg, &req).expect("response");
+            assert_eq!(resp["id"], tool_name);
+            assert_eq!(
+                resp["result"]["isError"], false,
+                "tool {tool_name} failed: {resp}"
+            );
+            assert!(resp["result"]["structuredContent"].is_object());
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            let parsed: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(parsed, resp["result"]["structuredContent"]);
+        }
+
+        // Optional arguments work for tool_guide and vault_tool_links (including explicit null).
+        let guide = handle_line(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "g",
+                "method": "tools/call",
+                "params": { "name": "tool_guide", "arguments": { "topic": "agent" } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(guide["result"]["isError"], false);
+
+        let guide_null = handle_line(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "gn",
+                "method": "tools/call",
+                "params": { "name": "tool_guide", "arguments": { "topic": null } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(guide_null["result"]["isError"], false);
+
+        let links_null = handle_line(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "ln",
+                "method": "tools/call",
+                "params": { "name": "vault_tool_links", "arguments": null }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(links_null["result"]["isError"], false);
+
+        let links = handle_line(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "l",
+                "method": "tools/call",
+                "params": { "name": "vault_tool_links", "arguments": { "plan": "nonexistent" } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(links["result"]["isError"], true);
+
+        let bad_topic = handle_line(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "t",
+                "method": "tools/call",
+                "params": { "name": "tool_guide", "arguments": { "topic": "unknown-topic" } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(bad_topic["result"]["isError"], true);
+    }
+
+    #[test]
+    fn refuses_write_tools_invalid_requests_and_oversized_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_cfg = dir.path().join("missing.toml");
+
+        // Write/approval tools are refused with -32602.
+        for forbidden in [
+            "decide",
+            "fetch",
+            "watch",
+            "adopt",
+            "protect",
+            "schedule_install",
+        ] {
+            let resp = handle_line(
+                &missing_cfg,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": { "name": forbidden }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            assert_eq!(resp["error"]["code"], ERR_INVALID_PARAMS);
+        }
+
+        // Unknown method returns -32601.
+        let unknown = handle_line(
+            &missing_cfg,
+            &json!({"jsonrpc": "2.0", "id": 9, "method": "resources/list"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(unknown["error"]["code"], ERR_METHOD_NOT_FOUND);
+
+        // Malformed JSON returns -32700.
+        let bad_json = handle_line(&missing_cfg, "{not json").unwrap();
+        assert_eq!(bad_json["error"]["code"], ERR_PARSE);
+
+        // Non-object, wrong jsonrpc, missing method, and invalid id (null/object/bool) return -32600.
+        for bad_req in [
+            "[]",
+            r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":1}"#,
+            r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":{},"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":true,"method":"ping"}"#,
+        ] {
+            let resp = handle_line(&missing_cfg, bad_req).unwrap();
+            assert_eq!(resp["error"]["code"], ERR_INVALID_REQUEST);
+        }
+
+        // Invalid params on initialize, ping, tools/list, and tools/call return -32602.
+        for bad_call in [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":123}),
+            json!({"jsonrpc":"2.0","id":1,"method":"ping","params":"bad"}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":[]}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call"}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":123}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_brief","arguments":"bad"}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_brief","arguments":{"config":"/etc/passwd"}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_tool_links","arguments":{"plan":42}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tool_guide","arguments":{"topic":42}}}),
+        ] {
+            let resp = handle_line(&missing_cfg, &bad_call.to_string()).unwrap();
+            assert_eq!(
+                resp["error"]["code"], ERR_INVALID_PARAMS,
+                "expected -32602 for {bad_call}"
+            );
+        }
+
+        // Missing vault config returns isError: true without disclosing the host path.
+        let missing_brief = handle_line(
+            &missing_cfg,
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_brief"}})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(missing_brief["result"]["isError"], true);
+        assert_eq!(
+            missing_brief["result"]["structuredContent"]["error"]["code"],
+            "config_unreadable"
+        );
+        assert!(
+            !missing_brief["result"]["structuredContent"]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing.toml")
+        );
+
+        let offline_starter = handle_line(
+            &missing_cfg,
+            &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"starter_list"}})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(offline_starter["result"]["isError"], false);
+
+        // Chunked reads: oversized line with newline, invalid UTF-8, valid ping, and oversized line at EOF without newline.
+        let mut raw = vec![b'a'; MAX_REQUEST_BYTES + 128];
+        raw.push(b'\n');
+        raw.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        raw.extend_from_slice(br#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#);
+        raw.push(b'\n');
+        raw.extend_from_slice(&vec![b'b'; MAX_REQUEST_BYTES + 32]);
+        let mut out = Vec::new();
+        let chunked = BufReader::with_capacity(64, Cursor::new(raw));
+        serve(&missing_cfg, chunked, &mut out).unwrap();
+        let responses: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(responses.len(), 4);
+        assert_eq!(responses[0]["error"]["code"], ERR_INVALID_REQUEST);
+        assert_eq!(responses[1]["error"]["code"], ERR_PARSE);
+        assert_eq!(responses[2]["id"], 7);
+        assert_eq!(responses[2]["result"], json!({}));
+        assert_eq!(responses[3]["error"]["code"], ERR_INVALID_REQUEST);
+
+        // BrokenPipe on stdout exits cleanly with Ok(()).
+        let ping = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        serve(&missing_cfg, Cursor::new(ping), BrokenPipeWriter).unwrap();
+    }
+}

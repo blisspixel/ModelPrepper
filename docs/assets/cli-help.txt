@@ -21,6 +21,8 @@ Setup:
                    catalog
   settings         See every setting, or change one: settings set quota 400GB
   update           Check GitHub Releases or install a verified native update
+  mcp              Run a read-only Model Context Protocol (MCP) server over
+                   stdio
   add              Preview a model offline, or show the dated starter list with
                    --starter
 
