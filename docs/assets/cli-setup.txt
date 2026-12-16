@@ -1,9 +1,9 @@
 preview  no files written
-  models  /home/pueo/.cache/tmp/modelprepper-demo-vU72fV/vault/models
-  catalog  /home/pueo/.cache/tmp/modelprepper-demo-vU72fV/vault/catalog
-  downloads  /home/pueo/.cache/tmp/modelprepp...-vU72fV/vault/modelprepper-stage
-  config  /home/pueo/.cache/tmp/modelprepper-demo-vU72fV/config.toml
-  disk free  949.5 GB (884.3 GiB)
+  models  /home/pueo/.cache/tmp/modelprepper-demo-eoDFK7/vault/models
+  catalog  /home/pueo/.cache/tmp/modelprepper-demo-eoDFK7/vault/catalog
+  downloads  /home/pueo/.cache/tmp/modelprepp...-eoDFK7/vault/modelprepper-stage
+  config  /home/pueo/.cache/tmp/modelprepper-demo-eoDFK7/config.toml
+  disk free  944.6 GB (879.7 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
   weekly limit  5.0 TB (4.5 TiB)
