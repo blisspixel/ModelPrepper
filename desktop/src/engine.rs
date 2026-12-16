@@ -89,6 +89,12 @@ pub enum Job {
         verify: bool,
     },
     DiscoverHub(modelprepper::hub_discovery::DiscoveryQuery),
+    NewsCheck {
+        path: PathBuf,
+    },
+    VerifyLocator {
+        manifest: PathBuf,
+    },
 }
 
 pub enum Report {
@@ -116,6 +122,8 @@ pub enum Report {
     Retention(Box<vault::RetentionPreviewReport>),
     ToolLinks(Box<vault::ToolLinksReport>),
     Discovery(Box<modelprepper::hub_discovery::DiscoverySnapshot>),
+    NewsInbox(Box<modelprepper::news::NewsInboxReport>),
+    Locator(Box<modelprepper::locator::LocatorQualificationReport>),
 }
 
 /// Display a saved decision alongside the current route and storage settings.
@@ -792,6 +800,15 @@ fn execute(
             modelprepper::hub_discovery::discover_hub(&query, located.proxy())
                 .map(Box::new)
                 .map(Report::Discovery)
+        }
+        Job::NewsCheck { path } => modelprepper::news::read_feed_files(&[path], 30)
+            .map(Box::new)
+            .map(Report::NewsInbox),
+        Job::VerifyLocator { manifest } => {
+            let bytes = modelprepper::locator::read_manifest_file(&manifest)?;
+            modelprepper::locator::qualify_against_review(&bytes, None)
+                .map(Box::new)
+                .map(Report::Locator)
         }
     }
 }

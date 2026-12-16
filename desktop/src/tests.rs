@@ -710,11 +710,110 @@ fn add_screen_shows_starter_models_and_retention_dry_run_renders_offline() {
     );
     assert!(link_labels.iter().any(|s| s == "Verify on disk"));
 
-    // Settings screen includes the offline language catalog section.
+    // Settings screen includes the offline language catalog and recovery locator sections.
     let Report::Settings(settings) = run(Job::Settings).unwrap() else {
         panic!()
     };
     app.navigate(Page::Report(Box::new(Report::Settings(settings))));
     let set_labels = frame(&mut app, &ctx, 1190.);
     assert!(set_labels.iter().any(|s| s == "Language (offline catalog)"));
+    assert!(
+        set_labels
+            .iter()
+            .any(|s| s == "Verify offline recovery locator")
+    );
+
+    // Offline local model news inbox renders without network contact.
+    let feed_dir = tempfile::tempdir().unwrap();
+    let feed_path = feed_dir.path().join("model-news.json");
+    std::fs::write(
+        &feed_path,
+        r#"{
+            "version": "https://jsonfeed.org/version/1.1",
+            "title": "Model News",
+            "items": [{
+                "id": "1",
+                "title": "Example 7B weights published",
+                "url": "https://example.org/post",
+                "date_published": "2026-12-10T00:00:00Z"
+            }]
+        }"#,
+    )
+    .unwrap();
+    let Report::NewsInbox(news) = run(Job::NewsCheck { path: feed_path }).unwrap() else {
+        panic!()
+    };
+    assert!(!news.network_contact);
+    assert!(!news.transfer_authorized);
+    app.navigate(Page::Report(Box::new(Report::NewsInbox(news))));
+    let news_labels = frame(&mut app, &ctx, 420.);
+    assert!(
+        news_labels
+            .iter()
+            .any(|s| s == "Local model news feed review")
+    );
+    assert!(
+        news_labels
+            .iter()
+            .any(|s| s == "Example 7B weights published")
+    );
+
+    // Offline missing feed surfaces per-feed failure details cleanly.
+    let Report::NewsInbox(missing_news) = run(Job::NewsCheck {
+        path: feed_dir.path().join("does-not-exist.json"),
+    })
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(missing_news.unavailable_feed_count, 1);
+    app.navigate(Page::Report(Box::new(Report::NewsInbox(missing_news))));
+    let missing_labels = frame(&mut app, &ctx, 420.);
+    assert!(missing_labels.iter().any(|s| s.contains("unavailable")));
+
+    // Offline recovery locator qualification renders without network contact.
+    let locator_path = feed_dir.path().join("locator.json");
+    std::fs::write(
+        &locator_path,
+        format!(
+            r#"{{
+                "schema_version": 1,
+                "source_id": "openface",
+                "locator_uri": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+                "witness_signature": "ed25519:deadbeef",
+                "repo_id": "example/alpha",
+                "revision": "{}",
+                "representation": "original",
+                "files": [{{
+                    "path": "model.safetensors",
+                    "size_bytes": 16,
+                    "digest_kind": "sha256",
+                    "digest_value": "{}"
+                }}]
+            }}"#,
+            "a".repeat(40),
+            "b".repeat(64)
+        ),
+    )
+    .unwrap();
+    let Report::Locator(loc) = run(Job::VerifyLocator {
+        manifest: locator_path,
+    })
+    .unwrap() else {
+        panic!()
+    };
+    assert!(!loc.network_contact);
+    assert!(!loc.transfer_authorized);
+    assert!(loc.witness_signature_present);
+    app.navigate(Page::Report(Box::new(Report::Locator(loc))));
+    let loc_labels = frame(&mut app, &ctx, 420.);
+    assert!(
+        loc_labels
+            .iter()
+            .any(|s| s == "Recovery locator qualification")
+    );
+    assert!(
+        loc_labels
+            .iter()
+            .any(|s| s.contains("Present (third-party only"))
+    );
 }

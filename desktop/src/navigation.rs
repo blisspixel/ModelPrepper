@@ -19,9 +19,9 @@ impl Desktop {
             match &self.page {
                 Page::Add => Add,
                 Page::Report(r) => match **r {
-                    Report::Settings(_) => Settings,
+                    Report::Settings(_) | Report::Locator(_) => Settings,
                     Report::Events(_) => Events,
-                    Report::Preview(_) | Report::Discovery(_) => Add,
+                    Report::Preview(_) | Report::Discovery(_) | Report::NewsInbox(_) => Add,
                     Report::List(_) | Report::Review(_) | Report::Local(_) => Reviews,
                     _ => Library,
                 },
@@ -87,6 +87,8 @@ impl Desktop {
                             self.forms = Forms {
                                 config: self.forms.config.clone(),
                                 revision: "main".into(),
+                                language_override: self.forms.language_override.clone(),
+                                language_unsaved: self.forms.language_unsaved,
                                 ..Default::default()
                             };
                             self.navigate(Page::Start);

@@ -495,7 +495,11 @@ pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
     }
 }
 
-pub(crate) fn language_section(ui: &mut Ui, selected_lang: &mut Option<String>) {
+pub(crate) fn language_section(
+    ui: &mut Ui,
+    selected_lang: &mut Option<String>,
+    unsaved: &mut bool,
+) {
     ui.add_space(6.);
     ui.collapsing("Language (offline catalog)", |ui| {
         let report = modelprepper::i18n::languages_report(selected_lang.as_deref());
@@ -508,6 +512,7 @@ pub(crate) fn language_section(ui: &mut Ui, selected_lang: &mut Option<String>) 
                 report.locales.len()
             ),
         );
+        let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             for loc in &report.locales {
                 let active = loc.tag == report.active.tag;
@@ -516,11 +521,28 @@ pub(crate) fn language_section(ui: &mut Ui, selected_lang: &mut Option<String>) 
                     .clicked()
                 {
                     *selected_lang = Some(loc.tag.to_owned());
+                    changed = true;
                 }
             }
         });
-        if selected_lang.as_deref() != Some("en") && ui.button("Reset to English").clicked() {
-            *selected_lang = Some("en".into());
+        ui.horizontal_wrapped(|ui| {
+            if selected_lang.is_some() && ui.button("Follow system locale").clicked() {
+                *selected_lang = None;
+                changed = true;
+            }
+            if selected_lang.as_deref() != Some("en") && ui.button("Reset to English").clicked() {
+                *selected_lang = Some("en".into());
+                changed = true;
+            }
+        });
+        if changed {
+            *unsaved = !crate::appearance::persist_language(selected_lang.as_deref());
+        }
+        if *unsaved {
+            warning(
+                ui,
+                "Could not save language preference to disk; this choice applies only until restart.",
+            );
         }
         ui.separator();
         for msg in report.messages.iter().take(4) {
