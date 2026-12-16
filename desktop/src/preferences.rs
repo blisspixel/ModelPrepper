@@ -513,18 +513,22 @@ pub(crate) fn language_section(
             ),
         );
         let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            for loc in &report.locales {
-                let active = loc.tag == report.active.tag;
-                if ui
-                    .selectable_label(active, format!("{} ({})", loc.native_name, loc.tag))
-                    .clicked()
-                {
-                    *selected_lang = Some(loc.tag.to_owned());
-                    changed = true;
+        let current_label = format!("{} ({})", report.active.native_name, report.active.tag);
+        eframe::egui::ComboBox::from_id_salt("offline_language_picker")
+            .width(ui.available_width().min(240.))
+            .selected_text(current_label)
+            .show_ui(ui, |ui| {
+                for loc in &report.locales {
+                    let active = loc.tag == report.active.tag;
+                    if ui
+                        .selectable_label(active, format!("{} ({})", loc.native_name, loc.tag))
+                        .clicked()
+                    {
+                        *selected_lang = Some(loc.tag.to_owned());
+                        changed = true;
+                    }
                 }
-            }
-        });
+            });
         ui.horizontal_wrapped(|ui| {
             if selected_lang.is_some() && ui.button("Follow system locale").clicked() {
                 *selected_lang = None;

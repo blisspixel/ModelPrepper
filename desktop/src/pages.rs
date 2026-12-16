@@ -175,6 +175,32 @@ impl Desktop {
                         },
                     ));
                 }
+                ui.separator();
+                note(
+                    ui,
+                    "Or open a previously saved schema-1 discovery snapshot completely offline:",
+                );
+                path_input(
+                    ui,
+                    "Saved discovery snapshot",
+                    &mut f.discover_snapshot_path,
+                    "Full path to hub-discovery.json",
+                    Pick::LocatorManifest,
+                );
+                let snap_trimmed = f.discover_snapshot_path.trim();
+                let snap_abs =
+                    !snap_trimmed.is_empty() && std::path::Path::new(snap_trimmed).is_absolute();
+                if !snap_trimmed.is_empty() && !snap_abs {
+                    warning(ui, "Enter a full path or choose a file with Browse.");
+                }
+                if ui
+                    .add_enabled(snap_abs, Button::new("Open snapshot offline"))
+                    .clicked()
+                {
+                    *submit = Some(Job::LoadDiscoverySnapshot {
+                        path: std::path::PathBuf::from(snap_trimmed),
+                    });
+                }
             });
         });
         ui.add_space(6.);

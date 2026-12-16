@@ -78,6 +78,10 @@ struct Forms {
     select: String,
     discover_search: String,
     discover_filter: String,
+    discover_snapshot_path: String,
+    link_model_plan: String,
+    link_tool_plan: String,
+    link_note: String,
     news_feed_path: String,
     locator_manifest_path: String,
     language_override: Option<String>,
@@ -177,7 +181,9 @@ impl Desktop {
             Job::RetentionPreview => "Evaluating retention pools in dry-run mode",
             Job::ToolLinks { verify: false } => "Reading recorded model-to-tool links",
             Job::ToolLinks { verify: true } => "Verifying linked models and tool sets on disk",
+            Job::LinkTools { .. } => "Recording model-to-tool link in catalog",
             Job::DiscoverHub(_) => "Running bounded Hugging Face model search",
+            Job::LoadDiscoverySnapshot { .. } => "Loading saved discovery snapshot offline",
             Job::NewsCheck { .. } => "Reading local model news feed offline",
             Job::VerifyLocator { .. } => "Qualifying offline recovery locator manifest",
             Job::Review(_) => "Requesting evidence from Hugging Face",
@@ -248,6 +254,25 @@ impl Desktop {
                 }
                 if matches!(report, Report::Library(_)) {
                     self.in_vault = true;
+                }
+                if let Report::ToolLinks(view) = &report {
+                    if !view
+                        .models
+                        .iter()
+                        .any(|(id, _)| id == &self.forms.link_model_plan)
+                    {
+                        self.forms.link_model_plan.clear();
+                    }
+                    if !view
+                        .tools
+                        .iter()
+                        .any(|(id, _)| id == &self.forms.link_tool_plan)
+                    {
+                        self.forms.link_tool_plan.clear();
+                    }
+                    if view.linked {
+                        self.forms.link_note.clear();
+                    }
                 }
                 self.navigate(Page::Report(Box::new(report)));
             }
@@ -860,7 +885,8 @@ fn report_page(
                 }
             });
         }
-        Report::ToolLinks(report) => {
+        Report::ToolLinks(view) => {
+            let report = &view.report;
             section(ui, "LINKED TOOLS");
             title(ui, "Model and tool archive links");
             note(
@@ -876,11 +902,71 @@ fn report_page(
                         *submit = Some(Job::Open);
                     }
                 });
+                if !view.models.is_empty() && !view.tools.is_empty() {
+                    ui.separator();
+                    ui.collapsing("Link a model to a saved tool set", |ui| {
+                        let model_selected = view
+                            .models
+                            .iter()
+                            .find(|(id, _)| id == &forms.link_model_plan)
+                            .map(|(_, l)| l.as_str());
+                        let model_label = model_selected.unwrap_or("Select preserved model");
+                        eframe::egui::ComboBox::from_id_salt("link_model_picker")
+                            .width(ui.available_width().min(260.))
+                            .selected_text(model_label)
+                            .show_ui(ui, |ui| {
+                                for (id, label) in &view.models {
+                                    ui.selectable_value(
+                                        &mut forms.link_model_plan,
+                                        id.clone(),
+                                        label,
+                                    );
+                                }
+                            });
+                        let tool_selected = view
+                            .tools
+                            .iter()
+                            .find(|(id, _)| id == &forms.link_tool_plan)
+                            .map(|(_, l)| l.as_str());
+                        let tool_label = tool_selected.unwrap_or("Select saved tool set");
+                        eframe::egui::ComboBox::from_id_salt("link_tool_picker")
+                            .width(ui.available_width().min(260.))
+                            .selected_text(tool_label)
+                            .show_ui(ui, |ui| {
+                                for (id, label) in &view.tools {
+                                    ui.selectable_value(
+                                        &mut forms.link_tool_plan,
+                                        id.clone(),
+                                        label,
+                                    );
+                                }
+                            });
+                        input(
+                            ui,
+                            "Note (optional)",
+                            &mut forms.link_note,
+                            "For example: llama.cpp CPU runtime",
+                        );
+                        let can_link = model_selected.is_some() && tool_selected.is_some();
+                        if ui
+                            .add_enabled(can_link, Button::new("Record link"))
+                            .clicked()
+                        {
+                            let note_val = (!forms.link_note.trim().is_empty())
+                                .then(|| forms.link_note.trim().to_owned());
+                            *submit = Some(Job::LinkTools {
+                                model_plan_id: forms.link_model_plan.clone(),
+                                tool_plan_id: forms.link_tool_plan.clone(),
+                                note: note_val,
+                            });
+                        }
+                    });
+                }
                 if report.links.is_empty() {
                     ui.separator();
                     note(
                         ui,
-                        "No model plans are linked to tool archives yet. Use `modelprepper link-tools --plan <model> --tools <tools>` to record one.",
+                        "No model plans are linked to tool archives yet. Save a tool set first, then record a link here or via `modelprepper link-tools`.",
                     );
                 } else {
                     details::pages(ui, "Linked sets", &report.links, |ui, link| {
