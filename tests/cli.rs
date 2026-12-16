@@ -1982,7 +1982,7 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
     let langs = json(&["languages", "--lang", "haw"]);
     assert_eq!(langs["active"]["tag"], "haw");
     assert_eq!(langs["network_contact"], false);
-    assert_eq!(langs["locales"].as_array().unwrap().len(), 13);
+    assert_eq!(langs["locales"].as_array().unwrap().len(), 50);
 
     // Offline hub discovery snapshot replay via CLI (--from-snapshot).
     let snap_file = root.join("hub-discovery.json");

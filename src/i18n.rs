@@ -7,6 +7,9 @@
 
 use serde::Serialize;
 
+#[path = "i18n_extra.rs"]
+mod extra;
+
 /// Unicode Left-to-Right Isolate (LRI) and Pop Directional Isolate (PDI).
 const LRI: char = '\u{2066}';
 const PDI: char = '\u{2069}';
@@ -41,6 +44,43 @@ pub enum LocaleId {
     Ar,
     Haw,
     La,
+    Nl,
+    Pl,
+    Sv,
+    Nb,
+    Da,
+    Fi,
+    Cs,
+    Sk,
+    Hu,
+    Ro,
+    Bg,
+    Hr,
+    Sr,
+    El,
+    Tr,
+    Ru,
+    He,
+    Fa,
+    Ur,
+    Hi,
+    Bn,
+    Ta,
+    Th,
+    Vi,
+    Id,
+    Ms,
+    Tl,
+    Sw,
+    Am,
+    Yo,
+    Zu,
+    Ca,
+    Eu,
+    Ga,
+    Cy,
+    Mi,
+    Eo,
 }
 
 impl LocaleId {
@@ -58,6 +98,43 @@ impl LocaleId {
         Self::Ar,
         Self::Haw,
         Self::La,
+        Self::Nl,
+        Self::Pl,
+        Self::Sv,
+        Self::Nb,
+        Self::Da,
+        Self::Fi,
+        Self::Cs,
+        Self::Sk,
+        Self::Hu,
+        Self::Ro,
+        Self::Bg,
+        Self::Hr,
+        Self::Sr,
+        Self::El,
+        Self::Tr,
+        Self::Ru,
+        Self::He,
+        Self::Fa,
+        Self::Ur,
+        Self::Hi,
+        Self::Bn,
+        Self::Ta,
+        Self::Th,
+        Self::Vi,
+        Self::Id,
+        Self::Ms,
+        Self::Tl,
+        Self::Sw,
+        Self::Am,
+        Self::Yo,
+        Self::Zu,
+        Self::Ca,
+        Self::Eu,
+        Self::Ga,
+        Self::Cy,
+        Self::Mi,
+        Self::Eo,
     ];
 
     pub fn tag(self) -> &'static str {
@@ -75,6 +152,7 @@ impl LocaleId {
             Self::Ar => "ar",
             Self::Haw => "haw",
             Self::La => "la",
+            other => extra::lookup(other).map_or("en", |e| e.tag),
         }
     }
 
@@ -93,12 +171,13 @@ impl LocaleId {
             Self::Ar => "العربية",
             Self::Haw => "ʻŌlelo Hawaiʻi",
             Self::La => "Latina",
+            other => extra::lookup(other).map_or("English", |e| e.native_name),
         }
     }
 
     pub fn direction(self) -> TextDirection {
         match self {
-            Self::Ar => TextDirection::Rtl,
+            Self::Ar | Self::He | Self::Fa | Self::Ur => TextDirection::Rtl,
             _ => TextDirection::Ltr,
         }
     }
@@ -140,7 +219,7 @@ impl LocaleId {
             "ar" => Some(Self::Ar),
             "haw" => Some(Self::Haw),
             "la" => Some(Self::La),
-            _ => None,
+            other => extra::parse_tag(other),
         }
     }
 }
@@ -796,6 +875,7 @@ fn raw_translation(locale: LocaleId, key: MessageKey) -> Option<&'static str> {
                 "E hoʻonoho i MODELPREPPER_LANG=en i kēlā me kēia manawa e hoʻi i ka ʻōlelo Pelekānia."
             }
         }),
+        other => extra::lookup(other).map(|pack| pack.messages[extra::message_index(key)]),
     }
 }
 
@@ -844,9 +924,20 @@ mod tests {
 
         let report_ar = languages_report(Some("ar"));
         assert_eq!(report_ar.active.locale, LocaleId::Ar);
-        assert_eq!(report_ar.locales.len(), 13);
+        assert_eq!(report_ar.locales.len(), 50);
         let rendered_ar = crate::present::render_languages(&report_ar);
-        assert!(rendered_ar.contains("Offline languages (13 compiled)"));
+        assert!(rendered_ar.contains("Offline languages (50 compiled)"));
+
+        // Verify all 50 locales round-trip through parse(tag) and RTL scripts are marked RTL.
+        for &loc in LocaleId::ALL {
+            assert_eq!(LocaleId::parse(loc.tag()), Some(loc));
+            assert!(!loc.native_name().trim().is_empty());
+        }
+        for rtl_loc in [LocaleId::Ar, LocaleId::He, LocaleId::Fa, LocaleId::Ur] {
+            assert_eq!(rtl_loc.direction(), TextDirection::Rtl);
+            let isolated = isolate_token(rtl_loc, "Qwen/Qwen2.5-0.5B-Instruct");
+            assert!(isolated.starts_with(LRI) && isolated.ends_with(PDI));
+        }
         assert!(rendered_ar.contains("rtl"));
 
         let report_en = languages_report(Some("en"));
