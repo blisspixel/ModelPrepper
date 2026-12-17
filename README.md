@@ -10,7 +10,7 @@ ModelPrepper provides a native Rust desktop app and command-line tool for keepin
 
 [Agent skills](docs/agent-skills.md) can help you check backup gaps offline or research which models to keep using public sources. You choose what to save.
 
-[First steps in 58 language and script variants](docs/start.md) are available offline in each desktop archive. Translations are drafts. App controls are currently in English.
+[First steps in 58 language and script variants](docs/start.md) are available offline in each desktop archive. Translations are drafts. Settings offers 50 languages for two notices on Add model and recovery locator verification. Controls remain in English.
 
 ## Why
 
@@ -26,7 +26,7 @@ You are responsible for what you download, keep, run, and share, and for the law
 - **Recover.** Saved models stay on disk when a publisher disappears or storage fills up. ModelPrepper does not automatically delete them. You can rebuild the catalog offline or keep an optional second copy elsewhere.
 - **Stay in control.** `modelprepper settings` shows the quota, free-space reserve, weekly download cap, downloads folder, and check frequency in plain words, and `settings set quota 400GB` changes one. Model payload transfers need approval. Source reviews retrieve metadata and supporting evidence. There is no sharing service.
 
-You can [install the v0.16.0 preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
+You can [install a preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
 
 ## Desktop preview
 
@@ -36,13 +36,9 @@ Choose **System**, **Light** or **Dark**. [Compare storage layouts](docs/storage
 
 **Library** shows what you have saved, what you watch, publisher alerts and space used on the default disk. Filter by model, disk, revision or plan. These examples use small local test files on Linux.
 
-Select a screenshot to view it at full size.
+[![Library showing saved models, tools and storage](docs/assets/desktop-library.png)](docs/assets/desktop-library.png)
 
-| Library | Create a vault |
-| :---: | :---: |
-| [![Saved models, tools and storage](docs/assets/desktop-library.png)](docs/assets/desktop-library.png) | [![Choose a folder and storage limits](docs/assets/desktop-setup.png)](docs/assets/desktop-setup.png) |
-| **Keep tools offline** | **Verify files** |
-| [![Review a local tool folder](docs/assets/desktop-tools.png)](docs/assets/desktop-tools.png) | [![Check saved files without running the model](docs/assets/desktop-verify.png)](docs/assets/desktop-verify.png) |
+[See setup, tool preservation and verification screenshots](docs/desktop.md#screenshots).
 
 [Create a vault](docs/desktop.md#first-run) or open the configuration you already use with the CLI. [Settings](docs/desktop.md#settings-and-scheduled-checks) lets you review a change before saving. Set [download hours](docs/getting-started.md#download-hours) to keep payload transfers out of the day. **Source events** and [CLI alerts](docs/getting-started.md#publisher-alerts) report saved access changes without contacting publishers.
 
@@ -58,7 +54,7 @@ On a server or a small device, run [`modelprepper brief`](docs/getting-started.m
 
 You can [choose a network route](docs/getting-started.md#choose-a-network-route) before contacting a publisher. [Privacy on disk](docs/storage.md#privacy-on-disk) explains what the vault records locally.
 
-**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.16.0 use catalog schema 9. Opening an earlier catalog upgrades it. Keep the backup if you need to return to an older version.
+**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.16.0 use catalog schema 9. Version 0.17.0 opens and upgrades the catalog to schema 11. Keep the backup if you need to return to an older version.
 
 For a new vault, install the preview and run `modelprepper setup`. On first launch in an interactive terminal, `modelprepper` alone also opens the preview. You can see where files would go and how much space is free before anything is written. To use a different disk, include `--root` with an empty folder on that disk.
 

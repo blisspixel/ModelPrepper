@@ -323,6 +323,9 @@ impl ReleaseHttp {
     fn get_bytes(&self, url: &Url, accept: Option<&str>, limit: u64) -> Result<(u16, Vec<u8>)> {
         let mut response = self.open(url, accept)?;
         let status = response.status().as_u16();
+        if accept.is_some() && matches!(status, 403 | 429) {
+            check_rate_limit(status, response.headers())?;
+        }
         let bound = limit
             .checked_add(1)
             .ok_or_else(|| Error::new("invalid_limit", "byte limit is too large"))?;
@@ -696,6 +699,28 @@ pub(crate) fn run_update_with(
     })
 }
 
+fn check_rate_limit(status: u16, headers: &ureq::http::HeaderMap) -> Result<()> {
+    let number = |name: &str| headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
+    let exhausted = number("x-ratelimit-remaining") == Some(0);
+    let delay = number("retry-after");
+    if status == 403 && !exhausted && delay.is_none() {
+        return Ok(());
+    }
+    let mut message = String::from("GitHub is rate limiting release checks on this network.");
+    if let Some(seconds) = delay {
+        message.push_str(&format!(
+            " Wait at least {seconds} seconds before retrying."
+        ));
+    }
+    if exhausted && let Some(epoch @ 1..=253_402_300_799) = number("x-ratelimit-reset") {
+        let reset = crate::hub_discovery::utc_timestamp(epoch as i64);
+        message.push_str(&format!(" Retry only after {reset} (UTC)."));
+    } else if delay.is_none() {
+        message.push_str(" Wait at least a minute before retrying.");
+    }
+    Err(Error::new("release_rate_limited", message))
+}
+
 fn fetch_release(
     api_base: &Url,
     http: &ReleaseHttp,
@@ -728,7 +753,9 @@ fn fetch_release(
     if status != 200 {
         return Err(Error::new(
             "release_unavailable",
-            format!("GitHub releases API returned HTTP {status}"),
+            format!(
+                "GitHub releases API returned HTTP {status}. Check GitHub availability and your network route before retrying."
+            ),
         ));
     }
     let mut release: GitHubRelease = serde_json::from_slice(&bytes).map_err(|_| {

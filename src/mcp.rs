@@ -387,7 +387,8 @@ fn read_bounded_config(config_path: &Path) -> Result<String> {
 
 fn load_located(config_path: &Path) -> Result<Config> {
     let text = read_bounded_config(config_path)?;
-    let loaded = Config::parse(&text)?;
+    let mut loaded = Config::parse(&text)?;
+    loaded.inspect_only = true;
     crate::vault::locate(&loaded, config_path)
 }
 
@@ -412,7 +413,10 @@ fn call_vault_alerts(config_path: &Path) -> Result<Value> {
 
 fn call_vault_settings(config_path: &Path) -> Result<Value> {
     let located = load_located(config_path)?;
-    let stored = crate::vault::stored_bytes(&located).ok();
+    let stored = match crate::vault::stored_bytes(&located) {
+        Err(error) if error.code == "catalog_upgrade_required" => return Err(error),
+        result => result.ok(),
+    };
     to_value(crate::settings::view(config_path, &located, stored))
 }
 
@@ -636,6 +640,51 @@ mod tests {
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[test]
+    fn inspection_refuses_migration_and_keeps_the_catalog_bytes() {
+        let (dir, cfg) = initialized_vault();
+        let path = dir.path().join("catalog/catalog.sqlite3");
+        for version in [11, 9] {
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+            drop(db);
+            let before = std::fs::read(&path).unwrap();
+            let mut cli_config = load_located(&cfg).unwrap();
+            cli_config.inspect_only = false;
+            let snapshot = crate::tui::TuiSnapshot::load(&cli_config);
+            if version == 9 {
+                assert_eq!(snapshot.err().unwrap().code, "catalog_upgrade_required");
+            } else {
+                assert!(snapshot.is_ok());
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            for name in [
+                "vault_brief",
+                "vault_status",
+                "vault_alerts",
+                "vault_settings",
+                "vault_protected",
+                "vault_tool_links",
+                "vault_retention_preview",
+                "starter_list",
+            ] {
+                let request =
+                    json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name}});
+                let response = handle_line(&cfg, &request.to_string()).unwrap();
+                let result = &response["result"];
+                if version == 9 && name != "starter_list" {
+                    assert_eq!(
+                        result["structuredContent"]["error"]["code"], "catalog_upgrade_required",
+                        "{name}: {response}"
+                    );
+                } else {
+                    assert_eq!(result["isError"], false, "{name}: {response}");
+                }
+                assert_eq!(std::fs::read(&path).unwrap(), before, "{name}");
+            }
         }
     }
 

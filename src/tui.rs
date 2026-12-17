@@ -66,6 +66,9 @@ pub struct TuiSnapshot {
 
 impl TuiSnapshot {
     pub fn load(config: &Config) -> Result<Self> {
+        let mut inspection = config.clone();
+        inspection.inspect_only = true;
+        let config = &inspection;
         let overview = vault::overview(config)?;
         let alerts = vault::alerts(config)?;
         let protected = vault::protected_plans(config)?;

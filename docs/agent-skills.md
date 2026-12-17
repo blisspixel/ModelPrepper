@@ -21,6 +21,8 @@ To repeat the second check, explicitly configure your own host and provide the p
 
 ## Optional read-only MCP server
 
+MCP opens the catalog read-only. If it reports `catalog_upgrade_required`, stop the session, back up the catalog and upgrade separately. CLI inspection can still upgrade a catalog.
+
 For hosts that support the Model Context Protocol over stdio, `modelprepper mcp [--config FILE]` exposes a strictly read-only JSON-RPC 2.0 server backed by the same core reports as the CLI `--json` commands (`vault_brief`, `vault_status`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_tool_links`, `vault_retention_preview`, `starter_list`, `tool_guide`, and `catalog_languages`).
 
 - The configuration path is bound once at server launch (`--config FILE` or the default config location); MCP clients cannot pass filesystem paths.

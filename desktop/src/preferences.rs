@@ -31,6 +31,7 @@ pub struct Settings {
 struct SchedulePreview {
     expanded: bool,
     binary: String,
+    remembered: Option<bool>,
     report: Option<ScheduleReport>,
     status: Option<ScheduleStatus>,
 }
@@ -147,7 +148,10 @@ pub fn load(path: &Path) -> Result<Box<Settings>> {
         snapshot,
         fields,
         edit: RefCell::new(None),
-        schedule: RefCell::default(),
+        schedule: RefCell::new(SchedulePreview {
+            binary: crate::appearance::suggested_cli().unwrap_or_default(),
+            ..Default::default()
+        }),
         receipt: None,
     }))
 }
@@ -162,6 +166,7 @@ pub fn preview(path: &Path, binary: &Path) -> Result<Box<Settings>> {
     *settings.schedule.get_mut() = SchedulePreview {
         expanded: true,
         binary: binary.display().to_string(),
+        remembered: None,
         report: Some(report),
         status: None,
     };
@@ -178,6 +183,7 @@ pub fn check_schedule(path: &Path, binary: &Path) -> Result<Box<Settings>> {
     *settings.schedule.get_mut() = SchedulePreview {
         expanded: true,
         binary: binary.display().to_string(),
+        remembered: None,
         report: None,
         status: Some(status),
     };
@@ -205,14 +211,32 @@ fn schedule_panel(ui: &mut Ui, panel: &mut SchedulePreview, submit: &mut Option<
             Pick::Binary,
         );
         if panel.binary != before {
+            panel.remembered = None;
             panel.report = None;
             panel.status = None;
         }
         let binary = Path::new(&panel.binary);
+        if panel.binary.is_empty() {
+            note(
+                ui,
+                "Choose the separately installed CLI to preview a schedule or check a timer. The desktop archive does not include it.",
+            );
+        }
         if !panel.binary.is_empty() && !binary.is_absolute() {
             warning(ui, "Choose the CLI executable or enter its full path.");
         }
         ui.add_enabled_ui(binary.is_absolute(), |ui| {
+            if ui.button("Remember CLI path").clicked() {
+                panel.remembered = Some(crate::appearance::remember_cli(&panel.binary));
+            }
+            match panel.remembered {
+                Some(true) => note(ui, "CLI path saved on this computer."),
+                Some(false) => warning(
+                    ui,
+                    "Could not save this path. Choose the CLI again next time.",
+                ),
+                None => {}
+            }
             ui.horizontal_wrapped(|ui| {
                 if action(ui, "Preview schedule") {
                     *submit = Some(Job::PreviewSchedule(binary.to_path_buf()));
@@ -506,25 +530,29 @@ pub(crate) fn language_section(
         note(
             ui,
             &format!(
-                "Active: {} ({})  /  {} compiled offline languages. Commands and JSON keys stay in English.",
+                "Active: {} ({})  /  {} languages. Only the Add model and recovery locator notices change. App controls stay in English.",
                 report.active.native_name,
                 report.active.tag,
                 report.locales.len()
             ),
         );
         let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            for loc in &report.locales {
-                let active = loc.tag == report.active.tag;
-                if ui
-                    .selectable_label(active, format!("{} ({})", loc.native_name, loc.tag))
-                    .clicked()
-                {
-                    *selected_lang = Some(loc.tag.to_owned());
-                    changed = true;
+        let current_label = format!("{} ({})", report.active.native_name, report.active.tag);
+        eframe::egui::ComboBox::from_id_salt("offline_language_picker")
+            .width(ui.available_width().min(240.))
+            .selected_text(current_label)
+            .show_ui(ui, |ui| {
+                for loc in &report.locales {
+                    let active = loc.tag == report.active.tag;
+                    if ui
+                        .selectable_label(active, format!("{} ({})", loc.native_name, loc.tag))
+                        .clicked()
+                    {
+                        *selected_lang = Some(loc.tag.to_owned());
+                        changed = true;
+                    }
                 }
-            }
-        });
+            });
         ui.horizontal_wrapped(|ui| {
             if selected_lang.is_some() && ui.button("Follow system locale").clicked() {
                 *selected_lang = None;
@@ -548,6 +576,90 @@ pub(crate) fn language_section(
         for msg in report.messages.iter().take(4) {
             note(ui, msg.text);
         }
+    });
+}
+
+pub(crate) fn guide_section(ui: &mut Ui) {
+    ui.collapsing("About ModelPrepper", |ui| {
+        ui.label(concat!("Desktop preview ", env!("CARGO_PKG_VERSION"), " (MIT license)"));
+        note(ui, "For an update, download the desktop archive for your platform and verify its checksums and provenance before replacing the app. Back up your catalog first.");
+        ui.label("https://github.com/blisspixel/ModelPrepper/releases");
+    });
+    ui.add_space(6.);
+    ui.collapsing("Shortcuts, glossary & CLI companion", |ui| {
+        card(ui, |ui| {
+            ui.strong("What each stage means");
+            note(
+                ui,
+                "Preview: completely offline destination check. No publisher contact, no download.",
+            );
+            note(
+                ui,
+                "Review: fetches pinned commit metadata, file inventory, and license/config/policy evidence from Hugging Face without downloading weights or authorizing transfer.",
+            );
+            note(
+                ui,
+                "Approve: records a manual grant bound to the saved review, measured connection bounds, destination disk, and policy digest. Approval alone does not start a download until you start fetch or watch.",
+            );
+            note(
+                ui,
+                "Local adoption vs downloaded seal vs offline usability: upstream-verified local copies and downloaded seals verify file bytes, not that a model runs offline without a retained runtime and an offline task test.",
+            );
+            note(
+                ui,
+                "Protected: pins an exact saved revision into the protected stash. Every saved model stays kept by default.",
+            );
+            note(
+                ui,
+                "Retention preview: dry-run pool summary only. Never deletes files or mutates the vault.",
+            );
+            ui.separator();
+            ui.strong("Keyboard shortcuts (when no text field has focus)");
+            for (keys, dest) in [
+                ("Ctrl/Cmd+1", "Library"),
+                ("Ctrl/Cmd+2", "Add model"),
+                ("Ctrl/Cmd+3", "Saved reviews"),
+                ("Ctrl/Cmd+4", "Source events"),
+                ("Ctrl/Cmd+5", "Settings"),
+                ("Ctrl/Cmd+R", "Refresh current local view"),
+            ] {
+                row(ui, keys, dest);
+            }
+            ui.separator();
+            ui.strong("CLI, terminal view & MCP companion commands");
+            for (label, short_name, cmd) in [
+                ("Read-only terminal view", "tui", "modelprepper tui"),
+                ("Read-only MCP stdio server", "mcp", "modelprepper mcp"),
+                (
+                    "Dry-run retention preview",
+                    "retention",
+                    "modelprepper retention-preview",
+                ),
+                (
+                    "Bounded Hugging Face search",
+                    "discover",
+                    "modelprepper discover-hub --search qwen --limit 20",
+                ),
+                ("Offline languages list", "languages", "modelprepper languages"),
+            ] {
+                ui.push_id(short_name, |ui| {
+                    note(ui, label);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            eframe::egui::Label::new(eframe::egui::RichText::new(cmd).monospace())
+                                .selectable(true),
+                        );
+                        if ui
+                            .button(format!("Copy {short_name}"))
+                            .on_hover_text(format!("Copy command: {cmd}"))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(cmd.to_owned());
+                        }
+                    });
+                });
+            }
+        });
     });
 }
 

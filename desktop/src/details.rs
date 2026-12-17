@@ -157,6 +157,14 @@ fn evidence(ui: &mut Ui, p: &Proposal) {
     }
 }
 
+pub(super) fn decision_label(decision: Decision) -> &'static str {
+    match decision {
+        Decision::Pending => "Awaiting your decision",
+        Decision::Approved => "Approval recorded",
+        Decision::Rejected => "Rejected",
+    }
+}
+
 pub fn review(ui: &mut Ui, p: &Proposal) {
     let r = &p.review;
     let source = &r.inventory.source;
@@ -164,12 +172,7 @@ pub fn review(ui: &mut Ui, p: &Proposal) {
     title(ui, &source.repo_id);
     ui.push_id(("review", &p.plan_id), |ui| {
         card(ui, |ui| {
-            let decision = match p.decision {
-                Decision::Pending => "Awaiting your decision",
-                Decision::Approved => "Approval recorded",
-                Decision::Rejected => "Rejected",
-            };
-            ui.strong(decision);
+            ui.strong(decision_label(p.decision));
             if !p.policy_current {
                 warning(ui, "Vault policy has changed. Request a new review.");
             }

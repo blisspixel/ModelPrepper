@@ -444,6 +444,7 @@ fn next_for(error: &Error) -> String {
         "source_unavailable" | "source_status" | "source_read_failed" => {
             "check network connectivity and retry the publisher request".into()
         }
+        "release_rate_limited" => "wait for the GitHub rate limit to reset before checking again".into(),
         "release_not_found"
         | "release_unavailable"
         | "release_asset_unavailable"
