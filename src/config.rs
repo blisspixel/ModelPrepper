@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Process-local inspection constraint. Never accepted from or written to TOML.
+    #[serde(skip)]
+    pub(crate) inspect_only: bool,
     pub schema_version: u32,
     pub catalog_path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,6 +172,7 @@ impl Config {
 
     pub fn default_for(catalog: PathBuf, volume: PathBuf) -> Self {
         Self {
+            inspect_only: false,
             schema_version: 1,
             catalog_path: catalog,
             network: None,

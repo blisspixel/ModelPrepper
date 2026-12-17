@@ -334,6 +334,12 @@ fn open_catalog_mode(
     recover: bool,
     expected: Option<&[Identity]>,
 ) -> Result<Catalog> {
+    if create && config.inspect_only {
+        return Err(Error::new(
+            "read_only",
+            "inspection cannot create a catalog",
+        ));
+    }
     config.validate()?;
     validate_locations(config)?;
     filesystem::admit(&config.catalog_path, Purpose::Catalog)?;
@@ -433,17 +439,34 @@ fn open_catalog_mode(
     } else {
         None
     };
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | if new {
-            OpenFlags::SQLITE_OPEN_CREATE
-        } else {
-            OpenFlags::empty()
-        };
+    let flags = if config.inspect_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } | if new {
+        OpenFlags::SQLITE_OPEN_CREATE
+    } else {
+        OpenFlags::empty()
+    };
     let connection = Connection::open_with_flags(database, flags).map_err(db)?;
     harden_sqlite(&connection)?;
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db)?;
+    if config.inspect_only {
+        if matches!(version, 1..=10) {
+            return Err(Error::new(
+                "catalog_upgrade_required",
+                "Back up the catalog and upgrade it outside the inspection session.",
+            ));
+        }
+        if version == 11 {
+            return Ok(Catalog {
+                db: connection,
+                _writer: writer,
+            });
+        }
+    }
     if (!new && !matches!(version, 1..=11)) || (new && version != 0) {
         return Err(Error::new(
             "unsupported_catalog_schema",
