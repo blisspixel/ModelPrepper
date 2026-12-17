@@ -263,6 +263,7 @@ fn allowed_args(tool_name: &str) -> Option<&'static [&'static str]> {
         "vault_retention_preview" => Some(&["mode", "keep_revisions"]),
         "tool_guide" => Some(&["topic"]),
         "catalog_languages" => Some(&["lang"]),
+        "catalog_sources" => Some(&["role", "status", "id", "after", "limit"]),
         _ => None,
     }
 }
@@ -329,6 +330,29 @@ fn handle_tool_call(config_path: &Path, id: Value, params: Option<&Value>) -> Va
             Ok(lang) => call_catalog_languages(lang),
             Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
         },
+        "catalog_sources" => {
+            let role = match optional_string_arg(args, "role") {
+                Ok(v) => v,
+                Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+            };
+            let status = match optional_string_arg(args, "status") {
+                Ok(v) => v,
+                Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+            };
+            let source_id = match optional_string_arg(args, "id") {
+                Ok(v) => v,
+                Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+            };
+            let after = match optional_string_arg(args, "after") {
+                Ok(v) => v,
+                Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+            };
+            let limit = match optional_usize_arg(args, "limit") {
+                Ok(v) => v,
+                Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+            };
+            call_catalog_sources(role, status, source_id, after, limit)
+        }
         _ => unreachable!("checked by allowed_args"),
     };
 
@@ -456,6 +480,32 @@ fn call_catalog_languages(lang: Option<&str>) -> Result<Value> {
     to_value(crate::i18n::languages_report(lang))
 }
 
+fn call_catalog_sources(
+    role: Option<&str>,
+    status: Option<&str>,
+    source_id: Option<&str>,
+    after: Option<&str>,
+    limit: Option<usize>,
+) -> Result<Value> {
+    let mut table = toml::Table::new();
+    table.insert("schema_version".into(), toml::Value::Integer(1));
+    if let Some(v) = role {
+        table.insert("role".into(), toml::Value::String(v.to_owned()));
+    }
+    if let Some(v) = status {
+        table.insert("status".into(), toml::Value::String(v.to_owned()));
+    }
+    if let Some(v) = source_id {
+        table.insert("id".into(), toml::Value::String(v.to_owned()));
+    }
+    let query_toml = toml::to_string(&table)
+        .map_err(|e| Error::new("invalid_discovery", format!("failed to build query: {e}")))?;
+    let capped_limit = limit
+        .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+        .unwrap_or(20);
+    to_value(crate::discover::search(&query_toml, after, capped_limit)?)
+}
+
 fn readonly_annotations() -> Value {
     json!({
         "readOnlyHint": true,
@@ -577,6 +627,22 @@ pub fn tool_definitions() -> Vec<Value> {
             },
             "annotations": annotations
         }),
+        json!({
+            "name": "catalog_sources",
+            "description": "Search the embedded reviewed model-source catalog offline by explicit role, status, or source id without ranking or contacting the network (same report as `modelprepper discover --json`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "role": { "type": "string", "description": "Optional source role filter." },
+                    "status": { "type": "string", "description": "Optional source status filter." },
+                    "id": { "type": "string", "description": "Optional exact source id filter (for example `openface`)." },
+                    "after": { "type": "string", "description": "Optional pagination cursor id." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Page size (1..=100, default 20)." }
+                },
+                "additionalProperties": false
+            },
+            "annotations": annotations
+        }),
     ]
 }
 
@@ -684,7 +750,7 @@ mod tests {
         assert_eq!(lines[1]["result"], json!({}));
 
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
         for tool in tools {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             assert_eq!(tool["annotations"]["destructiveHint"], false);
@@ -820,6 +886,36 @@ mod tests {
         .unwrap();
         assert_eq!(langs["result"]["isError"], false);
         assert_eq!(langs["result"]["structuredContent"]["active"]["tag"], "la");
+
+        let sources = handle_line(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "src",
+                "method": "tools/call",
+                "params": {
+                    "name": "catalog_sources",
+                    "arguments": {
+                        "role": "recovery",
+                        "status": "research_candidate",
+                        "id": "openface",
+                        "limit": 5
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(sources["result"]["isError"], false);
+        assert_eq!(
+            sources["result"]["structuredContent"]["matches"][0]["id"],
+            "openface"
+        );
+        assert_eq!(sources["result"]["structuredContent"]["ranked"], false);
+        assert_eq!(
+            sources["result"]["structuredContent"]["network_contact"],
+            false
+        );
     }
 
     #[test]
@@ -888,6 +984,11 @@ mod tests {
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_retention_preview","arguments":{"keep_revisions":"two"}}}),
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_retention_preview","arguments":{"mode":42}}}),
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"catalog_languages","arguments":{"lang":42}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"catalog_sources","arguments":{"role":42}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"catalog_sources","arguments":{"status":42}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"catalog_sources","arguments":{"id":42}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"catalog_sources","arguments":{"after":42}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"catalog_sources","arguments":{"limit":"five"}}}),
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tool_guide","arguments":{"topic":42}}}),
         ] {
             let resp = handle_line(&missing_cfg, &bad_call.to_string()).unwrap();
