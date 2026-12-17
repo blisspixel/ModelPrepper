@@ -1,5 +1,24 @@
 # Validation drills
 
+## Removable volume simulation
+
+On December 17, 2026, an Ubuntu 26.04.1 x86_64 VM ran the local 0.17.0 release build
+with SHA-256 `b652e0b8b7d55e174f9c13f0bedfd091d5fe91c0695a347fbcf8d889ea393779`.
+The test used temporary ext4 folders and private bind mounts. The application ran
+as an unprivileged account with a separate test catalog.
+
+1. Initialize a test volume through a bind mount and check for `mounted`.
+2. Unmount it. Status reported `identity_missing`. An offline add preview
+   returned `volume_unavailable` and left the underlying mount folder empty.
+3. Mount an empty folder and repeat. Then mount a second initialized test vault
+   at the same path. The latter reported `identity_mismatch`. Both previews
+   refused the volume and the second vault's file checksums stayed unchanged.
+4. Remount the original. Status returned to `mounted` and the offline preview
+   succeeded without publisher contact or transfer authorization.
+
+These checks simulate path reuse between operations. Physical unplug during
+writes, independent media, Windows drive letters and macOS remounts still need drills.
+
 ## Workspace overlap
 
 On December 4, 2026, a Windows probe of the interrupted-publication fixture at

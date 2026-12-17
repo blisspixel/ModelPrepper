@@ -706,6 +706,9 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
             lines.push(clip(&format!("  {space}"), columns));
         }
         lines.push(field(columns, "path", &display_path(&volume.path)));
+        if volume.state != "mounted" {
+            lines.extend(wrap_words("Reconnect the original disk at this path or drive letter. Do not initialize a replacement here.",columns));
+        }
     }
     if status.preserved.is_empty() {
         lines.push("  preserved  none yet".into());
@@ -859,10 +862,14 @@ pub fn render_setup(
         field(columns, "storage limit", &human_pair(plan.budget_bytes)),
         field(
             columns,
-            "weekly limit",
+            "spare at limit",
+            &human_pair(plan.spare_after_limit_bytes),
+        ),
+        field(
+            columns,
+            &format!("weekly limit ({})", plan.network_route),
             &human_pair(plan.weekly_limit_bytes),
         ),
-        field(columns, "network route", plan.network_route),
     ];
     let width = columns.saturating_sub(2);
     for note in [

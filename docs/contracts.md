@@ -2,6 +2,10 @@
 
 This document distinguishes implemented contracts from future preservation operations. Unknown fields and unsupported schema versions are rejected. Fixture changes that alter canonical identity require explicit review.
 
+## Setup and removable storage
+
+`spare_after_limit_bytes` equals free bytes at setup minus the reserve and chosen storage limit. It describes the primary location only. It reserves no space and leaves `workspace_bytes` null. Desktop confirmation repeats capacity checks and compares the primary directory identity (the parent for a new directory), existence and optional backup directory identity before saving. A changed identity requires another preview. This check does not lock mounts against concurrent replacement. See [storage layouts](storage-layouts.md).
+
 ## Implemented configuration
 
 The executable accepts the subset in [examples/config.toml](../examples/config.toml). Required top-level fields are schema_version, catalog_path, licenses, storage, transfer, approval, files, and volumes. watches defaults to an empty list.

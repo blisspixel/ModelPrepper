@@ -13,6 +13,10 @@ pub struct Setup {
     pub config: PathBuf,
     pub catalog: PathBuf,
     pub models: PathBuf,
+    #[serde(skip)]
+    primary_identity: (u64, [u8; 16]),
+    #[serde(skip)]
+    root_existed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_root: Option<PathBuf>,
     #[serde(skip)]
@@ -24,6 +28,8 @@ pub struct Setup {
     pub reserve_bytes: u64,
     pub suggested_budget_bytes: u64,
     pub budget_bytes: u64,
+    /// Arithmetic margin at preview time, not a reservation or a workspace estimate.
+    pub spare_after_limit_bytes: u64,
     pub weekly_limit_bytes: u64,
     pub network_route: &'static str,
     pub vault_id: Option<String>,
@@ -32,11 +38,32 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// Revalidate folders and limits immediately before saving a desktop preview.
+    pub fn create_confirmed(&self, output: &Path) -> Result<Self> {
+        let root = self.models.parent().ok_or_else(setup_changed)?;
+        setup_bound(
+            output,
+            Some(root),
+            self.backup_root.as_deref(),
+            Some(&self.budget_bytes.to_string()),
+            Some(&self.reserve_bytes.to_string()),
+            true,
+            Some(self),
+        )
+    }
+
     pub fn same_backup(&self, other: &Self) -> bool {
         self.backup_root == other.backup_root
             && self.backup_identity == other.backup_identity
             && self.shared_filesystem == other.shared_filesystem
     }
+}
+
+fn setup_changed() -> Error {
+    Error::new(
+        "setup_changed",
+        "Storage or configuration changed. Reconnect the original disk and preview the vault again.",
+    )
 }
 
 // Keep the observed identity only in the first-run preview, never in exports.
@@ -110,6 +137,39 @@ pub fn setup(
     setup_with_backup(output, root, None, budget, reserve, create)
 }
 
+fn capacity(
+    available: u64,
+    reserve: u64,
+    default_limit: u64,
+    budget: Option<&str>,
+) -> Result<(u64, u64, u64)> {
+    let usable = available.saturating_sub(reserve);
+    let suggested = default_limit.min(usable / 2);
+    let unit = if suggested >= 1_000_000_000 {
+        1_000_000_000
+    } else if suggested >= 1_000_000 {
+        1_000_000
+    } else {
+        1
+    };
+    let suggested = suggested / unit * unit;
+    let chosen = budget
+        .map(|value| crate::settings::parse_size(value, false))
+        .transpose()?
+        .unwrap_or(suggested);
+    if chosen == 0 || chosen > usable {
+        return Err(Error::new(
+            "insufficient_space",
+            format!(
+                "{} free, {} reserved. Choose a smaller --budget, another disk or adjust --reserve",
+                crate::present::human_pair(available),
+                crate::present::human_pair(reserve)
+            ),
+        ));
+    }
+    Ok((suggested, chosen, usable - chosen))
+}
+
 fn setup_reserve(requested: Option<&str>, available: u64, default: u64) -> Result<u64> {
     match requested {
         Some(value) => crate::settings::parse_size(value, false),
@@ -125,6 +185,18 @@ pub fn setup_with_backup(
     budget: Option<&str>,
     reserve: Option<&str>,
     create: bool,
+) -> Result<Setup> {
+    setup_bound(output, root, backup_root, budget, reserve, create, None)
+}
+
+fn setup_bound(
+    output: &Path,
+    root: Option<&Path>,
+    backup_root: Option<&Path>,
+    budget: Option<&str>,
+    reserve: Option<&str>,
+    create: bool,
+    expected: Option<&Setup>,
 ) -> Result<Setup> {
     let output = absolute(output)?;
     if output.try_exists().map_err(io)? {
@@ -180,7 +252,8 @@ pub fn setup_with_backup(
     }
     super::validate_locations(&config)?;
     only_entries(&root, &[])?;
-    let probe = if root.try_exists().map_err(io)? {
+    let root_existed = root.try_exists().map_err(io)?;
+    let probe = if root_existed {
         &root
     } else {
         root.parent()
@@ -193,6 +266,7 @@ pub fn setup_with_backup(
         ));
     }
     filesystem::admit(probe, Purpose::Catalog)?;
+    let primary_identity = folder_identity(probe)?;
     let backup_identity = backup_root.as_deref().map(folder_identity).transpose()?;
     let shared_filesystem = match &backup_root {
         Some(path) => filesystem::same_filesystem(path, probe)?,
@@ -205,32 +279,28 @@ pub fn setup_with_backup(
             "confirm the storage limit with --budget before using --yes",
         ));
     }
-    let parse = |value: &str| crate::settings::parse_size(value, false);
     let reserve = setup_reserve(reserve, available, config.storage.min_free_bytes)?;
-    let usable = available.saturating_sub(reserve);
-    let suggested = config.storage.max_stored_bytes.min(usable / 2);
-    let unit = if suggested >= 1_000_000_000 {
-        1_000_000_000
-    } else if suggested >= 1_000_000 {
-        1_000_000
-    } else {
-        1
-    };
-    let suggested = suggested / unit * unit;
-    let chosen = budget.map(parse).transpose()?.unwrap_or(suggested);
-    if chosen == 0 || chosen > usable {
-        return Err(Error::new(
-            "insufficient_space",
-            format!(
-                "{} free, {} reserved. Choose a smaller --budget, another disk or adjust --reserve",
-                crate::present::human_pair(available),
-                crate::present::human_pair(reserve)
-            ),
-        ));
-    }
+    let (suggested, chosen, spare) =
+        capacity(available, reserve, config.storage.max_stored_bytes, budget)?;
     config.storage.max_stored_bytes = chosen;
     config.storage.min_free_bytes = reserve;
     config.validate()?;
+    if let Some(plan) = expected
+        && (plan.vault_id.is_some()
+            || plan.config != output
+            || plan.models != config.volumes[0].path
+            || plan.catalog != config.catalog_path
+            || plan.staging != config.stage_dir()
+            || plan.primary_identity != primary_identity
+            || plan.root_existed != root_existed
+            || plan.backup_identity != backup_identity
+            || plan.backup_root != backup_root
+            || plan.shared_filesystem != shared_filesystem
+            || plan.weekly_limit_bytes != config.transfer.max_transfer_bytes_per_period
+            || plan.network_route != crate::network::label(config.proxy()))
+    {
+        return Err(setup_changed());
+    }
     let vault_id = if create {
         store(&output, &config)?;
         Some(
@@ -256,6 +326,9 @@ pub fn setup_with_backup(
         config: output,
         catalog: config.catalog_path.clone(),
         models: config.volumes[0].path.clone(),
+        primary_identity,
+        root_existed,
+        spare_after_limit_bytes: spare,
         backup_root,
         backup_identity,
         shared_filesystem,
@@ -274,6 +347,57 @@ pub fn setup_with_backup(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn budgets_use_current_free_bytes_and_leave_a_separate_margin() {
+        let gb = 1_000_000_000;
+        let limit = 500 * gb;
+        // A shared 500 GB laptop with only 80 GB still free.
+        assert_eq!(
+            capacity(80 * gb, 20 * gb, limit, Some("15GB")).unwrap(),
+            (30 * gb, 15 * gb, 45 * gb)
+        );
+        assert!(capacity(80 * gb, 20 * gb, limit, Some("61GB")).is_err());
+        assert!(capacity(4 * gb, 5 * gb, limit, None).is_err());
+        assert_eq!(
+            capacity(60 * gb, 20 * gb, limit, Some("40GB")).unwrap().2,
+            0
+        );
+        // An explicit 100 PB budget does not overflow or raise the default suggestion.
+        let pb = 1_000_000 * gb;
+        assert_eq!(
+            capacity(110 * pb, 20 * gb, limit, Some("100PB")).unwrap(),
+            (limit, 100 * pb, 10 * pb - 20 * gb)
+        );
+    }
+
+    #[test]
+    fn preview_rejects_replaced_primary_and_replaced_parent_before_creating_config() {
+        for exists in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let volume = root.join("removable");
+            fs::create_dir(&volume).unwrap();
+            let vault = if exists {
+                volume.clone()
+            } else {
+                volume.join("new")
+            };
+            let output = root.join("config.toml");
+            let plan = setup(&output, Some(&vault), Some("1MB"), Some("1MB"), false).unwrap();
+            let detached = root.join("detached");
+            fs::rename(&volume, &detached).unwrap();
+            fs::create_dir(&volume).unwrap();
+            assert_eq!(
+                plan.create_confirmed(&output).err().unwrap().code,
+                "setup_changed"
+            );
+            assert!(!output.exists() && fs::read_dir(&volume).unwrap().next().is_none());
+            fs::remove_dir(&volume).unwrap();
+            fs::rename(detached, &volume).unwrap();
+            assert!(plan.create_confirmed(&output).unwrap().vault_id.is_some());
+        }
+    }
+
     use super::*;
 
     #[test]

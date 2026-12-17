@@ -408,6 +408,9 @@ pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
     });
     note(ui, &settings.snapshot.path.display().to_string());
     let mut editing = settings.edit.borrow_mut();
+    if ui.is_enabled() && ui.input(|i| i.key_pressed(eframe::egui::Key::Escape)) {
+        *editing = None;
+    }
     let Some(edit) = editing.as_mut() else {
         if let Some(receipt) = &settings.receipt {
             note(ui, receipt);
@@ -680,6 +683,27 @@ mod tests {
         )
         .unwrap();
         (dir, path)
+    }
+
+    #[test]
+    fn escape_discards_reviewed_settings_without_saving() {
+        let (_dir, path) = library();
+        let settings = load(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        *settings.edit.borrow_mut() = Some(Edit {
+            index: 0,
+            input: "2GB".into(),
+            reviewing: true,
+        });
+        let ctx = eframe::egui::Context::default();
+        crate::style::install(&ctx);
+        let mut submit = None;
+        let mut frame = ctx.run_ui(crate::tests::key_input(eframe::egui::Key::Escape), |ui| {
+            show(ui, &settings, &mut submit)
+        });
+        frame.textures_delta.clear();
+        assert!(submit.is_none() && settings.edit.borrow().is_none());
+        assert_eq!(std::fs::read(path).unwrap(), before);
     }
 
     fn change(settings: &Settings, key: &'static str, value: &str) -> Change {

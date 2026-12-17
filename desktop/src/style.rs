@@ -279,6 +279,9 @@ pub fn action(ui: &mut Ui, text: &str) -> bool {
         .stroke(Stroke::NONE)
         .corner_radius(7),
     );
+    if response.gained_focus() {
+        response.scroll_to_me(Some(Align::Center));
+    }
     if response.has_focus() || response.hovered() {
         ui.painter().rect_stroke(
             response.rect.expand(2.),

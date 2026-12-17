@@ -70,6 +70,16 @@ pub(crate) fn adopt_stopping(
 
 /// Hash a local folder against a saved review without staging files or contacting the publisher.
 pub fn verify_local(config: &Config, plan_id: &str, source: &Path) -> Result<Verification> {
+    verify_local_with_progress(config, plan_id, source, |_, _| {})
+}
+
+/// Report bytes read for the current selected file, without exposing local paths.
+pub fn verify_local_with_progress(
+    config: &Config,
+    plan_id: &str,
+    source: &Path,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<Verification> {
     let source = checked_source(config, source)?;
     let proposal = super::show_proposal(config, plan_id)?;
     let review = &proposal.review;
@@ -79,7 +89,10 @@ pub fn verify_local(config: &Config, plan_id: &str, source: &Path) -> Result<Ver
             .iter()
             .any(|selected| selected.path == file.path)
     };
-    let verified = verify::verify_selection(&review.inventory, &source, &admit, &mut |_, _, _| {})?;
+    let verified =
+        verify::verify_selection(&review.inventory, &source, &admit, &mut |_, done, total| {
+            progress(done, total)
+        })?;
     if verified.ok {
         verify::require_weight(&review.inventory, &verified)?;
     }
@@ -93,12 +106,23 @@ pub fn copy_local(
     source: &Path,
     selected: &[String],
 ) -> Result<Outcome> {
+    copy_local_with_progress(config, plan_id, source, selected, |_, _, _| {})
+}
+
+/// Observe each file during the same selection-bound, copy-only workflow.
+pub fn copy_local_with_progress(
+    config: &Config,
+    plan_id: &str,
+    source: &Path,
+    selected: &[String],
+    mut progress: impl FnMut(&str, u64, u64),
+) -> Result<Outcome> {
     adopt_selection(
         config,
         plan_id,
         source,
         false,
-        &mut |_, _, _, _| {},
+        &mut |phase, _, done, total| progress(phase, done, total),
         None,
         Some(selected),
     )

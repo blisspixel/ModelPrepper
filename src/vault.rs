@@ -30,6 +30,7 @@ pub use register::{VolumeRegistration, register_volume};
 mod measurement;
 pub use backup::{
     CatalogBackup, CatalogRestore, backup_catalog, backup_catalog_for, restore_catalog_snapshot,
+    restore_catalog_snapshot_with_progress,
 };
 pub use measurement::PayloadReads;
 mod grant;
@@ -50,7 +51,10 @@ mod upstream;
 mod watch;
 pub use crate::filesystem::FilesystemRole;
 pub use crate::verify::{Verification, VerifiedFile};
-pub use adoption::{Adoption, Outcome, PROVENANCE_LOCAL_UPSTREAM, adopt, copy_local, verify_local};
+pub use adoption::{
+    Adoption, Outcome, PROVENANCE_LOCAL_UPSTREAM, adopt, copy_local, copy_local_with_progress,
+    verify_local, verify_local_with_progress,
+};
 pub(crate) use collection::{
     custody_matches, list_collections, read_collection, remove_collection, write_collection,
 };
@@ -61,8 +65,10 @@ pub use protect::{
 pub use restore::{
     BaselineImport, PROVENANCE_LOCAL_BASELINE, PROVENANCE_UNRECORDED, Rebuild, RecoveryPreview,
     Replica, ReplicaExpectation, ReplicaStop, SealedVerification, ToolReceipt, ToolRestore,
-    import_baseline, keep_tools, preview_recovery, rebuild, recover_missing, replica, replica_for,
-    restore_tools, verify_sealed, verify_sealed_on_volume,
+    import_baseline, keep_tools, keep_tools_with_progress, preview_recovery, rebuild,
+    recover_missing, recover_missing_with_progress, replica, replica_for,
+    replica_for_with_progress, restore_tools, restore_tools_with_progress, verify_sealed,
+    verify_sealed_on_volume, verify_sealed_with_progress,
 };
 pub use retention::{
     RetentionEntry, RetentionMode, RetentionPolicy, RetentionPolicyView, RetentionPreviewReport,

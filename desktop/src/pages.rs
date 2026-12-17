@@ -553,7 +553,7 @@ pub(super) fn library(
                 if volume.state != "mounted" {
                     warning(
                         ui,
-                        "Connect the original disk and refresh before using this location.",
+                        "Reconnect the original disk at its saved path or drive letter and refresh. Do not initialize a replacement here.",
                     );
                 } else if volume.read_only {
                     warning(
