@@ -1,13 +1,13 @@
 preview  no files written
-  models  /tmp/modelprepper-demo-def3Bn/vault/models
-  catalog  /tmp/modelprepper-demo-def3Bn/vault/catalog
-  downloads  /tmp/modelprepper-demo-def3Bn/vault/modelprepper-stage
-  config  /tmp/modelprepper-demo-def3Bn/config.toml
+  models  /tmp/modelprepper-demo-j3l3te/vault/models
+  catalog  /tmp/modelprepper-demo-j3l3te/vault/catalog
+  downloads  /tmp/modelprepper-demo-j3l3te/vault/modelprepper-stage
+  config  /tmp/modelprepper-demo-j3l3te/config.toml
   disk free  31.2 GB (29.1 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
-  weekly limit  5.0 TB (4.5 TiB)
-  network route  direct
+  spare at limit  29.2 GB (27.2 GiB)
+  weekly limit (direct)  5.0 TB (4.5 TiB)
   Transfers need approval and extra disk space.
   No downloads or scheduled checks.
   Check licenses and local rules before sharing.

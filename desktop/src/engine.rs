@@ -535,35 +535,7 @@ fn optional(value: &str) -> Option<&str> {
 }
 
 fn create(path: &Path, plan: &vault::Setup) -> modelprepper::Result<vault::Setup> {
-    let root = plan.models.parent().ok_or_else(changed)?;
-    let budget = plan.budget_bytes.to_string();
-    let reserve = plan.reserve_bytes.to_string();
-    let setup = |create| {
-        vault::setup_with_backup(
-            path,
-            Some(root),
-            plan.backup_root.as_deref(),
-            Some(&budget),
-            Some(&reserve),
-            create,
-        )
-    };
-    let current = setup(false)?;
-    if plan.vault_id.is_some()
-        || current.config != plan.config
-        || current.catalog != plan.catalog
-        || current.staging != plan.staging
-        || current.models != plan.models
-        || !current.same_backup(plan)
-        || current.network_route != plan.network_route
-        || current.weekly_limit_bytes != plan.weekly_limit_bytes
-    {
-        return Err(Error::new(
-            "setup_changed",
-            "Preview the vault again before creating it.",
-        ));
-    }
-    setup(true)
+    plan.create_confirmed(path)
 }
 
 pub fn run(

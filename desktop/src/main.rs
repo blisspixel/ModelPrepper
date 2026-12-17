@@ -76,6 +76,15 @@ fn error_advice(error: &str) -> &str {
         return message;
     }
     match error.split_once(": ").map(|(code, _)| code) {
+        Some("setup_changed") => {
+            "Storage or settings changed. Reconnect the original disk and preview storage again."
+        }
+        Some("config_not_found") => {
+            "The configuration is missing. Browse to the saved configuration to open this vault."
+        }
+        Some("tool_restore_incomplete") => {
+            "Restoration stopped. Leave the partial folder in place. Preview the restore again in a different parent folder."
+        }
         Some("input_read_failed" | "snapshot_unreadable") => {
             "Could not read the file. Check its location and permissions or browse to select it again."
         }
@@ -724,6 +733,17 @@ fn report_page(
                 row(ui, "Free on disk", &bytes(plan.available_bytes));
                 row(ui, "Keep free", &bytes(plan.reserve_bytes));
                 row(ui, "Storage limit", &bytes(plan.budget_bytes));
+                row(
+                    ui,
+                    "Spare at storage limit",
+                    &bytes(plan.spare_after_limit_bytes),
+                );
+                if plan.spare_after_limit_bytes < plan.budget_bytes {
+                    warning(
+                        ui,
+                        "A large download can need a second copy while it is being checked. Consider a smaller limit to leave more space for downloads.",
+                    );
+                }
                 row(ui, "Weekly limit", &bytes(plan.weekly_limit_bytes));
                 row(ui, "Network route", plan.network_route);
             });

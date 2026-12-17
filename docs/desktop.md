@@ -58,6 +58,10 @@ With a vault open and no text field active, press Ctrl (Cmd on macOS) plus 1 for
 
 **Language (offline catalog)** remembers a choice among 50 languages for two notices, on Add model and **Verify offline recovery locator**. Controls stay in English. The locator check reads local JSON without contacting a mirror or granting approval. **About ModelPrepper** shows the desktop version and manual update guidance.
 
+The page stays visible with its controls disabled during a job. Verification counts files. Backup counts checks of the original and preparation of the second copy. **Stop after current file** can take several minutes for one large file. Retry verification from the beginning. Retry the same backup to recheck and reuse completed staged files. Once publication begins, let the final check finish before ejecting either disk.
+
+Local file checks and copies show current file bytes. Tool jobs count files by phase, rebuild counts bundles per disk and snapshot verification counts bytes. These counters can restart for the next file or disk. Wait for the final result even when the bar reaches 100%.
+
 If you close the window during a job, keep working or wait for the job to finish. A download can pause and close at a checkpoint. Resume from the same approved review. If a job fails, expand **Details** and remove private paths before sharing diagnostic text.
 
 ## First run

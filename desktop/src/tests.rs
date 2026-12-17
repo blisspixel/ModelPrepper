@@ -918,6 +918,9 @@ fn compact_empty_library_offers_preview_before_storage() {
 fn error_guidance_keeps_codes_in_details() {
     for (code, hint) in [
         ("input_read_failed", "permissions"),
+        ("config_not_found", "Browse"),
+        ("tool_restore_incomplete", "partial folder"),
+        ("setup_changed", "preview"),
         ("writer_busy", "Wait"),
         ("volume_unavailable", "Reconnect"),
         ("source_unavailable", "connection"),
@@ -926,6 +929,25 @@ fn error_guidance_keeps_codes_in_details() {
         let message = format!("{code}: C:\\vault (os error 2)");
         let advice = error_advice(&message);
         assert!(advice.contains(hint) && !advice.contains(code) && !advice.contains("os error"));
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut app = Desktop::new(false);
+        app.error = Some(message.clone());
+        let mut output = ctx.run_ui(RawInput::default(), |ui| app.draw(ui));
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(advice) || node.value() == Some(advice)),
+            "{code}"
+        );
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(&message) || node.value() == Some(&message))
+        );
     }
 }
 
@@ -993,6 +1015,13 @@ fn file_progress_keeps_the_underlying_form_visible_and_stops_at_a_boundary() {
     assert!(labels.iter().any(|s| s.contains("1 of 4")));
     assert!(labels.iter().any(|s| s == "Stop after current file"));
     assert!(labels.iter().any(|s| s == "Preview storage"));
+    ctx.enable_accesskit();
+    let mut output = ctx.run_ui(RawInput::default(), |ui| app.draw(ui));
+    output.textures_delta.clear();
+    let tree = output.platform_output.accesskit_update.unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| node.role()
+        == eframe::egui::accesskit::Role::ProgressIndicator
+        && node.numeric_value() == Some(25.0)));
     progress.pause();
     assert!(!progress.checkpoint(2, 4));
     let labels = frame(&mut app, &ctx, 1160.);
