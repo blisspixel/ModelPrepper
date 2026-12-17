@@ -364,10 +364,14 @@ pub fn evaluate_feeds(
             let entry = stances_by_subject
                 .entry(key)
                 .or_insert_with(|| (subject.clone(), BTreeSet::new(), BTreeSet::new()));
-            let sources = item.citations.iter().map(|c| c.source.clone());
+            let sources: Vec<String> = item.citations.iter().map(|c| c.source.clone()).collect();
             match item.stance {
                 "claims_removal_or_restriction" => entry.1.extend(sources),
                 "claims_available_or_active" => entry.2.extend(sources),
+                "mixed_claim" => {
+                    entry.1.extend(sources.iter().cloned());
+                    entry.2.extend(sources);
+                }
                 _ => {}
             }
         }

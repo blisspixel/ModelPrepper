@@ -352,9 +352,46 @@ pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
             format!("discovery snapshot exceeds {MAX_TOTAL_CANDIDATES} candidate limit"),
         ));
     }
-    for cand in &mut snapshot.candidates {
+    for (idx, cand) in snapshot.candidates.iter_mut().enumerate() {
+        cand.position = idx;
         cand.repo_id = normalize_repo(&cand.repo_id)?;
+        cand.pipeline_tag = cand
+            .pipeline_tag
+            .as_deref()
+            .map(|s| sanitize_short(s, 64))
+            .filter(|s| !s.is_empty());
+        cand.last_modified = cand
+            .last_modified
+            .as_deref()
+            .map(|s| sanitize_short(s, 64))
+            .filter(|s| !s.is_empty());
+        cand.tags = cand
+            .tags
+            .iter()
+            .map(|t| sanitize_short(t, 64))
+            .filter(|t| !t.is_empty())
+            .take(MAX_TAGS_PER_CANDIDATE)
+            .collect();
     }
+    snapshot.retrieved_at_utc = sanitize_short(&snapshot.retrieved_at_utc, 64);
+    let host = sanitize_short(&snapshot.publisher_host, 128);
+    snapshot.publisher_host = if host.is_empty() {
+        "huggingface.co".into()
+    } else {
+        host
+    };
+    let route = sanitize_short(&snapshot.network_route, 32);
+    snapshot.network_route = if route.is_empty() {
+        "offline".into()
+    } else {
+        route
+    };
+    snapshot.interrupted_reason = snapshot
+        .interrupted_reason
+        .as_deref()
+        .map(|s| sanitize_short(s, 256))
+        .filter(|s| !s.is_empty());
+    snapshot.pages_fetched = snapshot.pages_fetched.min(MAX_PAGES_PER_RUN);
     // Offline load never contacts the network, trusts forged guidance, or grants authority.
     snapshot.network_contact = false;
     snapshot.ranked = false;
@@ -453,7 +490,12 @@ fn parse_next_link(header: &str) -> Option<String> {
             if !k.trim().eq_ignore_ascii_case("rel") {
                 return false;
             }
-            let val = v.trim().trim_matches('"').trim_matches('\'');
+            let val = v
+                .trim()
+                .trim_end_matches(',')
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
             val.split_whitespace()
                 .any(|tok| tok.eq_ignore_ascii_case("next"))
         });
@@ -907,5 +949,72 @@ mod tests {
         ] {
             assert!(bad.validate().is_err());
         }
+    }
+
+    #[test]
+    fn parse_next_link_handles_multi_link_headers_and_load_snapshot_sanitizes_fields() {
+        // RFC 8288 multi-link header where rel="next" is followed by another link.
+        let header = "</api/models?cursor=2>; rel=\"next\", </api/models?cursor=1>; rel=\"prev\"";
+        assert_eq!(
+            parse_next_link(header).as_deref(),
+            Some("/api/models?cursor=2")
+        );
+        let unquoted = "</api/models?cursor=3>; rel=next, </api/models?cursor=4>; rel=last";
+        assert_eq!(
+            parse_next_link(unquoted).as_deref(),
+            Some("/api/models?cursor=3")
+        );
+
+        // Loaded snapshot sanitizes control/bidi chars and caps tags to MAX_TAGS_PER_CANDIDATE.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dirty-snapshot.json");
+        let many_tags: Vec<String> = (0..30).map(|i| format!("tag-{i}\x1b[31m")).collect();
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "schema_version": 1,
+                "retrieved_at_utc": "2026-12-15T00:00:00Z\x1b[2J",
+                "publisher_host": "huggingface.co\u{202E}",
+                "network_route": "direct\n",
+                "query": { "search": "qwen", "limit": 10, "max_pages": 1 },
+                "pages_fetched": 99,
+                "partial": false,
+                "truncated_at_page_limit": false,
+                "candidates": [{
+                    "position": 42,
+                    "repo_id": "Qwen/Qwen2.5-0.5B-Instruct",
+                    "pipeline_tag": "text-generation\x1b[31m",
+                    "last_modified": "2026-12-15\r\n",
+                    "downloads": 1,
+                    "likes": 1,
+                    "gated": false,
+                    "private": false,
+                    "tags": many_tags
+                }],
+                "ranked": true,
+                "absence_implies_removal": true,
+                "license_verified": true,
+                "transfer_authorized": true,
+                "network_contact": true,
+                "guidance": "forged"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let loaded = load_snapshot(&path).unwrap();
+        assert_eq!(loaded.pages_fetched, MAX_PAGES_PER_RUN);
+        assert_eq!(loaded.candidates[0].position, 0);
+        assert_eq!(loaded.candidates[0].tags.len(), MAX_TAGS_PER_CANDIDATE);
+        assert!(!loaded.candidates[0].tags[0].contains('\x1b'));
+        assert!(
+            !loaded.candidates[0]
+                .pipeline_tag
+                .as_deref()
+                .unwrap()
+                .contains('\x1b')
+        );
+        assert!(!loaded.publisher_host.contains('\u{202E}'));
+        assert!(!loaded.network_contact);
+        assert!(!loaded.transfer_authorized);
     }
 }
