@@ -113,7 +113,7 @@ pub(super) fn result(
     if report.status != "rebuilt" {
         warning(
             ui,
-            "Some files or locations need attention. Keep every copy. Check the listed problems before retrying a scan with the CLI.",
+            "Some files or locations need attention. Keep every copy. Reconnect any missing disks and check the listed problems before scanning again.",
         );
     }
     for (name, items) in [

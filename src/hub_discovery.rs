@@ -48,6 +48,20 @@ pub struct DiscoveryQuery {
 
 impl DiscoveryQuery {
     pub fn validate(&self) -> Result<()> {
+        for term in [&self.search, &self.author, &self.filter]
+            .into_iter()
+            .flatten()
+        {
+            if term.len() > 120
+                || sanitize_short(term, 120) != term.trim()
+                || term.chars().any(char::is_control)
+            {
+                return Err(Error::new(
+                    "invalid_discovery_query",
+                    "use short search terms without control or direction codes",
+                ));
+            }
+        }
         let has_term = self.search.as_deref().is_some_and(|s| !s.trim().is_empty())
             || self.author.as_deref().is_some_and(|s| !s.trim().is_empty())
             || self.filter.as_deref().is_some_and(|s| !s.trim().is_empty());
@@ -551,6 +565,10 @@ fn current_utc_timestamp() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
+    utc_timestamp(secs)
+}
+
+pub(crate) fn utc_timestamp(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let hour = rem / 3_600;
@@ -676,6 +694,11 @@ mod tests {
         assert!(save_snapshot(&path, &snap).is_err());
 
         let loaded = load_snapshot(&path).unwrap();
+        for term in ["abc\u{202e}", "abc\n", &format!("abc{}", " ".repeat(120))] {
+            let mut query = loaded.query.clone();
+            query.search = Some(term.into());
+            assert!(query.validate().is_err());
+        }
         assert!(!loaded.network_contact);
         assert_eq!(loaded.candidates.len(), 3);
 
@@ -1002,6 +1025,11 @@ mod tests {
         )
         .unwrap();
         let loaded = load_snapshot(&path).unwrap();
+        for term in ["abc\u{202e}", "abc\n", &format!("abc{}", " ".repeat(120))] {
+            let mut query = loaded.query.clone();
+            query.search = Some(term.into());
+            assert!(query.validate().is_err());
+        }
         assert_eq!(loaded.pages_fetched, MAX_PAGES_PER_RUN);
         assert_eq!(loaded.candidates[0].position, 0);
         assert_eq!(loaded.candidates[0].tags.len(), MAX_TAGS_PER_CANDIDATE);

@@ -877,3 +877,78 @@ fn add_screen_shows_starter_models_and_retention_dry_run_renders_offline() {
         .is_err()
     );
 }
+
+#[test]
+fn compact_empty_library_offers_preview_before_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("vault.toml");
+    vault::setup(
+        &path,
+        Some(&root.join("store")),
+        Some("5MB"),
+        Some("1MB"),
+        true,
+    )
+    .unwrap();
+    let ctx = Context::default();
+    install(&ctx);
+    let mut app = Desktop::new(false);
+    app.in_vault = true;
+    app.navigate(Page::Report(Box::new(
+        engine::run(&path, Job::Open, |_, _| true).unwrap(),
+    )));
+    let labels = frame(&mut app, &ctx, 360.);
+    let pos = |label| {
+        labels
+            .iter()
+            .position(|s| s == label)
+            .unwrap_or_else(|| panic!("{label} missing in {labels:?}"))
+    };
+    assert!(pos("Preview a model") < pos("STORAGE"));
+}
+
+#[test]
+fn error_guidance_keeps_codes_in_details() {
+    for (code, hint) in [
+        ("input_read_failed", "permissions"),
+        ("writer_busy", "Wait"),
+        ("volume_unavailable", "Reconnect"),
+        ("source_unavailable", "connection"),
+        ("unknown", "details"),
+    ] {
+        let message = format!("{code}: C:\\vault (os error 2)");
+        let advice = error_advice(&message);
+        assert!(advice.contains(hint) && !advice.contains(code) && !advice.contains("os error"));
+    }
+}
+
+#[test]
+fn close_requests_prompt_only_while_a_worker_is_active() {
+    for kind in ["idle", "verify", "fetch"] {
+        let mut app = Desktop::new(false);
+        let (_send, receive) = mpsc::sync_channel(1);
+        if kind != "idle" {
+            app.pending = Some(Pending {
+                receive,
+                label: kind,
+                download: (kind == "fetch").then(|| ("example/model".into(), Default::default())),
+            });
+        }
+        let ctx = Context::default();
+        let mut input = RawInput::default();
+        input
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(ViewportEvent::Close);
+        let output = ctx.run_ui(input, |ui| app.poll(ui.ctx()));
+        let blocked = output.viewport_output[&ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, ViewportCommand::CancelClose));
+        assert_eq!(blocked, kind != "idle");
+        assert_eq!(app.closing == Closing::Ask, blocked);
+    }
+}

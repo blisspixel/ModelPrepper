@@ -31,6 +31,7 @@ pub struct Settings {
 struct SchedulePreview {
     expanded: bool,
     binary: String,
+    remembered: Option<bool>,
     report: Option<ScheduleReport>,
     status: Option<ScheduleStatus>,
 }
@@ -147,7 +148,10 @@ pub fn load(path: &Path) -> Result<Box<Settings>> {
         snapshot,
         fields,
         edit: RefCell::new(None),
-        schedule: RefCell::default(),
+        schedule: RefCell::new(SchedulePreview {
+            binary: crate::appearance::suggested_cli().unwrap_or_default(),
+            ..Default::default()
+        }),
         receipt: None,
     }))
 }
@@ -162,6 +166,7 @@ pub fn preview(path: &Path, binary: &Path) -> Result<Box<Settings>> {
     *settings.schedule.get_mut() = SchedulePreview {
         expanded: true,
         binary: binary.display().to_string(),
+        remembered: None,
         report: Some(report),
         status: None,
     };
@@ -178,6 +183,7 @@ pub fn check_schedule(path: &Path, binary: &Path) -> Result<Box<Settings>> {
     *settings.schedule.get_mut() = SchedulePreview {
         expanded: true,
         binary: binary.display().to_string(),
+        remembered: None,
         report: None,
         status: Some(status),
     };
@@ -205,14 +211,32 @@ fn schedule_panel(ui: &mut Ui, panel: &mut SchedulePreview, submit: &mut Option<
             Pick::Binary,
         );
         if panel.binary != before {
+            panel.remembered = None;
             panel.report = None;
             panel.status = None;
         }
         let binary = Path::new(&panel.binary);
+        if panel.binary.is_empty() {
+            note(
+                ui,
+                "Choose the separately installed CLI to preview a schedule or check a timer. The desktop archive does not include it.",
+            );
+        }
         if !panel.binary.is_empty() && !binary.is_absolute() {
             warning(ui, "Choose the CLI executable or enter its full path.");
         }
         ui.add_enabled_ui(binary.is_absolute(), |ui| {
+            if ui.button("Remember CLI path").clicked() {
+                panel.remembered = Some(crate::appearance::remember_cli(&panel.binary));
+            }
+            match panel.remembered {
+                Some(true) => note(ui, "CLI path saved on this computer."),
+                Some(false) => warning(
+                    ui,
+                    "Could not save this path. Choose the CLI again next time.",
+                ),
+                None => {}
+            }
             ui.horizontal_wrapped(|ui| {
                 if action(ui, "Preview schedule") {
                     *submit = Some(Job::PreviewSchedule(binary.to_path_buf()));
@@ -506,7 +530,7 @@ pub(crate) fn language_section(
         note(
             ui,
             &format!(
-                "Active: {} ({})  /  {} compiled offline languages. Commands and JSON keys stay in English.",
+                "Active: {} ({})  /  {} languages. Only the Add model and recovery locator notices change. App controls stay in English.",
                 report.active.native_name,
                 report.active.tag,
                 report.locales.len()
@@ -556,6 +580,11 @@ pub(crate) fn language_section(
 }
 
 pub(crate) fn guide_section(ui: &mut Ui) {
+    ui.collapsing("About ModelPrepper", |ui| {
+        ui.label(concat!("Desktop preview ", env!("CARGO_PKG_VERSION"), " (MIT license)"));
+        note(ui, "For an update, download the desktop archive for your platform and verify its checksums and provenance before replacing the app. Back up your catalog first.");
+        ui.label("https://github.com/blisspixel/ModelPrepper/releases");
+    });
     ui.add_space(6.);
     ui.collapsing("Shortcuts, glossary & CLI companion", |ui| {
         card(ui, |ui| {

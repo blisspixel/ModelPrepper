@@ -6,19 +6,19 @@ Read [first steps](start.md) in your language. Open `START-HERE.txt` next to the
 
 ## Download the preview
 
-Choose a desktop archive from [v0.16.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.16.0). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.17.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.17.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.16.0/modelprepper-v0.16.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.16.0/modelprepper-v0.16.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.16.0/modelprepper-v0.16.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.16.0/modelprepper-v0.16.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.17.0/modelprepper-v0.17.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.17.0/modelprepper-v0.17.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.17.0/modelprepper-v0.17.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.17.0/modelprepper-v0.17.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
 These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and [build from source](#run-from-a-checkout) if needed. Linux requires a graphical session and OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.16.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.17.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -36,6 +36,30 @@ The desktop config field uses the [CLI defaults](getting-started.md#configure-an
 
 Choose **System**, **Light** or **Dark** at the bottom of the sidebar or in the top menu on a narrow window. System follows the theme reported by the desktop and uses light when unavailable. An explicit selection saves just the display preference in `desktop-appearance` in the standard per-user ModelPrepper configuration directory. It stays separate from the vault, including when using a custom configuration.
 
+## Screenshots
+
+These Linux examples use small local files. Choose an image for a larger view.
+
+| Create a vault | Keep tools offline | Verify files |
+| --- | --- | --- |
+| [![Choose storage](assets/desktop-setup.png)](assets/desktop-setup.png) | [![Review a local tool folder](assets/desktop-tools.png)](assets/desktop-tools.png) | [![Check saved files](assets/desktop-verify.png)](assets/desktop-verify.png) |
+
+## Find and protect a model
+
+- In **Add model**, choose a dated starter to fill in the form. Offline fit estimates use local hardware information. Test the actual model with your runtime before relying on it.
+- **Search Hugging Face** sends your keyword or tag to the publisher for one page of up to 20 candidates. **Open snapshot offline** reads a local schema 1 result instead. A missing entry proves nothing about availability. Preview a candidate and request a separate source review before approval.
+- **Read local model news feed** opens one RSS, Atom or JSON Feed file up to 1 MiB. Check conflicting claims with the publisher. Headlines cannot authorize a transfer.
+- In **Library**, use **Pin (protect)** to keep a revision protected or **Unpin** to lift that explicit pin. The retention preview shows how a policy would treat your copies and deletes nothing.
+- **Linked tools** lets you choose a saved model and tool set, add a note and record the link. Verify the files separately. A saved link or even a successful integrity check cannot demonstrate offline use.
+
+## Shortcuts and notices
+
+With a vault open and no text field active, press Ctrl (Cmd on macOS) plus 1 for Library, 2 for Add model, 3 for Saved reviews, 4 for Source events or 5 for Settings. Ctrl/Cmd+R refreshes supported local views. Escape backs out of a review decision or local folder confirmation. Settings includes a glossary and commands you can copy.
+
+**Language (offline catalog)** remembers a choice among 50 languages for two notices, on Add model and **Verify offline recovery locator**. Controls stay in English. The locator check reads local JSON without contacting a mirror or granting approval. **About ModelPrepper** shows the desktop version and manual update guidance.
+
+If you close the window during a job, keep working or wait for the job to finish. A download can pause and close at a checkpoint. Resume from the same approved review. If a job fails, expand **Details** and remove private paths before sharing diagnostic text.
+
 ## First run
 
 If the default configuration already exists, the app starts on **Open existing** and waits for you to choose **Open library**. Use **Browse...** or type the full path. The native picker fills in the field only. A Linux desktop without a working file chooser can use the text fields.
@@ -44,7 +68,7 @@ If the default configuration already exists, the app starts on **Open existing**
 2. **Preview storage** checks the disk offline. Verify the destination, configuration file, staging location, reserve and limits. **Create empty vault** uses those amounts. If the disk changes, preview again.
 3. **Open existing** opens a local configuration you trust. [Back up an older catalog](installation.md#before-upgrading) first. Opening it can upgrade the schema. If another writer is busy, wait for it to finish and retry.
 4. **Library** refreshes the local catalog and disk status. Choose a recorded copy and **Verify files on this disk** to hash its files. A match checks the recorded identities. An imported baseline provides local consistency only. No verification here runs a model.
-5. **Add model** accepts a public Hugging Face model page or repository name, version and optional GGUF path. **Preview offline** shows where the files would go. Only **Contact Hugging Face and save review** requests metadata and evidence. Inspect the pinned result in **Saved reviews**.
+5. **Add model** accepts a public Hugging Face model page or repository name, version and optional GGUF path. **Preview offline** shows where the files would go. **Contact Hugging Face and save review** requests metadata and evidence for the selection. Inspect the pinned result in **Saved reviews**.
 
 ## Library and source events
 
@@ -76,9 +100,9 @@ Use **Settings** to change the storage limit per disk, free-space reserve, weekl
 
 ![Editing storage and check preferences in a local Linux vault](assets/desktop-settings.png)
 
-Choose **Show schedule preview** and select the installed CLI executable. **Preview schedule** shows the proposed calendar, watch count, UTC download hours and timing advice. Expand **Paths and proposed files** to check the exact locations. The preview checks the file path without executing or authenticating the binary. Use a trusted CLI of the same version for installation.
+Choose **Show schedule preview** and check the proposed path from the standard installer location, or select the installed CLI executable. **Remember CLI path** saves your choice locally in `desktop-cli`. **Preview schedule** shows the proposed calendar, watch count, UTC download hours and timing advice. Expand **Paths and proposed files** to check the exact locations. The preview checks the file path without executing or authenticating the binary. Use a trusted CLI of the same version for installation.
 
-The Library shows the configured frequency and how many watches are in the configuration. It does not inspect a live scheduler. Use the separate CLI to [preview, install or remove the scheduled check](getting-started.md#check-timer). Reinstall after changing frequency. An installed job can run while the window is closed. A foreground desktop download still needs the window to stay open.
+Select **Check host timer** in Settings to compare the host schedule with the saved configuration without changing it. The Library shows the configured frequency and how many watches are in the configuration. It does not inspect a live scheduler. Use the separate CLI to [preview, install or remove the scheduled check](getting-started.md#check-timer). Reinstall after changing frequency. An installed job can run while the window is closed. A foreground desktop download still needs the window to stay open.
 
 ## Keep the reviewed files
 

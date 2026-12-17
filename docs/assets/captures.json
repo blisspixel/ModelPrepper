@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-16T00:51:04+00:00",
+  "captured_at": "2026-12-17T15:31:02+00:00",
   "platform": "Linux",
-  "version": "modelprepper 0.16.0",
-  "source_digest": "e93b889fdfc54f8a568ca1045b9adb1946a8c7006681864edd48ab9ad35daea0",
+  "version": "modelprepper 0.17.0",
+  "source_digest": "4292b9ba456e3315b35857994e8b4b3f8e01b4f25b1e7806308370136b64d13c",
   "captures": [
     {
       "command": "modelprepper --help",
@@ -16,22 +16,22 @@
       "command": "modelprepper setup --root vault --config config.toml --reserve 1GB --budget 1GB",
       "output": "cli-setup.txt",
       "image": "cli-setup.png",
-      "output_sha256": "4cf2be7792a1dcf0ca6e7152117d8a60871c2f6a44994734c447a7beed6a0f98",
-      "image_sha256": "b2d04e8183a341c048b6952940adf1a5a3f38927571b1d6df5b2a4a92f26894a"
+      "output_sha256": "41d2862a31293c400e629baf4ff9908e306643a9a861a4854eebc31449310eb3",
+      "image_sha256": "76b0e2ecdf3b893a60e16723f8b4cc340a28e29da27f06fd315e19e9961e6c78"
     },
     {
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "9658e20c73d50e688e835295fb14287c98a49f2a24a4562b59c82248ebd549a7",
-      "image_sha256": "3a90e4a8d38a59d3908b364401e4b917e2981c90328e9efc17777b7d1be15b0f"
+      "output_sha256": "2a8d40fac67b1218d911f3ec8c6ccf9bf2d04ca1edef1ce446339b43b90f7d19",
+      "image_sha256": "e64230c36ebe68e4a3ca010c237bdea6d2ffd728a35663dfb143d32d8fd4a6f2"
     },
     {
       "command": "modelprepper add Qwen/Qwen2.5-0.5B-Instruct --config config.toml",
       "output": "cli-add.txt",
       "image": "cli-add.png",
-      "output_sha256": "dd827dca33a48ea1965ce52573ed9b5ba13e0fd5cbd41de10b3ba78a001bbb2e",
-      "image_sha256": "ac317d39981db167e986584913c6052b695d5480dce089f0fec930de72f2fbb2"
+      "output_sha256": "7d23fae12555f82979af2de5ba90f03f96890d5e63ece445a34e5a81592365f9",
+      "image_sha256": "42910b96e6deb94022d78ff3ae4cc40f6ebda77d17e6e65de27e42396dc2167b"
     }
   ]
 }

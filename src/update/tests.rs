@@ -1045,3 +1045,37 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
         );
     }
 }
+
+#[test]
+fn release_rate_limit_distinguishes_denials_and_only_displays_numeric_headers() {
+    for (status, headers, code, hint) in [
+        (
+            403,
+            "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1704067200\r\n",
+            "release_rate_limited",
+            "2024-01-01T00:00:00Z",
+        ),
+        (
+            429,
+            "Retry-After: 120\r\n",
+            "release_rate_limited",
+            "120 seconds",
+        ),
+        (
+            403,
+            "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: forged\r\n",
+            "release_rate_limited",
+            "minute",
+        ),
+        (403, "", "release_unavailable", "HTTP 403"),
+    ] {
+        let server = Server::new(vec![response(status, headers, b"forged")]);
+        let base = Url::parse(&server.origin).unwrap();
+        let http = ReleaseHttp::fixture(&server.origin, "0.1.0");
+        let error = fetch_release(&base, &http, None).unwrap_err();
+        assert_eq!(error.code, code);
+        assert!(error.message.contains(hint));
+        assert!(!error.message.contains("forged"));
+        server.finish();
+    }
+}

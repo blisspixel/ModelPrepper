@@ -61,6 +61,43 @@ fn main() -> eframe::Result {
 
 type ResultMessage = Result<Report, String>;
 
+#[derive(Default, PartialEq, Debug)]
+enum Closing {
+    #[default]
+    Open,
+    Ask,
+    Wait,
+}
+
+fn error_advice(error: &str) -> &str {
+    match error.split_once(": ").map(|(code, _)| code) {
+        Some("input_read_failed" | "snapshot_unreadable") => {
+            "Could not read the file. Check its location and permissions or browse to select it again."
+        }
+        Some("writer_busy" | "backup_busy") => {
+            "Another operation is using the vault. Wait for it to finish, then try again."
+        }
+        Some("volume_unavailable") => {
+            "The storage disk is unavailable. Reconnect the original disk and try again."
+        }
+        Some(
+            "source_unavailable" | "source_read_failed" | "source_status" | "source_request_failed",
+        ) => {
+            "Could not reach the publisher or read its response. Check your connection and network settings before trying again."
+        }
+        Some("settings_saved") => {
+            "The setting was saved. Reopen Settings to see the current values."
+        }
+        Some("insufficient_space" | "storage_ceiling_reached") => {
+            "There is too little usable space. Check free space and storage limits in Settings."
+        }
+        Some(_) => {
+            "The operation did not finish as expected. Check the details and refresh the current view before retrying."
+        }
+        None => error,
+    }
+}
+
 struct Pending {
     receive: mpsc::Receiver<ResultMessage>,
     label: &'static str,
@@ -122,6 +159,7 @@ struct Desktop {
     in_vault: bool,
     page: Page,
     pending: Option<Pending>,
+    closing: Closing,
     error: Option<String>,
     scroll_id: u64,
     smoke: bool,
@@ -221,7 +259,7 @@ impl Desktop {
                 });
                 self.scroll_id += 1;
             }
-            Err(err) => self.error = Some(err.to_string()),
+            Err(err) => self.error = Some(format!("worker_failed: {err}")),
         }
     }
 
@@ -229,6 +267,9 @@ impl Desktop {
         let Some(pending) = &self.pending else { return };
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if self.closing != Closing::Wait {
+                self.closing = Closing::Ask;
+            }
         }
         let outcome = match pending.receive.try_recv() {
             Ok(value) => value,
@@ -241,6 +282,11 @@ impl Desktop {
             }
         };
         self.pending = None;
+        if std::mem::take(&mut self.closing) == Closing::Wait
+            && (outcome.is_ok() || matches!(&outcome, Err(e) if e.starts_with("transfer_paused: ")))
+        {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         match outcome {
             Ok(Report::Review(review)) if matches!(&self.page,Page::RetryLocal(id) if id == &review.plan_id) =>
             {
@@ -398,10 +444,35 @@ impl Desktop {
                                     if let Some((model, progress)) = &pending.download {
                                         progress.show(ui, model);
                                     }
-                                    note(ui, "Keep this window open until the operation finishes.");
+                                    match self.closing {
+                                        Closing::Ask => {
+                                            card(ui, |ui| {
+                                                ui.strong("An operation is still running");
+                                                ui.label(pending.label);
+                                                if ui.button("Keep working").clicked() {
+                                                    self.closing = Closing::Open;
+                                                }
+                                                if let Some((_, progress)) = &pending.download {
+                                                    note(ui, "Staged files and checkpoints are kept. Choose Download on the same approved review to resume. A copy already being sealed will finish.");
+                                                    if ui.button("Pause at next checkpoint and close").clicked() {
+                                                        progress.pause();
+                                                        self.closing = Closing::Wait;
+                                                    }
+                                                } else {
+                                                    note(ui, "Wait for this operation to finish so files are left in a consistent state.");
+                                                    if ui.button("Close when finished").clicked() {
+                                                        self.closing = Closing::Wait;
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        Closing::Wait => note(ui, "The window will close when the worker stops safely."),
+                                        Closing::Open => note(ui, "Keep this window open until the operation finishes."),
+                                    }
                                 }
                                 if let Some(error) = &self.error {
-                                    warning(ui, error);
+                                    warning(ui, error_advice(error));
+                                    ui.collapsing("Details", |ui| { ui.add(Label::new(error).selectable(true)); if ui.button("Copy details").clicked() { ui.ctx().copy_text(error.clone()); } });
                                     if matches!(self.page, Page::Report(_)) {
                                         note(
                                             ui,
@@ -421,14 +492,16 @@ impl Desktop {
         }
     }
     fn content(&mut self, ui: &mut Ui) -> Option<Job> {
+        let escape =
+            ui.input(|i| i.key_pressed(Key::Escape)) && !ui.ctx().egui_wants_keyboard_input();
         let mut submit = None;
         let mut go = None;
         match &mut self.page {
             Page::Confirm(review, op) => {
-                if ui.button("Back to review").clicked() {
+                if escape || ui.button("Back to review").clicked() {
                     go = Some(Proceed::Back);
                 }
-                if details::confirm(ui, review, *op) {
+                if !escape && details::confirm(ui, review, *op) {
                     go = Some(Proceed::Apply);
                 }
             }
@@ -450,10 +523,10 @@ impl Desktop {
             Page::Disk(id) => pages::disk(ui, id, &mut self.forms, &mut submit),
             Page::Backup(id) => pages::backup(ui, id, &mut self.forms.backup, &mut submit),
             Page::Local(review) => {
-                if ui.button("Back to review").clicked() {
+                if escape || ui.button("Back to review").clicked() {
                     go = Some(Proceed::ReturnLocal);
                 }
-                if local::start(ui, review, &mut self.forms.local) {
+                if !escape && local::start(ui, review, &mut self.forms.local) {
                     go = Some(Proceed::CheckLocal);
                 }
             }
@@ -466,6 +539,23 @@ impl Desktop {
             Page::Restore(input) => restore::form(ui, input, &mut submit),
             Page::Start => self.start(ui, &mut submit),
             Page::Add => self.add(ui, &mut submit),
+            Page::Report(report) if escape && matches!(report.as_ref(), Report::Local(_)) => {
+                go = Some(Proceed::Local)
+            }
+            Page::Report(report)
+                if escape && matches!(report.as_ref(), Report::Setup(_) | Report::Recovery(_)) =>
+            {
+                go = Some(Proceed::Edit)
+            }
+            Page::Report(report)
+                if escape
+                    && matches!(
+                        report.as_ref(),
+                        Report::ReplicaOptions(_) | Report::Volume(_)
+                    ) =>
+            {
+                submit = Some(Job::Open)
+            }
             Page::Report(report) => report_page(ui, report, &mut submit, &mut go, &mut self.forms),
         }
         if let Some(next) = go {
@@ -754,7 +844,7 @@ fn report_page(
                         row(ui, "Revision", &item.resolved_revision);
                         row(ui, "Plan", &item.plan_id);
                         row(ui, "Selected files", &bytes(item.payload_bytes));
-                        row(ui, "Decision", &format!("{:?}", item.decision));
+                        row(ui, "Decision", details::decision_label(item.decision));
                         if ui.button("Inspect review").clicked() {
                             *submit = Some(Job::Show(item.plan_id.clone()));
                         }
@@ -966,7 +1056,7 @@ fn report_page(
                     ui.separator();
                     note(
                         ui,
-                        "No model plans are linked to tool archives yet. Save a tool set first, then record a link here or via `modelprepper link-tools`.",
+                        "No model plans are linked to tool archives yet. Save a tool set first, then choose the saved model and tool set here.",
                     );
                 } else {
                     details::pages(ui, "Linked sets", &report.links, |ui, link| {

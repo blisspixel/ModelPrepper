@@ -477,8 +477,13 @@ pub(super) fn library(
             });
         });
     } else {
-        storage(ui, status, submit, go);
-        copies(ui, status, submit, go, filter);
+        if status.preserved.is_empty() && status.replicas.is_empty() {
+            copies(ui, status, submit, go, filter);
+            storage(ui, status, submit, go);
+        } else {
+            storage(ui, status, submit, go);
+            copies(ui, status, submit, go, filter);
+        }
         schedule(ui, status);
     }
 
@@ -1022,7 +1027,7 @@ pub(super) fn events(ui: &mut Ui, status: &vault::Status, submit: &mut Option<Jo
             ui.heading("No access changes recorded");
             note(
                 ui,
-                "This does not confirm availability. Use the CLI watch command to check configured sources.",
+                "These are saved reports. A new source check is needed to confirm current availability.",
             );
         });
     }

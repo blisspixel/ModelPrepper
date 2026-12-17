@@ -1,4 +1,4 @@
-//! Only the display preference belongs here. Never persist vault paths or UI state.
+//! Store local preferences separately from vault paths and catalog state.
 use eframe::egui::{Button, ComboBox, Context, RichText, ThemePreference, Ui, vec2};
 use std::{
     fs,
@@ -28,6 +28,62 @@ fn config_dir() -> Option<PathBuf> {
             .join("modelprepper")
     };
     Some(base)
+}
+
+fn read_cli(path: &Path) -> io::Result<String> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > 4096 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let value = fs::read_to_string(path)?;
+    let binary = value
+        .strip_prefix("cli-v1\n")
+        .ok_or(io::ErrorKind::InvalidData)?;
+    if !Path::new(binary).is_absolute() || binary.chars().any(char::is_control) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(binary.into())
+}
+
+fn save_cli(path: &Path, binary: &str) -> io::Result<()> {
+    if !Path::new(binary).is_absolute()
+        || binary.len() > 4089
+        || binary.chars().any(char::is_control)
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    let replace = match read_cli(path) {
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    write!(tmp, "cli-v1\n{binary}")?;
+    tmp.as_file().sync_all()?;
+    if replace {
+        tmp.persist(path)?;
+    } else {
+        tmp.persist_noclobber(path)?;
+    }
+    Ok(())
+}
+
+pub fn remember_cli(binary: &str) -> bool {
+    config_dir().is_some_and(|dir| save_cli(&dir.join("desktop-cli"), binary).is_ok())
+}
+
+pub fn suggested_cli() -> Option<String> {
+    if let Some(saved) = config_dir().and_then(|dir| read_cli(&dir.join("desktop-cli")).ok()) {
+        return Some(saved);
+    }
+    let path = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("ModelPrepper/bin/modelprepper.exe")
+    } else {
+        PathBuf::from(std::env::var_os("HOME")?).join(".local/bin/modelprepper")
+    };
+    (path.is_absolute() && path.is_file()).then(|| path.to_str().map(str::to_owned))?
 }
 
 fn location() -> Option<PathBuf> {
@@ -196,6 +252,19 @@ impl Appearance {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cli_path_round_trips_without_replacing_other_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop-cli");
+        let binary = dir.path().join("my cli");
+        let text = binary.to_str().unwrap();
+        save_cli(&path, text).unwrap();
+        assert_eq!(read_cli(&path).unwrap(), text);
+        assert!(save_cli(&path, "relative").is_err());
+        fs::write(&path, "unrelated").unwrap();
+        assert!(save_cli(&path, text).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "unrelated");
+    }
     use super::*;
     #[test]
     fn preference_round_trips_without_overwriting_unrelated_files() {

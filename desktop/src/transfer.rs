@@ -31,7 +31,7 @@ impl Progress {
         true
     }
 
-    fn pause(&self) {
+    pub(super) fn pause(&self) {
         let mut state = self.lock();
         if !state.sealing {
             state.pause = true;
