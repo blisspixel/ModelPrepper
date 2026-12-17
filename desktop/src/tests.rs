@@ -720,6 +720,11 @@ fn add_screen_shows_starter_models_and_retention_dry_run_renders_offline() {
     assert!(
         set_labels
             .iter()
+            .any(|s| s == "Shortcuts, glossary & CLI companion")
+    );
+    assert!(
+        set_labels
+            .iter()
             .any(|s| s == "Verify offline recovery locator")
     );
 
@@ -815,5 +820,60 @@ fn add_screen_shows_starter_models_and_retention_dry_run_renders_offline() {
         loc_labels
             .iter()
             .any(|s| s.contains("Present (third-party only"))
+    );
+
+    // Offline discovery snapshot loads into Report::Discovery without network contact.
+    let disc_path = feed_dir.path().join("hub-discovery.json");
+    std::fs::write(
+        &disc_path,
+        r#"{
+            "schema_version": 1,
+            "retrieved_at_utc": "2026-12-15T12:00:00Z",
+            "publisher_host": "huggingface.co",
+            "network_route": "direct",
+            "query": { "search": "qwen", "limit": 10, "max_pages": 1 },
+            "pages_fetched": 1,
+            "partial": false,
+            "truncated_at_page_limit": false,
+            "candidates": [{
+                "position": 0,
+                "repo_id": "Qwen/Qwen2.5-0.5B-Instruct",
+                "pipeline_tag": "text-generation",
+                "downloads": 100,
+                "likes": 10,
+                "gated": false,
+                "private": false
+            }],
+            "ranked": false,
+            "absence_implies_removal": false,
+            "license_verified": false,
+            "transfer_authorized": false,
+            "network_contact": true,
+            "guidance": "Snapshot only."
+        }"#,
+    )
+    .unwrap();
+    let Report::Discovery(snap) = run(Job::LoadDiscoverySnapshot { path: disc_path }).unwrap()
+    else {
+        panic!()
+    };
+    assert!(!snap.network_contact);
+    assert!(!snap.transfer_authorized);
+    app.navigate(Page::Report(Box::new(Report::Discovery(snap))));
+    let disc_labels = frame(&mut app, &ctx, 420.);
+    assert!(
+        disc_labels
+            .iter()
+            .any(|s| s == "Qwen/Qwen2.5-0.5B-Instruct")
+    );
+
+    // Invalid Job::LinkTools returns a clear error without panicking.
+    assert!(
+        run(Job::LinkTools {
+            model_plan_id: "0".repeat(64),
+            tool_plan_id: "1".repeat(64),
+            note: Some("cpu runtime".into()),
+        })
+        .is_err()
     );
 }

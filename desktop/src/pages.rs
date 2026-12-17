@@ -175,6 +175,32 @@ impl Desktop {
                         },
                     ));
                 }
+                ui.separator();
+                note(
+                    ui,
+                    "Or open a previously saved schema-1 discovery snapshot completely offline:",
+                );
+                path_input(
+                    ui,
+                    "Saved discovery snapshot",
+                    &mut f.discover_snapshot_path,
+                    "Full path to hub-discovery.json",
+                    Pick::LocatorManifest,
+                );
+                let snap_trimmed = f.discover_snapshot_path.trim();
+                let snap_abs =
+                    !snap_trimmed.is_empty() && std::path::Path::new(snap_trimmed).is_absolute();
+                if !snap_trimmed.is_empty() && !snap_abs {
+                    warning(ui, "Enter a full path or choose a file with Browse.");
+                }
+                if ui
+                    .add_enabled(snap_abs, Button::new("Open snapshot offline"))
+                    .clicked()
+                {
+                    *submit = Some(Job::LoadDiscoverySnapshot {
+                        path: std::path::PathBuf::from(snap_trimmed),
+                    });
+                }
             });
         });
         ui.add_space(6.);
@@ -759,6 +785,28 @@ pub(super) fn library(
                             row(ui, "Origin", &copy.provenance);
                             row(ui, "Revision", &copy.resolved_revision);
                             row(ui, "Plan", &copy.plan_id);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .button("Copy plan ID")
+                                    .on_hover_text(format!(
+                                        "Copy full 64-character plan ID for {}",
+                                        copy.repo_id
+                                    ))
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(copy.plan_id.clone());
+                                }
+                                if ui
+                                    .button("Copy revision")
+                                    .on_hover_text(format!(
+                                        "Copy full commit SHA for {}",
+                                        copy.repo_id
+                                    ))
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(copy.resolved_revision.clone());
+                                }
+                            });
                         });
                         if disk.is_some_and(|v| v.state == "mounted") {
                             ui.horizontal_wrapped(|ui| {

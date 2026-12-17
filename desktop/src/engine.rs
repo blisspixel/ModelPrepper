@@ -88,7 +88,15 @@ pub enum Job {
     ToolLinks {
         verify: bool,
     },
+    LinkTools {
+        model_plan_id: String,
+        tool_plan_id: String,
+        note: Option<String>,
+    },
     DiscoverHub(modelprepper::hub_discovery::DiscoveryQuery),
+    LoadDiscoverySnapshot {
+        path: PathBuf,
+    },
     NewsCheck {
         path: PathBuf,
     },
@@ -120,10 +128,20 @@ pub enum Report {
     List(vault::ProposalPage),
     Verified(vault::SealedVerification),
     Retention(Box<vault::RetentionPreviewReport>),
-    ToolLinks(Box<vault::ToolLinksReport>),
+    ToolLinks(Box<ToolLinksView>),
     Discovery(Box<modelprepper::hub_discovery::DiscoverySnapshot>),
     NewsInbox(Box<modelprepper::news::NewsInboxReport>),
     Locator(Box<modelprepper::locator::LocatorQualificationReport>),
+}
+
+pub struct ToolLinksView {
+    pub report: vault::ToolLinksReport,
+    /// `(plan_id, label)` pairs for preserved model plans.
+    pub models: Vec<(String, String)>,
+    /// `(plan_id, label)` pairs for saved local tool sets.
+    pub tools: Vec<(String, String)>,
+    /// True when produced by a successful `Job::LinkTools` write so the UI can clear the note draft.
+    pub linked: bool,
 }
 
 /// Display a saved decision alongside the current route and storage settings.
@@ -791,9 +809,16 @@ fn execute(
         }
         Job::ToolLinks { verify } => {
             let located = load()?.0;
-            vault::tool_links(&located, None, verify)
-                .map(Box::new)
-                .map(Report::ToolLinks)
+            build_tool_links_view(&located, verify, false)
+        }
+        Job::LinkTools {
+            model_plan_id,
+            tool_plan_id,
+            note,
+        } => {
+            let located = load()?.0;
+            vault::link_tools(&located, &model_plan_id, &tool_plan_id, note.as_deref())?;
+            build_tool_links_view(&located, false, true)
         }
         Job::DiscoverHub(query) => {
             let located = load()?.0;
@@ -801,6 +826,9 @@ fn execute(
                 .map(Box::new)
                 .map(Report::Discovery)
         }
+        Job::LoadDiscoverySnapshot { path } => modelprepper::hub_discovery::load_snapshot(&path)
+            .map(Box::new)
+            .map(Report::Discovery),
         Job::NewsCheck { path } => modelprepper::news::read_feed_files(&[path], 30)
             .map(Box::new)
             .map(Report::NewsInbox),
@@ -811,6 +839,32 @@ fn execute(
                 .map(Report::Locator)
         }
     }
+}
+
+fn build_tool_links_view(
+    located: &Config,
+    verify: bool,
+    linked: bool,
+) -> Result<Report, modelprepper::Error> {
+    let report = vault::tool_links(located, None, verify)?;
+    let overview = vault::overview(located)?;
+    let mut models = Vec::new();
+    let mut tools = Vec::new();
+    for copy in &overview.preserved {
+        let short: String = copy.plan_id.chars().take(12).collect();
+        let label = format!("{} ({short})", copy.repo_id);
+        if crate::restore::is_tool(&copy.repo_id, &copy.provenance) {
+            tools.push((copy.plan_id.clone(), label));
+        } else {
+            models.push((copy.plan_id.clone(), label));
+        }
+    }
+    Ok(Report::ToolLinks(Box::new(ToolLinksView {
+        report,
+        models,
+        tools,
+        linked,
+    })))
 }
 
 #[cfg(test)]

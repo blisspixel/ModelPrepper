@@ -10,7 +10,7 @@ ModelPrepper provides a native Rust desktop app and command-line tool for keepin
 
 [Agent skills](docs/agent-skills.md) can help you check backup gaps offline or research which models to keep using public sources. You choose what to save.
 
-[First steps in 58 language and script variants](docs/start.md) are available offline in each desktop archive. Translations are drafts. App controls are currently in English.
+[First steps in 58 language and script variants](docs/start.md) are available offline in each desktop archive. Translations are drafts. Settings also includes an offline 13-language catalog selector (`modelprepper languages`) for key setup, review, and recovery notices while full screen-by-screen localization and speaker review remain open.
 
 ## Why
 
