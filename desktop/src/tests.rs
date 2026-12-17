@@ -943,7 +943,8 @@ fn close_requests_prompt_only_while_a_worker_is_active() {
             .unwrap()
             .events
             .push(ViewportEvent::Close);
-        let output = ctx.run_ui(input, |ui| app.poll(ui.ctx()));
+        let mut output = ctx.run_ui(input, |ui| app.poll(ui.ctx()));
+        output.textures_delta.clear();
         let blocked = output.viewport_output[&ViewportId::ROOT]
             .commands
             .iter()
