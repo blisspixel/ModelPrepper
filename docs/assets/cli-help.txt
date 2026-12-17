@@ -17,6 +17,8 @@ Setup:
                      offline
   brief              Summarize local disk conditions, reviews and alerts without
                      model names or paths
+  explain            Preview a read-only briefing for a trusted local Ollama
+                     model
   alerts             List unresolved publisher access changes from the local
                      catalog
   settings           See every setting, or change one: settings set quota 400GB

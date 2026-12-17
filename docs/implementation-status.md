@@ -1,6 +1,6 @@
 # Implementation status
 
-This records executable behavior through the December 2026 hardening and post-v0.16 feature waves (Waves 53 through 75). It does not mark the preservation roadmap complete.
+This records executable behavior through the December 2026 hardening and post-v0.16 feature waves (Waves 53 through 77 and part of Wave 79). It does not mark the preservation roadmap complete.
 
 Opening a catalog upgrades it to schema 11. [Transfer measurements](storage.md#transfer-budget) in `status` include bytes read from failed attempts and flag unfinished attempts. The weekly ceiling still applies to reserved payload.
 
@@ -8,7 +8,7 @@ Opening a catalog upgrades it to schema 11. [Transfer measurements](storage.md#t
 
 The [desktop preview](desktop.md) has separate portable archives and builds from a separate Rust workspace. It can create and open a vault, inspect catalog entries, verify a copy, preview a model request offline, pick starter models with offline hardware fit, run bounded Hugging Face searches, read local model news feeds offline, qualify local recovery locators offline, and save or inspect source reviews. It can approve or reject a saved review, refresh a grant, download, pause at a checkpoint and resume. It can also pin/unpin protected revisions, run dry-run retention previews, inspect linked tool sets, check host timer status, check and copy an existing folder using a saved review, register an optional backup volume at first setup, create a verified replica, save a catalog snapshot, restore a catalog snapshot into a missing catalog, and rebuild a missing catalog from marked volumes. The CLI still handles schedule installation/pause/remove, moves, baseline imports and rescanning an existing catalog.
 
-[Agent skills](agent-skills.md) provide instructions for local CLI reports and public news research in an external host, and `modelprepper mcp` provides an optional read-only stdio MCP server over the same local reports. No inference provider, background feed poller or automatic agent action is built in.
+[Agent skills](agent-skills.md) provide instructions for local CLI reports and public news research in an external host, and `modelprepper mcp` provides an optional read-only stdio MCP server over the same local reports. The CLI also supports a foreground [Ollama explanation](getting-started.md#optional-ollama-explanation). Background polling and automatic agent actions remain out of scope.
 
 ## Executable features
 
@@ -18,6 +18,7 @@ The [desktop guide](desktop.md) and [workflow comparison](workflows.md) describe
 | --- | --- | --- |
 | config init/check | Exclusive config creation and strict validation. | No automatic configuration migration. |
 | brief | Local counts of saved originals, reviews, watches, alerts and history gaps with disk and reserve checks. | No publisher refresh, inference, payload verification or automatic decisions. |
+| explain | Read-only CLI preview of the outbound fields. Explicit sending targets local Ollama on loopback. | Requires a trusted server and an installed model. No loaded model is needed for ordinary operations. |
 | mcp | Optional read-only stdio MCP server (`modelprepper mcp [--config FILE]`) exposing 10 offline tools (`vault_brief`, `vault_status`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_tool_links`, `vault_retention_preview`, `starter_list`, `tool_guide`, and `catalog_languages`) with core `--json` payloads, 64 KiB request line cap, and config bound at launch. | Strictly read-only and offline: no approvals, downloads, schedule edits, settings mutations, disk rehashing, or client-supplied file paths. |
 | alerts | List open publisher access events and return a failing status on request. Library shows alerts on refresh. | No background notifications or network requests. |
 | add-volume | Register a backup disk in an initialized vault from the CLI or desktop. Preview checks the folder and warns about shared filesystems. Confirmation rechecks the selection and preserves existing approvals. | No automatic replication or proof of independent media. See [interruption handling](contracts.md#backup-disk-registration). |

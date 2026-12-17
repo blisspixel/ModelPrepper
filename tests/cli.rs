@@ -2061,3 +2061,65 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
     let json_no_once_err: serde_json::Value = serde_json::from_slice(&json_no_once.stderr).unwrap();
     assert_eq!(json_no_once_err["error"]["code"], "tui_json_requires_once");
 }
+
+#[test]
+fn explain_requires_explicit_send_and_keeps_the_local_report_on_failure() {
+    use serde_json::Value;
+    let dir = TempDir::new().unwrap();
+    let config = dir.path().join("private-config.toml");
+    fs::write(
+        &config,
+        toml::to_string(&modelprepper::Config::default_for(
+            "catalog".into(),
+            "private-models".into(),
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let path = config.to_str().unwrap();
+    assert!(binary(&["init", "--config", path]).status.success());
+    let db = dir.path().join("catalog/catalog.sqlite3");
+    let before = fs::read(&db).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let args = [
+        "explain",
+        "--config",
+        path,
+        "--ollama",
+        "example:small",
+        "--port",
+        &port,
+        "--json",
+    ];
+    let preview = binary(&args);
+    assert!(preview.status.success(), "{preview:?}");
+    let body: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(body["requests_attempted"], 0);
+    assert_eq!(body["transfer_authorized"], false);
+    assert_eq!(body["brief"]["recorded_originals"], 0);
+    assert!(!body.to_string().contains("private-"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(listener);
+    let mut send = args.to_vec();
+    send.push("--send-local");
+    let failed = binary(&send);
+    assert!(!failed.status.success());
+    let report: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["requests_attempted"], 1);
+    assert!(report["failure"].is_string());
+    assert_eq!(report["brief"]["catalog_ready"], true);
+    assert!(report["summary_untrusted"].is_null());
+    assert_eq!(before, fs::read(&db).unwrap());
+    assert!(binary(&["brief", "--config", path]).status.success());
+    assert!(
+        !binary(&["brief", "--config", path, "--send-local"])
+            .status
+            .success()
+    );
+}

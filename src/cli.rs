@@ -199,6 +199,21 @@ pub enum SetupCommand {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
     },
+    /// Preview a read-only briefing for a trusted local Ollama model.
+    Explain {
+        /// Vault configuration file.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Exact installed GGUF model name and tag, such as example:small.
+        #[arg(long, value_name = "NAME:TAG")]
+        ollama: String,
+        /// Private loopback port on 127.0.0.1. No proxy or LAN addresses.
+        #[arg(long, default_value = "11434", value_parser = clap::value_parser!(u16).range(1..))]
+        port: u16,
+        /// Send current counts and disk state to Ollama once. The server can log them.
+        #[arg(long)]
+        send_local: bool,
+    },
     /// List unresolved publisher access changes from the local catalog.
     Alerts {
         /// Vault configuration file.
@@ -1122,6 +1137,21 @@ pub(crate) fn execute_with(
             let report = crate::vault::brief(&located_config(&config)?)?;
             show(&view, &report, true, |r| {
                 crate::present::render_brief(r, view.color, view.columns)
+            })
+        }
+        Command::Setup(SetupCommand::Explain {
+            config,
+            ollama,
+            port,
+            send_local,
+        }) => {
+            let mut located = located_config(&config)?;
+            located.inspect_only = true;
+            // Finish the local inspection and release the writer lock before inference.
+            let brief = crate::vault::brief(&located)?;
+            let report = crate::ollama::explain(brief, ollama, port, send_local)?;
+            show(&view, &report, report.failure.is_none(), |r| {
+                crate::present::render_explanation(r, view.color, view.columns)
             })
         }
         Command::Setup(SetupCommand::Alerts {
