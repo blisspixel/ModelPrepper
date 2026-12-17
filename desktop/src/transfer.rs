@@ -7,6 +7,17 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Default)]
 pub struct Progress(Arc<Mutex<State>>);
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Work {
+    Verify,
+    Replica,
+    Bytes(&'static str),
+    Bundles,
+    SaveTools,
+    RestoreTools,
+    CheckTools,
+}
+
 #[derive(Clone, Copy, Default)]
 struct State {
     last: Option<(u64, u64)>,
@@ -36,6 +47,69 @@ impl Progress {
         if !state.sealing {
             state.pause = true;
         }
+    }
+
+    pub fn show_files(&self, ui: &mut Ui, work: Work) {
+        let state = *self.lock();
+        let cancellable = matches!(work, Work::Verify | Work::Replica);
+        if state.last.is_none() && !cancellable {
+            return;
+        }
+        card(ui, |ui| {
+            if let Some((done, total)) = state.last {
+                let mut phase = |labels: &[&str]| {
+                    let count = total / labels.len() as u64;
+                    let index = (done / count.max(1)).min(labels.len() as u64 - 1);
+                    row(
+                        ui,
+                        labels[index as usize],
+                        &format!("{} of {count}", done - index * count),
+                    );
+                };
+                match work {
+                    Work::Verify => phase(&["Checking files"]),
+                    Work::Replica => phase(&["Checking original files", "Preparing backup files"]),
+                    Work::Bytes(label) => {
+                        row(ui, label, &format!("{} of {}", bytes(done), bytes(total)))
+                    }
+                    Work::Bundles => phase(&["Bundles on current disk"]),
+                    Work::CheckTools => phase(&["Checking tool files"]),
+                    Work::SaveTools => phase(&["Checking tool files", "Preparing saved files"]),
+                    Work::RestoreTools => phase(&[
+                        "Checking saved files",
+                        "Restoring files",
+                        "Verifying restored files",
+                    ]),
+                }
+                ui.add(ProgressBar::new(done as f32 / total.max(1) as f32).show_percentage());
+            }
+            if !cancellable {
+                return;
+            }
+            if state.sealing {
+                note(
+                    ui,
+                    if work == Work::Replica {
+                        "Finishing and verifying the backup. Keep both disks connected."
+                    } else {
+                        "Finishing the verification report."
+                    },
+                );
+            } else if state.pause {
+                note(
+                    ui,
+                    "Stopping after the current file. Wait before disconnecting disks.",
+                );
+            } else {
+                note(
+                    ui,
+                    "Progress updates after each file. Large files may take several minutes.",
+                );
+                if ui.button("Stop after current file").clicked() {
+                    self.pause();
+                }
+            }
+        });
     }
 
     pub fn show(&self, ui: &mut Ui, model: &str) {

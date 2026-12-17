@@ -184,6 +184,16 @@ pub fn restore_catalog_snapshot(
     snapshot: &Path,
     expected_sha256: Option<&str>,
 ) -> Result<CatalogRestore> {
+    restore_catalog_snapshot_with_progress(config, snapshot, expected_sha256, |_, _| {})
+}
+
+/// Observe verification of the staged snapshot before SQLite validation and publication.
+pub fn restore_catalog_snapshot_with_progress(
+    config: &Config,
+    snapshot: &Path,
+    expected_sha256: Option<&str>,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<CatalogRestore> {
     config.validate()?;
     super::validate_locations(config)?;
     if let Some(expected) = expected_sha256 {
@@ -267,7 +277,7 @@ pub fn restore_catalog_snapshot(
         staged.reopen().map_err(io)?,
         size_bytes,
         crate::inventory::HashAlgorithm::Sha256,
-        |_| {},
+        |done| progress(done, size_bytes),
     )?;
     if let Some(expected) = expected_sha256
         && hash.sha256 != expected

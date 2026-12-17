@@ -21,6 +21,7 @@ use modelprepper::vault;
 use pages::library;
 use std::{sync::mpsc, time::Duration};
 use style::*;
+use transfer::Work;
 
 fn main() -> eframe::Result {
     // Packaging checks run without a display. GUI-subsystem builds on Windows
@@ -70,6 +71,10 @@ enum Closing {
 }
 
 fn error_advice(error: &str) -> &str {
+    if let Some(("replica_cancelled" | "verification_cancelled", message)) = error.split_once(": ")
+    {
+        return message;
+    }
     match error.split_once(": ").map(|(code, _)| code) {
         Some("input_read_failed" | "snapshot_unreadable") => {
             "Could not read the file. Check its location and permissions or browse to select it again."
@@ -102,6 +107,7 @@ struct Pending {
     receive: mpsc::Receiver<ResultMessage>,
     label: &'static str,
     download: Option<(String, transfer::Progress)>,
+    files: Option<(Work, transfer::Progress)>,
 }
 
 #[derive(Default)]
@@ -241,6 +247,22 @@ impl Desktop {
             )),
             _ => None,
         };
+        let files = match &job {
+            Job::Verify { .. } | Job::ReplicaOptions(_) => Some(Work::Verify),
+            Job::Replica(_) => Some(Work::Replica),
+            Job::CheckLocal(..) | Job::CopyLocal(_) => Some(Work::Bytes("Current file")),
+            Job::RestoreSnapshot { .. } => Some(Work::Bytes("Snapshot verification")),
+            Job::Recover(_) => Some(Work::Bundles),
+            Job::Tools {
+                confirm: Some(_), ..
+            } => Some(Work::SaveTools),
+            Job::RestoreTools {
+                confirm: Some(_), ..
+            } => Some(Work::RestoreTools),
+            Job::Tools { .. } | Job::RestoreTools { .. } => Some(Work::CheckTools),
+            _ => None,
+        }
+        .map(|work| (work, progress.clone()));
         let wake = ctx.clone();
         match std::thread::Builder::new()
             .name("vault".into())
@@ -256,6 +278,7 @@ impl Desktop {
                     receive,
                     label,
                     download,
+                    files,
                 });
                 self.scroll_id += 1;
             }
@@ -338,7 +361,7 @@ impl Desktop {
         self.poll(ui.ctx());
         let busy = self.pending.is_some();
         let mut submit = None;
-        if self.in_vault && !busy && !ui.ctx().egui_wants_keyboard_input() {
+        if self.in_vault && !busy && !ui.ctx().text_edit_focused() {
             let nav_key = ui.ctx().input(|i| {
                 if !i.modifiers.command || i.modifiers.shift || i.modifiers.alt {
                     return None;
@@ -438,12 +461,12 @@ impl Desktop {
                                 if self.appearance.unsaved {warning(ui,"Appearance changed for this session only. The local preference could not be saved.");}
                                 if let Some(pending) = &self.pending {
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.spinner();
                                         ui.label(pending.label);
                                     });
                                     if let Some((model, progress)) = &pending.download {
                                         progress.show(ui, model);
                                     }
+                                    if let Some((work, progress)) = &pending.files { progress.show_files(ui, *work); }
                                     match self.closing {
                                         Closing::Ask => {
                                             card(ui, |ui| {
@@ -482,6 +505,8 @@ impl Desktop {
                                 }
                                 if !busy && submit.is_none() {
                                     submit = self.content(ui);
+                                } else if busy {
+                                    ui.add_enabled_ui(false, |ui| { self.content(ui); });
                                 }
                                 ui.add_space(20.);
                             });
@@ -492,8 +517,7 @@ impl Desktop {
         }
     }
     fn content(&mut self, ui: &mut Ui) -> Option<Job> {
-        let escape =
-            ui.input(|i| i.key_pressed(Key::Escape)) && !ui.ctx().egui_wants_keyboard_input();
+        let escape = ui.is_enabled() && ui.input(|i| i.key_pressed(Key::Escape));
         let mut submit = None;
         let mut go = None;
         match &mut self.page {
@@ -539,6 +563,19 @@ impl Desktop {
             Page::Restore(input) => restore::form(ui, input, &mut submit),
             Page::Start => self.start(ui, &mut submit),
             Page::Add => self.add(ui, &mut submit),
+            Page::Report(report)
+                if escape && matches!(report.as_ref(), Report::ToolRestore(r) if !r.restored) =>
+            {
+                submit = Some(Job::Open)
+            }
+            Page::Report(report)
+                if escape && matches!(report.as_ref(), Report::Tools(r) if !r.saved) =>
+            {
+                go = Some(Proceed::Tools)
+            }
+            Page::Report(report) if escape && matches!(report.as_ref(), Report::Preview(_)) => {
+                go = Some(Proceed::Add)
+            }
             Page::Report(report) if escape && matches!(report.as_ref(), Report::Local(_)) => {
                 go = Some(Proceed::Local)
             }

@@ -360,7 +360,8 @@ fn a_corrupt_file_and_an_interrupted_replica_are_not_healthy() {
             &proposal.plan_id,
             "backup",
             None,
-            Some(ReplicaStop::BeforeRename)
+            Some(ReplicaStop::BeforeRename),
+            |_, _| true
         )
         .err()
         .unwrap()
@@ -386,7 +387,8 @@ fn a_corrupt_file_and_an_interrupted_replica_are_not_healthy() {
             &proposal.plan_id,
             "backup",
             None,
-            Some(ReplicaStop::BeforeCatalog)
+            Some(ReplicaStop::BeforeCatalog),
+            |_, _| true
         )
         .err()
         .unwrap()
@@ -1543,7 +1545,8 @@ fn staging_requires_the_disk_that_was_present_before_hashing() {
             destination: volume,
             vault_id: &observed.vault_id,
         };
-        let error = stage_payload_files(dir.path(), &staging, &[], b"", &disks, 0).unwrap_err();
+        let error = stage_payload_files(dir.path(), &staging, &[], b"", &disks, 0, &mut || Ok(()))
+            .unwrap_err();
         assert_eq!(error.code, "volume_unavailable");
         assert!(!staging.parent().unwrap().exists());
     }
@@ -1899,7 +1902,8 @@ fn an_adoption_recovery_bundle_keeps_terms_and_the_tokenizer_directory() {
         relative: String::new(),
         manifest: String::new(),
     };
-    let (bytes, _) = adoption_recovery_bundle(&proposal, &row, root.path(), &recorded).unwrap();
+    let (bytes, _) =
+        adoption_recovery_bundle(&proposal, &row, root.path(), &recorded, &mut || Ok(())).unwrap();
     let bundle: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(bundle["rights"]["status"], "matched");
     assert_eq!(
@@ -2496,6 +2500,7 @@ fn interrupted_restore_leaves_new_and_unrelated_files_untouched() {
             }
             Ok(())
         },
+        &mut |_, _| {},
     );
     failure(result, "tool_restore_incomplete");
     assert_eq!(fs::read(plan.destination.join("README")).unwrap(), b"notes");
@@ -2547,4 +2552,46 @@ fn restore_tools_rejects_linked_source_after_preview() {
         "unsafe_path",
     );
     assert!(!plan.destination.exists());
+}
+
+#[test]
+fn file_checkpoints_cancel_without_publishing_and_resume_verified_staging() {
+    let (_dir, config, stage) = setup();
+    let proposal = seal(&config, &stage);
+    let plan = &proposal.plan_id;
+    let mut calls = Vec::new();
+    let cancelled = verify_sealed_with_progress(&config, plan, None, |done, total| {
+        calls.push((done, total));
+        done == 0
+    });
+    assert_eq!(cancelled.err().unwrap().code, "verification_cancelled");
+    let n = calls[0].1;
+    assert!(n >= 2);
+    assert_eq!(calls, [(0, n), (1, n)]);
+    assert!(verify_sealed(&config, plan).unwrap().matched);
+    for stop in [0, n + 1, 2 * n] {
+        let mut calls = Vec::new();
+        let copy = replica_with(&config, plan, "backup", None, None, |done, total| {
+            assert_eq!(total, 2 * n);
+            calls.push(done);
+            done < stop
+        });
+        assert_eq!(copy.err().unwrap().code, "replica_cancelled");
+        assert_eq!(calls, (0..=stop).collect::<Vec<_>>());
+        assert!(!sealed_bundle_file(&config.volumes[1].path, REVISION).exists());
+        assert_eq!(count(&config, "SELECT COUNT(*) FROM replicas"), 0);
+    }
+    let mut calls = Vec::new();
+    replica_with(&config, plan, "backup", None, None, |done, total| {
+        calls.push((done, total));
+        true
+    })
+    .unwrap();
+    assert_eq!(calls.last(), Some(&(2 * n, 2 * n)));
+    assert!(
+        verify_sealed_on_volume(&config, plan, Some("backup"))
+            .unwrap()
+            .matched
+    );
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM replicas"), 1);
 }

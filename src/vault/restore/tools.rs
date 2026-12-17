@@ -73,7 +73,25 @@ pub fn restore_tools(
     parent: &Path,
     confirmation: Option<&str>,
 ) -> Result<ToolRestore> {
-    restore_with(config, plan_id, parent, confirmation, |_| Ok(()))
+    restore_tools_with_progress(config, plan_id, parent, confirmation, |_, _| {})
+}
+
+/// Observe source checks, extraction and destination checks. This never cancels a write.
+pub fn restore_tools_with_progress(
+    config: &Config,
+    plan_id: &str,
+    parent: &Path,
+    confirmation: Option<&str>,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<ToolRestore> {
+    restore_with(
+        config,
+        plan_id,
+        parent,
+        confirmation,
+        |_| Ok(()),
+        &mut progress,
+    )
 }
 
 pub(super) fn restore_with(
@@ -82,6 +100,7 @@ pub(super) fn restore_with(
     parent: &Path,
     confirmation: Option<&str>,
     before_file: impl Fn(&Path) -> Result<()>,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> Result<ToolRestore> {
     crate::validation::validate_hex(plan_id, 64)?;
     let parent = checked_parent(config, parent)?;
@@ -127,7 +146,15 @@ pub(super) fn restore_with(
         return Err(not_tools());
     }
     check_bundle_identity(&bundle, &row, &files)?;
-    let size_bytes = sweep_published(&source, &bundle.files)?;
+    let total = files.len() as u64 * if confirmation.is_some() { 3 } else { 1 };
+    progress(0, total);
+    let mut done = 0;
+    let mut tick = || {
+        done += 1;
+        progress(done, total);
+        Ok(())
+    };
+    let size_bytes = sweep_published_with(&source, &bundle.files, &mut tick)?;
     let preview = digest(
         &serde_json::to_vec(&(
             "modelprepper.restore-tools.v1",
@@ -169,7 +196,7 @@ pub(super) fn restore_with(
                 io(error)
             }
         })?;
-        let copy = || -> Result<()> {
+        let mut copy = || -> Result<()> {
             check_path(&destination)?;
             let output_id = folder_identity(&destination)?;
             adoption::sync_dir(&parent)?;
@@ -191,13 +218,14 @@ pub(super) fn restore_with(
                     reserve,
                 )?;
                 write_file(&source, &destination, file, &mut created)?;
+                tick()?;
             }
             check_output()?;
             let names = collect_payload(&destination, true, 1024)?;
             if !names.iter().eq(files.iter().map(|file| &file.path)) {
                 return Err(changed());
             }
-            sweep_published(&destination, &bundle.files)?;
+            sweep_published_with(&destination, &bundle.files, &mut tick)?;
             check_output()?;
             seal::reservation_fits(fs4::available_space(&destination).map_err(io)?, 0, reserve)
         };

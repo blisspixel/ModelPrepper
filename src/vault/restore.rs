@@ -14,7 +14,7 @@ use std::{
 use super::seal::BUNDLE_NAME;
 
 mod tools;
-pub use tools::{ToolRestore, restore_tools};
+pub use tools::{ToolRestore, restore_tools, restore_tools_with_progress};
 
 pub const PROVENANCE_LOCAL_BASELINE: &str = "local-baseline";
 pub const PROVENANCE_UNRECORDED: &str = "sealed bundle (provenance unrecorded)";
@@ -175,7 +175,7 @@ pub struct ReplicaExpectation<'a> {
 
 /// Copy one sealed revision onto another mounted volume and record it only after the hashes match.
 pub fn replica(config: &Config, plan_id: &str, volume_label: &str) -> Result<Replica> {
-    replica_with(config, plan_id, volume_label, None, None)
+    replica_with(config, plan_id, volume_label, None, None, |_, _| true)
 }
 
 /// Check the operator's confirmed vault and disks under the same writer lock
@@ -186,7 +186,25 @@ pub fn replica_for(
     volume_label: &str,
     expected: ReplicaExpectation<'_>,
 ) -> Result<Replica> {
-    replica_with(config, plan_id, volume_label, Some(expected), None)
+    replica_for_with_progress(config, plan_id, volume_label, expected, |_, _| true)
+}
+
+/// Report source and destination file checks. A stop is honored only before publication.
+pub fn replica_for_with_progress(
+    config: &Config,
+    plan_id: &str,
+    volume_label: &str,
+    expected: ReplicaExpectation<'_>,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> Result<Replica> {
+    replica_with(
+        config,
+        plan_id,
+        volume_label,
+        Some(expected),
+        None,
+        progress,
+    )
 }
 
 fn replica_with(
@@ -195,6 +213,7 @@ fn replica_with(
     volume_label: &str,
     expected: Option<ReplicaExpectation<'_>>,
     stop: Option<ReplicaStop>,
+    mut progress: impl FnMut(u64, u64) -> bool,
 ) -> Result<Replica> {
     let catalog = open_catalog(config, false)?;
     let row = load_custody(&catalog, plan_id)?.ok_or_else(|| {
@@ -241,6 +260,19 @@ fn replica_with(
     let source = source_root.join(&row.relative);
     check_path(&source)?;
     let files = parse_manifest(&row.manifest)?;
+    let total = files.len() as u64 * 2;
+    let mut completed = 0;
+    let mut checkpoint = || {
+        if !progress(completed, total) {
+            return Err(Error::new(
+                "replica_cancelled",
+                "Copy stopped before publication. The original and any staged files were kept. Choose the same backup disk to retry.",
+            ));
+        }
+        completed += 1;
+        Ok(())
+    };
+    checkpoint()?;
     let manifest_path = source.join(BUNDLE_NAME);
     let review = if row.provenance == adoption::PROVENANCE_LOCAL_UPSTREAM {
         match super::review::load(&catalog, config, &row.plan_id) {
@@ -253,7 +285,8 @@ fn replica_with(
         None
     };
     let (bundle_bytes, verified_size) = if let Some(proposal) = review {
-        let (bytes, size) = adoption_recovery_bundle(&proposal, &row, &source, &files)?;
+        let (bytes, size) =
+            adoption_recovery_bundle(&proposal, &row, &source, &files, &mut checkpoint)?;
         match fs::symlink_metadata(&manifest_path) {
             Ok(_) => {
                 let existing = seal::read_capped(&manifest_path, seal::BUNDLE_CAP)?;
@@ -274,7 +307,7 @@ fn replica_with(
     check_bundle_identity(&bundle, &row, &files)?;
     let size = match verified_size {
         Some(size) => size,
-        None => sweep_published(&source, &bundle.files)?,
+        None => sweep_published_with(&source, &bundle.files, &mut checkpoint)?,
     };
     let published = dest_root.join(&row.relative);
     let staging = dest_root.join(".modelprepper-adopt").join(&row.plan_id);
@@ -292,7 +325,7 @@ fn replica_with(
         } else {
             &existing_copy.files
         };
-        sweep_published(&published, sweep_files)?;
+        sweep_published_with(&published, sweep_files, &mut checkpoint)?;
         disks.check()?;
         record_replica(&catalog, &row, volume_label)?;
         if let Some(sidecar) = super::protect::load_sidecar_for(&catalog.db, plan_id)? {
@@ -315,6 +348,7 @@ fn replica_with(
         &bundle_bytes,
         &disks,
         config.storage.min_free_bytes,
+        &mut checkpoint,
     )?;
     if stop == Some(ReplicaStop::BeforeRename) {
         return Err(Error::new(
@@ -359,6 +393,7 @@ fn adoption_recovery_bundle(
     row: &CustodyRow,
     root: &Path,
     recorded: &[ManifestFile],
+    checkpoint: &mut dyn FnMut() -> Result<()>,
 ) -> Result<(Vec<u8>, u64)> {
     let inventory = &proposal.review.inventory;
     inventory.validate()?;
@@ -420,6 +455,7 @@ fn adoption_recovery_bundle(
         total = total
             .checked_add(item.size_bytes)
             .ok_or_else(|| Error::new("size_overflow", "replica size exceeds u64 capacity"))?;
+        checkpoint()?;
         files.push(seal::BundleFile {
             path: item.path.clone(),
             size_bytes: item.size_bytes,
@@ -529,6 +565,15 @@ pub fn preview_recovery(config: &Config) -> Result<RecoveryPreview> {
 
 /// Recheck the exact preview and require a fresh catalog even after acquiring the lock.
 pub fn recover_missing(config: &Config, shown: &RecoveryPreview) -> Result<Rebuild> {
+    recover_missing_with_progress(config, shown, |_, _| {})
+}
+
+/// Count inspected bundles on the current volume. Recovery cannot be cancelled mid-write.
+pub fn recover_missing_with_progress(
+    config: &Config,
+    shown: &RecoveryPreview,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<Rebuild> {
     let current = preview_recovery(config)?;
     if current.config_digest != shown.config_digest || current.markers != shown.markers {
         return Err(Error::new(
@@ -537,7 +582,7 @@ pub fn recover_missing(config: &Config, shown: &RecoveryPreview) -> Result<Rebui
         ));
     }
     let catalog = open_recovered_catalog(config, Some(&shown.markers))?;
-    scan_bundles(config, catalog)
+    scan_bundles(config, catalog, &mut progress)
 }
 
 /// Read sealed bundles into a catalog. A missing database is rebuilt from volume markers.
@@ -549,10 +594,14 @@ pub fn rebuild(config: &Config) -> Result<Rebuild> {
     } else {
         open_recovered_catalog(config, None)?
     };
-    scan_bundles(config, catalog)
+    scan_bundles(config, catalog, &mut |_, _| {})
 }
 
-fn scan_bundles(config: &Config, catalog: Catalog) -> Result<Rebuild> {
+fn scan_bundles(
+    config: &Config,
+    catalog: Catalog,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Rebuild> {
     let current = report(&catalog, config)?;
     let mut found = Vec::new();
     let mut damaged = Vec::new();
@@ -574,16 +623,20 @@ fn scan_bundles(config: &Config, catalog: Catalog) -> Result<Rebuild> {
                 continue;
             }
         }
-        for bundle_path in find_bundles(
+        let bundles = find_bundles(
             &preserved,
             &volume.label,
             &mut damaged,
             &mut unbundled_directories,
-        ) {
+        );
+        let total = bundles.len() as u64;
+        progress(0, total);
+        for (index, bundle_path) in bundles.into_iter().enumerate() {
             match inspect(&root, &volume.label, &bundle_path) {
                 Ok(item) => found.push(item),
                 Err(_) => damaged.push(format!("{}:{}", volume.label, bundle_path.display())),
             }
+            progress(index as u64 + 1, total);
         }
     }
     // Hashing a large volume can span a mount change. Check all scanned
@@ -687,6 +740,17 @@ pub fn keep_tools(
     name: &str,
     confirmation: Option<&str>,
 ) -> Result<ToolReceipt> {
+    keep_tools_with_progress(config, source, name, confirmation, |_, _| {})
+}
+
+/// Report source files checked and, after confirmation, destination files prepared.
+pub fn keep_tools_with_progress(
+    config: &Config,
+    source: &Path,
+    name: &str,
+    confirmation: Option<&str>,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<ToolReceipt> {
     let repo = tool_repo(name)?;
     let prepared = prepare_baseline(
         config,
@@ -694,8 +758,24 @@ pub fn keep_tools(
         repo,
         BaselineKind::Tools,
         &config.storage.default_volume,
+        &mut |done, total| {
+            progress(
+                done,
+                if confirmation.is_some() {
+                    total * 2
+                } else {
+                    total
+                },
+            )
+        },
     )?;
-    tool_receipt(config, prepared, confirmation)
+    let n = prepared.files.len() as u64;
+    let mut done = n;
+    tool_receipt(config, prepared, confirmation, &mut || {
+        done += 1;
+        progress(done, n * 2);
+        Ok(())
+    })
 }
 
 fn tool_repo(name: &str) -> Result<String> {
@@ -725,6 +805,7 @@ fn tool_receipt(
     config: &Config,
     prepared: PreparedBaseline,
     confirmation: Option<&str>,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
 ) -> Result<ToolReceipt> {
     let preview = digest(
         &serde_json::to_vec(&(
@@ -758,7 +839,7 @@ fn tool_receipt(
         transfer_authorized: false,
     };
     if confirmation.is_some() {
-        publish_baseline(config, prepared)?;
+        publish_baseline(config, prepared, checkpoint)?;
     } else if !directory_exists(&prepared.published)? {
         check_volume_budget(
             &prepared.catalog,
@@ -816,8 +897,9 @@ pub fn import_baseline(
         repo,
         BaselineKind::Import(revision),
         volume_label,
+        &mut |_, _| {},
     )?;
-    publish_baseline(config, prepared)
+    publish_baseline(config, prepared, &mut || Ok(()))
 }
 
 fn prepare_baseline(
@@ -826,6 +908,7 @@ fn prepare_baseline(
     repo: String,
     kind: BaselineKind<'_>,
     volume_label: &str,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> Result<PreparedBaseline> {
     let catalog = open_catalog(config, false)?;
     let owner = super::identities(&catalog, config)?;
@@ -863,6 +946,8 @@ fn prepare_baseline(
     seal::check_bundle_paths(names.iter().map(String::as_str))?;
     let mut files = Vec::with_capacity(names.len());
     let mut sha512s = BTreeMap::new();
+    let count = names.len() as u64;
+    progress(0, count);
     for name in names {
         let meta = match crate::verify::metadata_nofollow(&source, &name)? {
             Some(meta) => meta,
@@ -886,6 +971,7 @@ fn prepare_baseline(
             crate::inventory::HashAlgorithm::Sha256,
             |_| {},
         )?;
+        progress(files.len() as u64 + 1, count);
         sha512s.insert(name.clone(), hashed.sha512);
         files.push(ManifestFile {
             path: name,
@@ -926,7 +1012,11 @@ fn prepare_baseline(
     })
 }
 
-fn publish_baseline(config: &Config, prepared: PreparedBaseline) -> Result<BaselineImport> {
+fn publish_baseline(
+    config: &Config,
+    prepared: PreparedBaseline,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<BaselineImport> {
     let PreparedBaseline {
         catalog,
         vault_id,
@@ -945,7 +1035,7 @@ fn publish_baseline(config: &Config, prepared: PreparedBaseline) -> Result<Basel
     let revision = revision.as_str();
     let consistent_with = consistent_plan(&catalog, &plan_id, &files)?;
     if directory_exists(&published)? {
-        sweep(&published, &files)?;
+        sweep_with(&published, &files, checkpoint)?;
         let bundle = seal::read_published_bundle(&published.join(BUNDLE_NAME))?;
         if bundle.bundle_id != plan_id
             || bundle.repo_id != repo
@@ -980,6 +1070,7 @@ fn publish_baseline(config: &Config, prepared: PreparedBaseline) -> Result<Basel
             destination: &volume,
         },
         config.storage.min_free_bytes,
+        checkpoint,
     )?;
     volume.require_identity(&vault_id)?;
     if let Some(parent) = published.parent() {
@@ -1203,6 +1294,16 @@ pub fn verify_sealed_on_volume(
     plan_id: &str,
     selected_volume: Option<&str>,
 ) -> Result<SealedVerification> {
+    verify_sealed_with_progress(config, plan_id, selected_volume, |_, _| true)
+}
+
+/// Report completed files, including damaged entries. Cancellation yields no receipt.
+pub fn verify_sealed_with_progress(
+    config: &Config,
+    plan_id: &str,
+    selected_volume: Option<&str>,
+    mut progress: impl FnMut(u64, u64) -> bool,
+) -> Result<SealedVerification> {
     if plan_id.len() != 64
         || !plan_id
             .bytes()
@@ -1293,6 +1394,17 @@ pub fn verify_sealed_on_volume(
     };
     let mut checked = Vec::with_capacity(files.len());
     let mut matched = !files.is_empty();
+    let mut checkpoint = |done: usize| {
+        if progress(done as u64, files.len() as u64) {
+            Ok(())
+        } else {
+            Err(Error::new(
+                "verification_cancelled",
+                "Verification stopped. Saved files were kept. Choose Verify again to restart the check.",
+            ))
+        }
+    };
+    checkpoint(0)?;
     for file in &files {
         let status = sealed_status(
             &directory,
@@ -1307,6 +1419,7 @@ pub fn verify_sealed_on_volume(
             path: file.path.clone(),
             status,
         });
+        checkpoint(checked.len())?;
     }
     volume.require_identity(&ownership.vault_id)?;
     let mut result = sealed_report(&row, &volume, kind, "verified", matched, checked);
@@ -1639,9 +1752,17 @@ fn find_bundles(
 }
 
 fn sweep(root: &Path, files: &[ManifestFile]) -> Result<u64> {
+    sweep_with(root, files, &mut || Ok(()))
+}
+fn sweep_with(
+    root: &Path,
+    files: &[ManifestFile],
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<u64> {
     let mut total = 0_u64;
     for file in files {
         hash_file(root, file)?;
+        checkpoint()?;
         total = total
             .checked_add(file.size_bytes)
             .ok_or_else(|| Error::new("size_overflow", "sealed size exceeds u64 capacity"))?;
@@ -1650,6 +1771,14 @@ fn sweep(root: &Path, files: &[ManifestFile]) -> Result<u64> {
 }
 
 fn sweep_published(root: &Path, files: &[seal::PublishedFile]) -> Result<u64> {
+    sweep_published_with(root, files, &mut || Ok(()))
+}
+
+fn sweep_published_with(
+    root: &Path,
+    files: &[seal::PublishedFile],
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<u64> {
     let mut total = 0_u64;
     for file in files {
         hash_file_digests(
@@ -1659,6 +1788,7 @@ fn sweep_published(root: &Path, files: &[seal::PublishedFile]) -> Result<u64> {
             &file.sha256,
             file.sha512.as_deref(),
         )?;
+        checkpoint()?;
         total = total
             .checked_add(file.size_bytes)
             .ok_or_else(|| Error::new("size_overflow", "sealed size exceeds u64 capacity"))?;
@@ -1758,6 +1888,7 @@ fn stage_payload_files(
     bundle: &[u8],
     disks: &CopyDisks<'_>,
     min_free_bytes: u64,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
 ) -> Result<()> {
     disks.check()?;
     let mut pending: BTreeMap<_, _> = files
@@ -1770,6 +1901,7 @@ fn stage_payload_files(
                 match hash_file(staging, file) {
                     Ok(()) => {
                         pending.remove(name.as_str());
+                        checkpoint()?;
                         continue;
                     }
                     Err(error) if error.code == "hash_mismatch" => {}
@@ -1810,6 +1942,7 @@ fn stage_payload_files(
     for file in pending.into_values() {
         admit(file.size_bytes)?;
         copy_hashed(source, staging, file)?;
+        checkpoint()?;
     }
     admit(0)?;
     seal::write_staged_manifest(&staging.join(BUNDLE_NAME), bundle)?;

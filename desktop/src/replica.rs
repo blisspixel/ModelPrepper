@@ -64,8 +64,12 @@ pub fn offer(
     }
 }
 
-pub fn options(config: &Config, plan: &str) -> modelprepper::Result<Box<Options>> {
-    let checked = vault::verify_sealed(config, plan)?;
+pub fn options(
+    config: &Config,
+    plan: &str,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> modelprepper::Result<Box<Options>> {
+    let checked = vault::verify_sealed_with_progress(config, plan, None, progress)?;
     if !checked.matched {
         return Err(Error::new(
             "source_unverified",
@@ -124,7 +128,11 @@ impl Options {
     }
 }
 
-pub fn execute(config: &Config, request: Request) -> modelprepper::Result<vault::Replica> {
+pub fn execute(
+    config: &Config,
+    request: Request,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> modelprepper::Result<vault::Replica> {
     let status = vault::status(config)?;
     if request.reserve != config.storage.min_free_bytes
         || request.limit != config.storage.max_stored_bytes
@@ -143,7 +151,7 @@ pub fn execute(config: &Config, request: Request) -> modelprepper::Result<vault:
     {
         return Err(changed());
     }
-    vault::replica_for(
+    vault::replica_for_with_progress(
         config,
         &request.plan,
         &request.destination,
@@ -152,6 +160,7 @@ pub fn execute(config: &Config, request: Request) -> modelprepper::Result<vault:
             source_volume_id: &request.source_id,
             destination_volume_id: &request.destination_id,
         },
+        progress,
     )
 }
 
@@ -282,16 +291,16 @@ mod tests {
         };
         assert_eq!(view.checked.verified_payload_bytes, Some(4));
         config.storage.min_free_bytes += 1;
-        assert!(execute(&config, *request()).is_err());
+        assert!(execute(&config, *request(), |_, _| true).is_err());
         config.storage.min_free_bytes -= 1;
         let unplugged = root.join("disconnected");
         fs::rename(&other, &unplugged).unwrap();
-        assert!(execute(&config, *request()).is_err());
+        assert!(execute(&config, *request(), |_, _| true).is_err());
         assert!(!other.exists());
         fs::rename(unplugged, &other).unwrap();
         let weight = imported.path.join("model.gguf");
         fs::write(&weight, b"oops").unwrap();
-        assert!(execute(&config, *request()).is_err());
+        assert!(execute(&config, *request(), |_, _| true).is_err());
         assert!(vault::status(&config).unwrap().replicas.is_empty());
         fs::write(&weight, b"tiny").unwrap();
         let Report::Replica(copy) =
@@ -301,8 +310,8 @@ mod tests {
         };
         assert_eq!(copy.provenance, vault::PROVENANCE_LOCAL_BASELINE);
         assert_eq!(fs::read(copy.path.join("model.gguf")).unwrap(), b"tiny");
-        assert!(execute(&config, *request()).is_err());
-        let fresh = options(&config, plan).unwrap();
+        assert!(execute(&config, *request(), |_, _| true).is_err());
+        let fresh = options(&config, plan, |_, _| true).unwrap();
         let retry = || {
             fresh
                 .status
@@ -313,10 +322,10 @@ mod tests {
         };
         assert!(retry().retry);
         fs::write(copy.path.join("model.gguf"), b"oops").unwrap();
-        assert!(execute(&config, *retry()).is_err());
+        assert!(execute(&config, *retry(), |_, _| true).is_err());
         assert_eq!(fs::read(copy.path.join("model.gguf")).unwrap(), b"oops");
         fs::rename(&copy.path, root.join("damaged")).unwrap();
-        execute(&config, *retry()).unwrap();
+        execute(&config, *retry(), |_, _| true).unwrap();
         assert_eq!(fs::read(copy.path.join("model.gguf")).unwrap(), b"tiny");
         fs::rename(root.join("vault/models"), root.join("detached-primary")).unwrap();
         assert!(

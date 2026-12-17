@@ -577,7 +577,7 @@ pub fn run(
 fn execute(
     path: &Path,
     job: Job,
-    progress: impl FnMut(u64, u64) -> bool,
+    mut progress: impl FnMut(u64, u64) -> bool,
 ) -> modelprepper::Result<Report> {
     let load = || {
         let text = cli::read_text(path)?;
@@ -640,14 +640,23 @@ fn execute(
         Job::PreviewRecovery => vault::preview_recovery(&load()?.0)
             .map(Box::new)
             .map(Report::Recovery),
-        Job::Recover(preview) => vault::recover_missing(&load()?.0, &preview)
+        Job::Recover(preview) => {
+            vault::recover_missing_with_progress(&load()?.0, &preview, |done, total| {
+                progress(done, total);
+            })
             .map(Box::new)
-            .map(Report::Rebuilt),
-        Job::RestoreSnapshot { snapshot, sha256 } => {
-            vault::restore_catalog_snapshot(&load()?.0, &snapshot, sha256.as_deref())
-                .map(Box::new)
-                .map(Report::CatalogRestored)
+            .map(Report::Rebuilt)
         }
+        Job::RestoreSnapshot { snapshot, sha256 } => vault::restore_catalog_snapshot_with_progress(
+            &load()?.0,
+            &snapshot,
+            sha256.as_deref(),
+            |done, total| {
+                progress(done, total);
+            },
+        )
+        .map(Box::new)
+        .map(Report::CatalogRestored),
         Job::Settings => crate::preferences::load(path).map(Report::Settings),
         Job::PreviewSchedule(binary) => {
             crate::preferences::preview(path, &binary).map(Report::Settings)
@@ -713,9 +722,11 @@ fn execute(
             Ok(Report::Review(reviewed))
         }
         Job::ReplicaOptions(plan) => {
-            crate::replica::options(&load()?.0, &plan).map(Report::ReplicaOptions)
+            crate::replica::options(&load()?.0, &plan, progress).map(Report::ReplicaOptions)
         }
-        Job::Replica(request) => crate::replica::execute(&load()?.0, *request).map(Report::Replica),
+        Job::Replica(request) => {
+            crate::replica::execute(&load()?.0, *request, progress).map(Report::Replica)
+        }
         Job::CheckLocal(mut reviewed, source) => {
             if !source.is_absolute() {
                 return Err(Error::new(
@@ -725,7 +736,14 @@ fn execute(
             }
             let (config, text) = load()?;
             *reviewed = reviewed.for_local(&config, &text)?;
-            let verification = vault::verify_local(&config, &reviewed.plan_id, &source)?;
+            let verification = vault::verify_local_with_progress(
+                &config,
+                &reviewed.plan_id,
+                &source,
+                |done, total| {
+                    progress(done, total);
+                },
+            )?;
             LocalCheck::report(reviewed, source, verification)
         }
         Job::CopyLocal(mut check) => {
@@ -734,11 +752,16 @@ fn execute(
             if let Some(reason) = check.copy_hold() {
                 return Err(Error::new("copy_blocked", reason));
             }
-            match vault::copy_local(
+            match vault::copy_local_with_progress(
                 &config,
                 &check.reviewed.plan_id,
                 &check.source,
                 &check.verification.selected,
+                |phase, done, total| {
+                    if phase != "recording" {
+                        progress(done, total);
+                    }
+                },
             )? {
                 vault::Outcome::Recorded(receipt) => Ok(Report::Adopted(receipt)),
                 vault::Outcome::Mismatch(report) => {
@@ -771,7 +794,16 @@ fn execute(
                     "Choose a local folder using its full path.",
                 ));
             }
-            vault::keep_tools(&load()?.0, &path, &name, confirm.as_deref()).map(Report::Tools)
+            vault::keep_tools_with_progress(
+                &load()?.0,
+                &path,
+                &name,
+                confirm.as_deref(),
+                |done, total| {
+                    progress(done, total);
+                },
+            )
+            .map(Report::Tools)
         }
         Job::RestoreTools {
             plan,
@@ -784,11 +816,20 @@ fn execute(
                     "Choose an existing parent folder using its full path.",
                 ));
             }
-            vault::restore_tools(&load()?.0, &plan, &parent, confirm.as_deref())
-                .map(Report::ToolRestore)
+            vault::restore_tools_with_progress(
+                &load()?.0,
+                &plan,
+                &parent,
+                confirm.as_deref(),
+                |done, total| {
+                    progress(done, total);
+                },
+            )
+            .map(Report::ToolRestore)
         }
         Job::Verify { plan, volume } => {
-            vault::verify_sealed_on_volume(&load()?.0, &plan, Some(&volume)).map(Report::Verified)
+            vault::verify_sealed_with_progress(&load()?.0, &plan, Some(&volume), progress)
+                .map(Report::Verified)
         }
         Job::SetProtect { plan, protect } => {
             let located = load()?.0;

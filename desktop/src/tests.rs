@@ -49,6 +49,7 @@ fn failed_request_clears_busy_and_keeps_form_for_retry() {
     app.forms.source = "example/model".into();
     app.navigate(Page::Add);
     app.pending = Some(Pending {
+        files: None,
         receive,
         label: "Busy",
         download: None,
@@ -533,6 +534,11 @@ fn restore_tools_requires_an_original_and_a_reviewed_new_folder() {
         }
     }
     assert!(app.pending.is_none() && !output.exists());
+    let mut escaped = ctx.run_ui(key_input(Key::Escape), |ui| {
+        assert!(matches!(app.content(ui), Some(Job::Open)));
+    });
+    escaped.textures_delta.clear();
+    assert!(!output.exists());
     assert!(restore(&parent, Some("stale".into())).is_err());
     assert!(!output.exists());
     let stored_notes = saved.destination.join("notes.txt");
@@ -930,6 +936,7 @@ fn close_requests_prompt_only_while_a_worker_is_active() {
         let (_send, receive) = mpsc::sync_channel(1);
         if kind != "idle" {
             app.pending = Some(Pending {
+                files: None,
                 receive,
                 label: kind,
                 download: (kind == "fetch").then(|| ("example/model".into(), Default::default())),
@@ -952,4 +959,66 @@ fn close_requests_prompt_only_while_a_worker_is_active() {
         assert_eq!(blocked, kind != "idle");
         assert_eq!(app.closing == Closing::Ask, blocked);
     }
+}
+
+pub(super) fn key_input(key: Key) -> RawInput {
+    RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1160., 900.))),
+        events: vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn file_progress_keeps_the_underlying_form_visible_and_stops_at_a_boundary() {
+    let ctx = Context::default();
+    install(&ctx);
+    let mut app = Desktop::new(false);
+    let (_send, receive) = mpsc::sync_channel(1);
+    let progress = transfer::Progress::default();
+    assert!(progress.checkpoint(1, 4));
+    app.pending = Some(Pending {
+        receive,
+        label: "Verifying",
+        download: None,
+        files: Some((Work::Verify, progress.clone())),
+    });
+    let labels = frame(&mut app, &ctx, 1160.);
+    assert!(labels.iter().any(|s| s.contains("1 of 4")));
+    assert!(labels.iter().any(|s| s == "Stop after current file"));
+    assert!(labels.iter().any(|s| s == "Preview storage"));
+    progress.pause();
+    assert!(!progress.checkpoint(2, 4));
+    let labels = frame(&mut app, &ctx, 1160.);
+    assert!(labels.iter().any(|s| s.contains("Stopping after")));
+}
+
+#[test]
+fn tab_walk_follows_library_sidebar_order() {
+    let ctx = Context::default();
+    install(&ctx);
+    let mut app = Desktop::new(false);
+    app.in_vault = true;
+    let mut previous_y = 0.;
+    let _ = frame(&mut app, &ctx, 1160.);
+    for _ in 0..5 {
+        let mut output = ctx.run_ui(key_input(Key::Tab), |ui| app.draw(ui));
+        output.textures_delta.clear();
+        let id = ctx
+            .memory(|m| m.focused())
+            .expect("navigation item focused");
+        let rect = ctx.read_response(id).unwrap().rect;
+        assert!(
+            rect.center().x < 216. && rect.center().y > previous_y && rect.bottom() <= 900.,
+            "{rect:?}"
+        );
+        previous_y = rect.center().y;
+    }
+    assert!(app.pending.is_none());
 }
