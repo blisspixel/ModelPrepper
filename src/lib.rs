@@ -22,6 +22,7 @@ pub mod locator;
 pub mod mcp;
 mod network;
 pub mod news;
+mod ollama;
 pub mod plan;
 mod present;
 mod readiness;

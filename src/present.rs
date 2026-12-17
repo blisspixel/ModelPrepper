@@ -559,6 +559,41 @@ pub fn render_brief(r: &crate::vault::Brief, color: bool, columns: usize) -> Str
     .join("\n")
 }
 
+pub(crate) fn render_explanation(
+    r: &crate::ollama::Explanation,
+    color: bool,
+    columns: usize,
+) -> String {
+    let mut lines = vec![render_brief(&r.brief, color, columns), String::new()];
+    lines.extend(wrap_words(
+        &format!("Ollama {} on {}", r.model, r.endpoint),
+        columns,
+    ));
+    if let Some(reason) = r.failure {
+        lines.extend(wrap_words(reason, columns));
+    } else if let Some(text) = &r.summary_untrusted {
+        lines.extend(wrap_words(
+            "Untrusted explanation. Check the local report above.",
+            columns,
+        ));
+        lines.extend(
+            wrap_words(text, columns.saturating_sub(2))
+                .iter()
+                .map(|s| format!("> {s}")),
+        );
+    } else {
+        lines.extend(wrap_words(
+            "Offline preview. Only the following vault fields go into the prompt.",
+            columns,
+        ));
+        if let Some(facts) = r.request["messages"][1]["content"].as_str() {
+            lines.extend(wrap_words(&facts.replace(',', ", "), columns));
+        }
+        lines.extend(wrap_words("Use --json to inspect the request. Add --send-local to send current values once. The server can log them.",columns));
+    }
+    lines.join("\n")
+}
+
 pub fn render_alerts(report: &crate::vault::Alerts, color: bool, columns: usize) -> String {
     let mut lines = vec![verdict(
         color,

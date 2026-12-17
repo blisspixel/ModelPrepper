@@ -1,6 +1,14 @@
 # Roadmap
 
-The [v0.16.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.16.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+The [v0.18.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.18.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+
+## Delivered in v0.18.0
+
+Preview an [Ollama explanation](getting-started.md#optional-ollama-explanation) offline. Send selected counts and disk state explicitly to a trusted loopback server. Keep model advice outside the approval flow. Public scouting, recommendations and automated actions remain separate work.
+
+## Delivered in v0.17.0
+
+Follow progress and stop selected desktop jobs between files. Check storage margins and detect swapped folders during setup. The [recovery observations](validation-drills.md#december-2026-recovery-observations) cover a full filesystem and a fresh guest on the same host.
 
 ## Delivered in v0.16.0
 
@@ -9,7 +17,7 @@ The [offline tool guides](offline-tools.md) cover model use, local agents, codin
 ## Delivered in v0.15.0
 
 1. Find missing, damaged and unchecked runtime or model files with [readiness diagnostics](getting-started.md#check-offline-readiness).
-2. Get an [offline briefing](getting-started.md#local-briefing) on a small host without loading model names, manifests or publisher prose. A local assistant can summarize the same counts with the owner's permission.
+2. Get an [offline briefing](getting-started.md#local-briefing) on a small host without loading model names, manifests or publisher prose.
 
 ## Delivered in v0.14.0
 

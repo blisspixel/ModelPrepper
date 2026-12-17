@@ -10,6 +10,8 @@ ModelPrepper provides a native Rust desktop app and command-line tool for keepin
 
 [Agent skills](docs/agent-skills.md) can help you check backup gaps offline or research which models to keep using public sources. You choose what to save.
 
+Run `modelprepper brief` for an offline check. The CLI can also [ask a trusted Ollama model to explain a snapshot](docs/getting-started.md#optional-ollama-explanation). Preview the counts before sending anything. The model cannot approve transfers or change the vault.
+
 [First steps in 58 language and script variants](docs/start.md) are available offline in each desktop archive. Translations are drafts. Settings offers 50 languages for two notices on Add model and recovery locator verification. Controls remain in English.
 
 ## Why
@@ -54,7 +56,7 @@ On a server or a small device, run [`modelprepper brief`](docs/getting-started.m
 
 You can [choose a network route](docs/getting-started.md#choose-a-network-route) before contacting a publisher. [Privacy on disk](docs/storage.md#privacy-on-disk) explains what the vault records locally.
 
-**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.16.0 use catalog schema 9. Version 0.17.0 opens and upgrades the catalog to schema 11. Keep the backup if you need to return to an older version.
+**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.16.0 use catalog schema 9. Versions 0.17.0 and later open and upgrade the catalog to schema 11. Keep the backup if you need to return to an older version.
 
 For a new vault, install the preview and run `modelprepper setup`. On first launch in an interactive terminal, `modelprepper` alone also opens the preview. You can see where files would go and how much space is free before anything is written. To use a different disk, include `--root` with an empty folder on that disk.
 

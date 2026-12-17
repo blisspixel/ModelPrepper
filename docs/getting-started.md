@@ -275,9 +275,38 @@ This applies to `fetch`, desktop downloads and `watch`. A running job keeps its 
 
 Run `modelprepper brief` on the machine holding the catalog. Start with unavailable disks, then check saved access changes and pending reviews. The last observation dates an open event. An empty list cannot tell you whether the publisher is reachable today.
 
-For an optional local assistant, use `modelprepper brief --json`. Ask it to explain what needs attention and what is still unknown. Give it only successful output and keep command execution disabled. Counts, times and disk capacity can still be private. Errors and detailed reports can include local information.
-
 The briefing works without a model, provider or timer. It reads saved observations and measures disk space. Run `status` locally for disk names and quota usage, `alerts` for sources and `proposals list` for individual decisions. Check the exact plan before authorizing a transfer.
+
+### Optional Ollama explanation
+
+Use a trusted, local-only Ollama server with an installed GGUF model. Substitute its exact name and tag for `example:small`. The CLI never installs a model. On a small computer you can keep using `brief` without any inference cost.
+
+```sh
+modelprepper explain --ollama example:small --json
+modelprepper explain --ollama example:small --send-local
+```
+
+The first command stays offline. Inspect `request` for the proposed chat body. The second reads a **fresh** snapshot, checks the local tag and asks for one explanation. It sends counts, catalog readiness and the default disk condition. Disk capacity, observation dates, paths, vault identifiers, saved model names and publisher content stay out of the prompt. The server sees the requested inference tag and can log the prompt. Keep the full report private.
+
+Compare the generated text with the local facts. A model can misread a count or invent a conclusion. Never run commands from its response. If the server is unavailable, the command returns a failing status with the local report. Run `modelprepper brief` to continue offline.
+
+#### Use a laptop from a small VM
+
+Keep Ollama listening on the laptop's loopback address. On a **trusted single-user guest**, you can forward one loopback port over SSH. Run this on the laptop after verifying the guest's SSH host key. Replace the host, tag and configuration path.
+
+```sh
+ssh -o ExitOnForwardFailure=yes -R 127.0.0.1:21434:127.0.0.1:11434 user@vault-host
+```
+
+In that SSH session, run the preview first. Exit the session to close the tunnel.
+
+```sh
+modelprepper explain --config /path/to/config.toml --ollama example:small --port 21434
+modelprepper explain --config /path/to/config.toml --ollama example:small --port 21434 --send-local
+exit
+```
+
+The forward exposes the **whole Ollama API** to processes on the guest while connected. Avoid shared hosts and SSH servers that force a wildcard bind. Check the local listener before sending. Use a server with [cloud features disabled](https://docs.ollama.com/faq). Loopback cannot establish what a server does with the data. This command uses direct loopback only, independently of publisher proxies. See the [request limits](contracts.md#ollama-explanation).
 
 ## Publisher alerts
 

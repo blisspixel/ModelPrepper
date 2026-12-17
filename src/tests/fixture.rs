@@ -60,6 +60,19 @@ impl Server {
                     request.push(byte[0]);
                     assert!(request.len() < 8192);
                 }
+                if request.starts_with(b"POST ") {
+                    let len = std::str::from_utf8(&request)
+                        .unwrap()
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                        .map(|(_, value)| value.trim().parse::<usize>().unwrap())
+                        .unwrap();
+                    assert!(len <= 8192);
+                    let offset = request.len();
+                    request.resize(offset + len, 0);
+                    stream.read_exact(&mut request[offset..]).unwrap();
+                }
                 let read_bytes = request.len() as u64;
                 let mut written_bytes = 0u64;
                 let mut offset = 0;

@@ -2,6 +2,14 @@
 
 This document distinguishes implemented contracts from future preservation operations. Unknown fields and unsupported schema versions are rejected. Fixture changes that alter canonical identity require explicit review.
 
+## Ollama explanation
+
+`explain` is an optional CLI operation. It opens the existing catalog in inspection mode, refuses a schema upgrade and releases the writer lock before contacting the server. The nested `brief` is an offline observation. At the top level, `requests_attempted` is zero for preview, one for the tag check and two once chat is attempted. No result grants a transfer. The command saves no prompt, reply or setting.
+
+Only `--send-local` enables HTTP to numeric IPv4 loopback on the specified port (default 11434). The client uses no proxy, credentials, redirects, retries or alternate destination. [List models](https://docs.ollama.com/api/tags) must return one matching name and tag with matching model field, nonzero size, GGUF format and lowercase SHA-256 digest. Cloud names and entries declaring a remote host or model are refused. The observed tag digest records the server's report at lookup time. Tags can change and the client cannot attest which weights the server ran.
+
+The tag response is limited to 1 MiB and 5 seconds. One [chat](https://docs.ollama.com/api/chat) has a 16 KiB response limit and 180 second timeout. The request specifies temperature zero, a 2048 token context, 128 generated tokens, no streaming, thinking disabled and zero keep-alive. The server controls enforcement and can unload the model after use. Only a complete stop from the requested model with a single printable ASCII summary of up to 480 bytes is displayed as untrusted text. Provider errors omit raw response bodies and leave the local facts available with a failing exit status.
+
 ## Setup and removable storage
 
 `spare_after_limit_bytes` equals free bytes at setup minus the reserve and chosen storage limit. It describes the primary location only. It reserves no space and leaves `workspace_bytes` null. Desktop confirmation repeats capacity checks and compares the primary directory identity (the parent for a new directory), existence and optional backup directory identity before saving. A changed identity requires another preview. This check does not lock mounts against concurrent replacement. See [storage layouts](storage-layouts.md).
