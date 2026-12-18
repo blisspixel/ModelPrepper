@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-18T03:33:26+00:00",
+  "captured_at": "2026-12-18T04:29:16+00:00",
   "platform": "Linux",
-  "version": "modelprepper 0.20.0",
-  "source_digest": "6e0e1fd722a20411d02bf91dc860d991ba24ec498529e637eebc5a5d8e04e198",
+  "version": "modelprepper 0.20.1",
+  "source_digest": "ff8452a009cab86483cd15cd2fe3cc30ed5ba9826e793ec600ef111c4f792fc2",
   "captures": [
     {
       "command": "modelprepper --help",
@@ -16,22 +16,22 @@
       "command": "modelprepper setup --root vault --config config.toml --reserve 1GB --budget 1GB",
       "output": "cli-setup.txt",
       "image": "cli-setup.png",
-      "output_sha256": "8719a820b70d5ac654a3316723850c2826a227ed10da307eb36fecb73cd41164",
-      "image_sha256": "a7e19d2cd9ee2686c55eb915e95b2705e411c9d9dfbed62f3bbf5407dba7104a"
+      "output_sha256": "99609cd167735ba1cc8201c906a0cfa87185303967777e7489f25228f513ff66",
+      "image_sha256": "75441df15b1b7ebca0906f39532f00017a63aacdb1c88f9e5c9c9161e916978e"
     },
     {
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "b5e92a56ada453ca5d2e3dbb99501052d592c7373fcae30b50d907017bb12c1d",
-      "image_sha256": "7e410b0ee3ad5e89f64bac1bc72db4c2af826143085587b0ea5519bd35bac011"
+      "output_sha256": "ac9ddc9e9b76d73a9c1ca738b99e68a5c55c70c38bae68c0536204f7f098d1d7",
+      "image_sha256": "21add634c69ae26e2ebd949b177951e06daaab61c9660d3bce51a08bdac689f1"
     },
     {
       "command": "modelprepper add Qwen/Qwen2.5-0.5B-Instruct --config config.toml",
       "output": "cli-add.txt",
       "image": "cli-add.png",
-      "output_sha256": "577b1afad53aea3d65cb00c1da574a326aec4177206707a780b2603d076db3c9",
-      "image_sha256": "dd6e1c0c812a150e19768ad57c1216bd28c597b94720a3e04529130a9a0bf8c5"
+      "output_sha256": "74fb9329667f67518ef2c3a769c817de8a3a76c37df2541af9441ffa1e41043b",
+      "image_sha256": "ab14a0e5f6c20f562a5b533071fc82ce59c5f90efb17bfdf2be34e5f2d27913e"
     }
   ]
 }

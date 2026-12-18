@@ -39,6 +39,8 @@ Add `--config FILE` for a nondefault vault. On a 500 GB laptop, start with an ad
 
 Read the rows marked `+` as candidates for review. Replace `CONFIG` in the suggested command with your config path. If a review already exists, inspect its exact plan ID in JSON with `proposals show --plan ID`. Review the evidence before using `decide` and `fetch`. The command never grants approval. A blocked choice leaves a gap to investigate.
 
+Even in archive mode, `above_transfer_file_limit` excludes a known file over 50 GB. A model can exceed 50 GB in total if each shard fits. A saved review supplies exact file sizes. Before review, the shortlist can only flag known exceptions such as the 101.54 GB shard in the pinned DeepSeek V4.1 Flash selection.
+
 | Target | Examples from the December 2026 snapshot | What to test |
 | --- | --- | --- |
 | Small CPU host | Qwen2.5 0.5B Instruct Q4, about 0.49 GB | A short response in a fresh offline runtime |

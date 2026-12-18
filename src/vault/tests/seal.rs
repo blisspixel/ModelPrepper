@@ -1376,6 +1376,12 @@ fn lineup_uses_review_decisions_and_never_replaces_a_decline() {
         "2e1fd397ee46e1388853d2af2c993145b0f1098a",
     );
     let saved = save_inventory(&config, coder);
+    let mut oversized = pinned(
+        "Qwen/Qwen3-235B-A22B-Instruct-2507",
+        "ac9c66cc9b46af7306746a9250f23d47083d689e",
+    );
+    oversized.files[0].size_bytes = crate::buffers::MAX_SINGLE_GET_BYTES + 1;
+    save_inventory(&config, oversized);
     let big = pinned(
         "Qwen/Qwen4-35B-A3B",
         "c93e56b88723044caa5fb44d752795e41f7a0cc8",
@@ -1409,6 +1415,13 @@ fn lineup_uses_review_decisions_and_never_replaces_a_decline() {
             .collect::<std::collections::BTreeMap<_, _>>()
     };
     let rows = read(&config);
+    for repo in [
+        "Qwen/Qwen3-235B-A22B-Instruct-2507",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    ] {
+        assert_eq!(rows[repo]["disposition"], "above_transfer_file_limit");
+        assert_eq!(rows[repo]["included"], false);
+    }
     let coder = &rows["Qwen/Qwen2.5-Coder-1.5B-Instruct"];
     assert_eq!(coder["plan_id"], saved.plan_id);
     assert_eq!(coder["bytes"], saved.review.payload_bytes);

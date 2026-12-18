@@ -12,6 +12,8 @@ struct Candidate {
     file: Option<String>,
     estimate_mb: u64,
     memory_gb: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    largest_file_bytes: Option<u64>,
 }
 
 impl Candidate {
@@ -237,6 +239,7 @@ pub(crate) fn preview(
         }
         pick.plan_id = Some(p.plan_id);
         pick.bytes = p.review.payload_bytes;
+        pick.model.largest_file_bytes = p.review.selected_files.iter().map(|f| f.size_bytes).max();
         pick.blockers = p
             .review
             .blockers
@@ -253,7 +256,13 @@ pub(crate) fn preview(
     }
     for pick in &mut entries {
         if matches!(pick.disposition, "needs_review" | "review_saved") {
-            if !archive && pick.memory_fit != "estimated" {
+            if pick
+                .model
+                .largest_file_bytes
+                .is_some_and(|n| n > crate::buffers::MAX_SINGLE_GET_BYTES)
+            {
+                pick.disposition = "above_transfer_file_limit";
+            } else if !archive && pick.memory_fit != "estimated" {
                 pick.disposition = "outside_memory_target";
             } else if !space.reserve(pick.bytes) {
                 pick.disposition = "outside_budget";
