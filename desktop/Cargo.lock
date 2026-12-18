@@ -2000,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "modelprepper"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "clap",
  "fs4",
@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "modelprepper-desktop"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "eframe",
  "modelprepper",

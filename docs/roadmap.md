@@ -1,6 +1,10 @@
 # Roadmap
 
-The [v0.20.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.20.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+The [v0.20.1 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.20.1) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+
+## Delivered in v0.20.1
+
+Exclude known oversized files from lineup budgets before approval, including when preserving for a larger host.
 
 ## Delivered in v0.20.0
 
