@@ -1,4 +1,4 @@
-ready  vault 1b750d5a
+ready  vault 56685cc9
   catalog  0 originals, 0 backups, 0 without a backup
   quota  primary  0 B of 1 GB
   checks  daily configured, 0 watched, timer not checked
@@ -6,6 +6,6 @@ ready  vault 1b750d5a
   source alerts  0 open
   network route  direct
   primary  mounted  tmpfs  31.2 GB (29.0 GiB) free
-  path  /tmp/modelprepper-demo-6yLfCk/vault/models
+  path  /tmp/modelprepper-demo-ln81AK/vault/models
   preserved  none yet
 next: modelprepper add <org/model>

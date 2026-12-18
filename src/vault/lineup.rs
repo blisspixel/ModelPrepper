@@ -255,13 +255,18 @@ pub(crate) fn preview(
         };
     }
     for pick in &mut entries {
-        if matches!(pick.disposition, "needs_review" | "review_saved") {
+        if matches!(
+            pick.disposition,
+            "needs_review" | "review_saved" | "blocked"
+        ) {
             if pick
                 .model
                 .largest_file_bytes
                 .is_some_and(|n| n > crate::buffers::MAX_SINGLE_GET_BYTES)
             {
                 pick.disposition = "above_transfer_file_limit";
+            } else if !pick.blockers.is_empty() {
+                continue;
             } else if !archive && pick.memory_fit != "estimated" {
                 pick.disposition = "outside_memory_target";
             } else if !space.reserve(pick.bytes) {
