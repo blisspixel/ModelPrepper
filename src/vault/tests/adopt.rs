@@ -1378,3 +1378,91 @@ fn legacy_adoption_retries_in_place_and_rejects_a_redirected_catalog_path() {
         b"weights"
     );
 }
+
+#[test]
+fn locator_declarations_do_not_authenticate_links_or_replace_local_byte_checks() {
+    use serde_json::json;
+    let (dir, config) = setup();
+    let mut donor = sample(true);
+    for shard in ["part-1.safetensors", "part-2.safetensors"] {
+        fs::write(donor.download.join(shard), shard).unwrap();
+        donor.inventory.files.push(source_file(
+            shard,
+            shard.as_bytes(),
+            Role::Weight,
+            HashAlgorithm::Sha256,
+        ));
+    }
+    let plan = stored(&config, &donor);
+    let config_path = dir.path().join("config.toml");
+    fs::write(&config_path, toml::to_string(&config).unwrap()).unwrap();
+    let path = dir.path().join("manifest.json");
+    let files:Vec<_>=donor.inventory.files.iter().map(|f|{
+        let hash=f.upstream_hash.as_ref().unwrap();
+        let kind=match hash.algorithm { HashAlgorithm::Sha256=>"sha256",HashAlgorithm::GitSha1=>"git_blob_sha1" };
+        json!({"path":f.path,"size_bytes":f.size_bytes,"digest_kind":kind,"digest_value":hash.value})
+    }).collect();
+    let mut manifest = json!({"schema_version":1,"source_id":"openface","locator_uri":"https://a.invalid","witness_signature":"first","repo_id":"example/model","revision":COMMIT,"representation":"original","files":files});
+    let compare = |m: &serde_json::Value| {
+        fs::write(&path, m.to_string()).unwrap();
+        crate::locator::qualify_file(&path, &config_path, Some(&plan)).unwrap()
+    };
+    let a = compare(&manifest);
+    manifest["locator_uri"] = json!("https://b.invalid");
+    manifest["witness_signature"] = json!("second");
+    let b = compare(&manifest);
+    assert_ne!(a.manifest_sha256, b.manifest_sha256);
+    for report in [a, b] {
+        assert_eq!(report.coverage, "complete_digest_match");
+        assert_eq!(report.matched_files, 5);
+        assert!(
+            !report.network_contact
+                && !report.transfer_authorized
+                && !report.publisher_provenance_established
+                && !report.offline_runtime_ready
+        );
+        let text = crate::present::render_locator_qualification(&report);
+        assert!(text.contains(
+            "All selected file declarations match. Recovery link and signature not verified."
+        ));
+        assert!(text.contains(&report.manifest_sha256));
+        assert!(!text.contains(".invalid"));
+    }
+    for index in [0, 1, 3] {
+        let mut incomplete = manifest.clone();
+        incomplete["files"].as_array_mut().unwrap().remove(index);
+        assert_eq!(compare(&incomplete).coverage, "partial");
+    }
+    assert!(crate::locator::qualify_file(&path, &config_path, Some(&"f".repeat(64))).is_err());
+    let check = || {
+        let cli = <crate::cli::Cli as clap::Parser>::parse_from([
+            "modelprepper",
+            "verify-local",
+            "--config",
+            config_path.to_str().unwrap(),
+            "--plan",
+            &plan,
+            "--path",
+            donor.download.to_str().unwrap(),
+        ]);
+        crate::cli::execute_in(
+            cli,
+            crate::cli::View {
+                text: true,
+                ..crate::cli::View::piped()
+            },
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        check(),
+        crate::cli::CommandOutput::Text { ok: true, .. }
+    ));
+    fs::write(donor.download.join("part-1.safetensors"), b"changed").unwrap();
+    assert!(matches!(
+        check(),
+        crate::cli::CommandOutput::Text { ok: false, .. }
+    ));
+    assert_eq!(compare(&manifest).coverage, "complete_digest_match");
+    assert!(status(&config).unwrap().preserved.is_empty());
+}

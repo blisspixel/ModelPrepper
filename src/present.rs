@@ -1595,6 +1595,8 @@ pub fn render_retention_preview(report: &crate::vault::RetentionPreviewReport) -
 pub fn render_locator_qualification(report: &crate::locator::LocatorQualificationReport) -> String {
     let mut lines = vec![
         format!("Recovery locator qualification: {}", report.coverage),
+        report.scope_note().into(),
+        format!("  Signature       {}", report.signature_label()),
         format!(
             "  Source          {} ({})",
             sanitize_terminal(&report.source_id),
@@ -1608,7 +1610,7 @@ pub fn render_locator_qualification(report: &crate::locator::LocatorQualificatio
         ),
         format!(
             "  Manifest SHA256 {}",
-            sanitize_terminal(&short_id(&report.manifest_sha256))
+            sanitize_terminal(&report.manifest_sha256)
         ),
         format!(
             "  Files           {} matched, {} uncomparable, {} missing, {} conflicting",

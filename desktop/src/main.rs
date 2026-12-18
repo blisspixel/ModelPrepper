@@ -136,6 +136,7 @@ struct Forms {
     link_note: String,
     news_feed_path: String,
     locator_manifest_path: String,
+    locator_plan: String,
     language_override: Option<String>,
     language_unsaved: bool,
     backup: String,
@@ -829,17 +830,22 @@ fn report_page(
                         "Full path to locator-manifest.json",
                         Pick::LocatorManifest,
                     );
+                    input(ui, "Saved review plan ID (optional)", &mut forms.locator_plan, "Leave blank to inspect without a review");
+                    let plan = forms.locator_plan.trim();
+                    let valid = plan.is_empty() || modelprepper::validation::validate_hex(plan, 64).is_ok();
+                    if !valid { warning(ui, "Copy the full plan ID from Plan and disk identifiers in Reviews."); }
                     let trimmed = forms.locator_manifest_path.trim();
                     let abs = !trimmed.is_empty() && std::path::Path::new(trimmed).is_absolute();
                     if !trimmed.is_empty() && !abs {
                         warning(ui, "Enter a full path or choose a file with Browse.");
                     }
                     if ui
-                        .add_enabled(abs, Button::new("Verify locator offline"))
+                        .add_enabled(abs && valid, Button::new("Verify locator offline"))
                         .clicked()
                     {
                         *submit = Some(Job::VerifyLocator {
                             manifest: std::path::PathBuf::from(trimmed),
+                            plan: (!plan.is_empty()).then(|| plan.to_owned()),
                         });
                     }
                 });
@@ -1288,12 +1294,9 @@ fn report_page(
         Report::Locator(report) => {
             section(ui, "OFFLINE RECOVERY LOCATOR");
             title(ui, "Recovery locator qualification");
-            note(
-                ui,
-                "Offline manifest qualification only. Never contacts mirrors, never verifies publisher provenance, and never authorizes transfers.",
-            );
+            note(ui, report.scope_note());
             card(ui, |ui| {
-                row(ui, "Coverage", report.coverage);
+                row(ui, "Coverage", &report.coverage.replace('_', " "));
                 row(ui, "Source", &report.source_id);
                 row(
                     ui,
@@ -1302,15 +1305,7 @@ fn report_page(
                 );
                 row(ui, "Representation", &report.manifest_representation);
                 row(ui, "Manifest SHA-256", &report.manifest_sha256);
-                row(
-                    ui,
-                    "Witness signature",
-                    if report.witness_signature_present {
-                        "Present (third-party only, not publisher provenance)"
-                    } else {
-                        "Absent"
-                    },
-                );
+                row(ui, "Witness signature", report.signature_label());
                 for blocker in &report.blockers {
                     warning(ui, &blocker.replace('_', " "));
                 }

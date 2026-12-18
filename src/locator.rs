@@ -13,6 +13,47 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+impl LocatorQualificationReport {
+    pub fn scope_note(&self) -> &'static str {
+        match self.coverage {
+            "complete_digest_match" => {
+                "All selected file declarations match. Recovery link and signature not verified."
+            }
+            "unverified_no_review" => {
+                "No saved review was compared. Recovery link and signature not verified."
+            }
+            _ => {
+                "A complete declaration match could not be established. Recovery link and signature not verified."
+            }
+        }
+    }
+
+    pub fn signature_label(&self) -> &'static str {
+        if self.witness_signature_present {
+            "Present (third-party only, supplied and not authenticated)"
+        } else {
+            "Absent"
+        }
+    }
+}
+
+pub fn qualify_file(
+    manifest: &std::path::Path,
+    config_path: &std::path::Path,
+    plan: Option<&str>,
+) -> Result<LocatorQualificationReport> {
+    let bytes = read_manifest_file(manifest)?;
+    let Some(plan) = plan else {
+        return qualify_against_review(&bytes, None);
+    };
+    validate_hex(plan, 64)?;
+    let mut config = crate::Config::parse(&crate::cli::read_text(config_path)?)?;
+    config.inspect_only = true;
+    let located = crate::vault::locate(&config, config_path)?;
+    let proposal = crate::vault::show_proposal(&located, plan)?;
+    qualify_against_review(&bytes, Some(&proposal.review))
+}
+
 /// Maximum accepted recovery manifest file size (2 MiB).
 pub const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 

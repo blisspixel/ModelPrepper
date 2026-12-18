@@ -1,6 +1,10 @@
 # Roadmap
 
-The [v0.18.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.18.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+The [v0.19.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.19.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+
+## Delivered in v0.19.0
+
+[Check access to one pinned weight file](getting-started.md#check-access-to-one-weight-file) and replay dated observations offline. Compare recovery declarations against a saved review from Settings or the CLI. Further feed adapters and automated curation remain open in [#80](https://github.com/blisspixel/ModelPrepper/issues/80).
 
 ## Delivered in v0.18.0
 

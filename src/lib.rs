@@ -28,6 +28,7 @@ mod present;
 mod readiness;
 mod runtime;
 pub mod schedule;
+mod scout;
 pub mod settings;
 pub mod tool_guide;
 pub mod transfer;

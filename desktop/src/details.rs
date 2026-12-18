@@ -184,6 +184,9 @@ pub fn review(ui: &mut Ui, p: &Proposal) {
             row(ui, "Pinned commit", &source.resolved_revision);
             ui.collapsing("Plan and disk identifiers", |ui| {
                 row(ui, "Plan", &p.plan_id);
+                if ui.button("Copy plan ID").clicked() {
+                    ui.ctx().copy_text(p.plan_id.clone());
+                }
                 row(ui, "Vault ID", &r.vault_id);
                 row(ui, "Disk ID", &r.volume_id);
             });

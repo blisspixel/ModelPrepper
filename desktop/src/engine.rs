@@ -102,6 +102,7 @@ pub enum Job {
     },
     VerifyLocator {
         manifest: PathBuf,
+        plan: Option<String>,
     },
 }
 
@@ -845,9 +846,8 @@ fn execute(
         Job::NewsCheck { path } => modelprepper::news::read_feed_files(&[path], 30)
             .map(Box::new)
             .map(Report::NewsInbox),
-        Job::VerifyLocator { manifest } => {
-            let bytes = modelprepper::locator::read_manifest_file(&manifest)?;
-            modelprepper::locator::qualify_against_review(&bytes, None)
+        Job::VerifyLocator { manifest, plan } => {
+            modelprepper::locator::qualify_file(&manifest, path, plan.as_deref())
                 .map(Box::new)
                 .map(Report::Locator)
         }

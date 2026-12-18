@@ -37,6 +37,8 @@ Review a source:
                      license evidence
   news-check         Read bounded local model-news feeds offline into a
                      deduplicated review inbox
+  scout              Compare public access to one pinned weight file. Offline
+                     unless --check is given
   discover-hub       Run a bounded, paginated Hugging Face model discovery query
                      or inspect a saved snapshot offline
   propose            Inspect a public source and persist its exact evidence and

@@ -317,6 +317,33 @@ pub enum ReviewCommand {
         #[arg(long, default_value_t = 30)]
         stale_days: u32,
     },
+    /// Compare public access to one pinned weight file. Offline unless --check is given.
+    Scout {
+        /// Hugging Face owner/model or official model URL.
+        #[arg(long)]
+        repo: String,
+        /// Exact 40-character lowercase commit hash.
+        #[arg(long)]
+        revision: String,
+        /// One .safetensors or .gguf path in that revision.
+        #[arg(long)]
+        file: String,
+        /// Optional local news feed for context only. Repeat for multiple feeds.
+        #[arg(long = "feed")]
+        feeds: Vec<PathBuf>,
+        /// Earlier scout JSON for the same pinned file.
+        #[arg(long)]
+        previous: Option<PathBuf>,
+        /// Make one anonymous metadata request. Never follow the download redirect.
+        #[arg(long, conflicts_with = "replay")]
+        check: bool,
+        /// Recompute a comparison offline from a saved scout JSON report.
+        #[arg(long)]
+        replay: Option<PathBuf>,
+        /// Use the publisher proxy setting for --check.
+        #[arg(long, requires = "check")]
+        config: Option<PathBuf>,
+    },
     /// Run a bounded, paginated Hugging Face model discovery query or inspect a saved snapshot offline.
     DiscoverHub {
         /// Read network routing from this vault configuration.
@@ -1246,6 +1273,37 @@ pub(crate) fn execute_with(
             let ok = report.unavailable_feed_count == 0;
             show(&view, &report, ok, crate::present::render_news_inbox)
         }
+        Command::Review(ReviewCommand::Scout {
+            repo,
+            revision,
+            file,
+            feeds,
+            previous,
+            check,
+            replay,
+            config,
+        }) => {
+            let target = crate::scout::Target::new(&repo, revision, file)?;
+            let http = if check {
+                Some(crate::http::Http::routed(
+                    network_proxy(config)?.as_deref(),
+                )?)
+            } else {
+                None
+            };
+            let report = target.run(
+                &feeds,
+                previous.as_deref(),
+                replay.as_deref(),
+                http.as_ref(),
+            )?;
+            show(
+                &view,
+                &report,
+                report.complete(),
+                crate::scout::Report::render,
+            )
+        }
         Command::Review(ReviewCommand::DiscoverHub {
             config,
             search,
@@ -1397,18 +1455,7 @@ pub(crate) fn execute_with(
             plan,
             manifest,
         }) => {
-            let bytes = crate::locator::read_manifest_file(&manifest)?;
-            let proposal = match plan.as_deref() {
-                Some(plan_id) => Some(crate::vault::show_proposal(
-                    &located_config(&config)?,
-                    plan_id,
-                )?),
-                None => None,
-            };
-            let report = crate::locator::qualify_against_review(
-                &bytes,
-                proposal.as_ref().map(|p| &p.review),
-            )?;
+            let report = crate::locator::qualify_file(&manifest, &config, plan.as_deref())?;
             let ok = report.coverage == "complete_digest_match";
             show(
                 &view,
