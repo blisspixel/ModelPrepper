@@ -403,4 +403,70 @@ mod tests {
             assert_eq!(r.last_success_utc.as_deref(), Some("1970-01-01T00:00:02Z"));
         }
     }
+    #[test]
+    fn contradictory_or_incomplete_host_evidence_stays_unknown() {
+        let mut host = Host {
+            mount: "/srv/model-data 8 12345678-abcd-abcd-abcd-123456789abc",
+            timer: "",
+            events: "",
+        };
+        for (timer, expected) in [
+            (
+                "LoadState=loaded\nUnitFileState=disabled\nActiveState=inactive\nNextElapseUSecRealtime=old",
+                "disabled",
+            ),
+            ("LoadState=not-found", "absent"),
+            ("LoadState=loaded\nActiveState=failed", "failed"),
+            (
+                "LoadState=loaded\nLoadState=loaded\nUnitFileState=enabled\nActiveState=active",
+                "unverified",
+            ),
+        ] {
+            host.timer = timer;
+            let r = inspect(ID, &mut host, Ok(8)).unwrap();
+            assert_eq!(r.timer, expected);
+            assert_eq!(r.inspected(), expected == "disabled");
+            assert!(r.next_trigger.is_none());
+            assert!(r.render().contains("Check the system timer"));
+        }
+        for mount in [
+            "/wrong 8 ID",
+            "/srv/model-data x ID",
+            "/srv/model-data 8",
+            "/srv/model-data 8 ID extra",
+            "/srv/model-data 8 ID\n/srv/model-data 8 ID",
+        ] {
+            host.mount = mount;
+            assert_eq!(inspect_mount(ID, &mut host, Ok(8)).unwrap(), "unverified");
+        }
+        for id in [
+            "12345678-abcd-abcd-abcd-123456789abg",
+            "12345678_abcd-abcd-abcd-123456789abc",
+        ] {
+            assert!(inspect_mount(id, &mut host, Ok(8)).is_err());
+        }
+        assert_eq!(
+            inspect_mount(ID, &mut host, Err(io::ErrorKind::NotFound.into())).unwrap(),
+            "missing"
+        );
+        assert_eq!(
+            inspect_mount(ID, &mut host, Err(io::ErrorKind::PermissionDenied.into())).unwrap(),
+            "unverified"
+        );
+        assert_eq!(property("key=untrusted\u{1b}", "key"), None);
+        assert!(property(&format!("key={}", "x".repeat(101)), "key").is_none());
+        let events = [
+            event("a", 3, "unknown"),
+            event("a", 1, "succeeded"),
+            event("a", 2, "started"),
+            event("z", 1, "started"),
+            event("a", 0, "started"),
+            "malformed".into(),
+        ]
+        .join("\n");
+        host.events = &events;
+        let report = inspect(ID, &mut host, Ok(8)).unwrap();
+        assert_eq!(report.last_outcome, "started");
+        assert!(report.last_success_utc.is_none());
+    }
 }

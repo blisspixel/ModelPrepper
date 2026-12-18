@@ -2214,3 +2214,22 @@ fn lineup_respects_target_allowance_and_a_disconnected_disk() {
     assert!(!run(&[]).status.success());
     assert!(!volume.exists());
 }
+
+#[test]
+fn required_system_mount_blocks_before_watch_and_config_access() {
+    let dir = TempDir::new().unwrap();
+    let out = binary(&[
+        "watch",
+        "--config",
+        dir.path().join("absent").to_str().unwrap(),
+        "--require-data-uuid",
+        "not-a-uuid",
+        "--journal-events",
+        "--json",
+    ]);
+    assert!(!out.status.success());
+    let message = String::from_utf8(out.stderr).unwrap();
+    assert!(message.contains("invalid_data_uuid"));
+    assert!(!message.contains("modelprepper-watch-v1"));
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+}
