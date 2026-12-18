@@ -171,3 +171,29 @@ fn replay_checks_identity_order_clock_and_source_before_contact() {
     assert!(!preview.network_contact && !preview.complete());
     assert!(preview.render().contains("Use --check"));
 }
+
+#[test]
+fn ambiguous_redirects_and_corrupt_saved_sizes_fail_closed() {
+    for headers in [
+        linked().replace("X-Linked-Etag:", "Other:"),
+        linked().replace(&"b".repeat(64), "not-a-sha256"),
+        format!(
+            "{}X-Error-Code: first\r\nX-Error-Code: second\r\n",
+            linked()
+        ),
+        format!("{}Location: https://hf.co/other\r\n", linked()),
+        linked().replace("1234", "18446744073709551616"),
+    ] {
+        let r = probe(302, &headers, None, &[]);
+        assert!(!r.complete());
+        assert_eq!(r.change, "inconclusive");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("observation");
+    let linked = probe(302, &linked(), None, &[]);
+    save(&linked, &p, 100);
+    let mut json: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+    json["observation"]["access"]["size_bytes"] = json!(0);
+    fs::write(&p, json.to_string()).unwrap();
+    assert!(target().load(&p).is_err());
+}

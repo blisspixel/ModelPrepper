@@ -1,6 +1,12 @@
 # Roadmap
 
-The [v0.19.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.19.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+The [v0.20.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.20.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+
+## Delivered in v0.20.0
+
+[Plan a lineup](getting-started.md#choose-a-lineup-for-your-hardware) against remaining storage, transfer and memory limits. Start transfers with a small checkpoint and adapt to slower routes. Keep runtime qualification and additional source adapters open.
+
+[Inspect a system watch](headless-linux.md#check-a-system-watch-when-the-disk-is-missing) without opening the vault. Compare the expected disk, timer trigger and observed watch outcome separately. The per-user scheduler now labels a Linux trigger explicitly. The reboot and unattended operation qualification remains open in [#80](https://github.com/blisspixel/ModelPrepper/issues/80).
 
 ## Delivered in v0.19.0
 

@@ -275,6 +275,23 @@ pub enum SetupCommand {
 #[derive(Debug, Subcommand)]
 #[command(term_width = 80)]
 pub enum ReviewCommand {
+    /// Plan a balanced offline shortlist against the connected disk and remaining quota.
+    Lineup {
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Target memory for one model, such as 24GB or 128GB. Defaults to detected RAM.
+        #[arg(long)]
+        memory: Option<String>,
+        /// Additional storage allowance, such as 20GB. Cannot override vault limits.
+        #[arg(long)]
+        budget: Option<String>,
+        /// Include larger models for preservation on behalf of another machine.
+        #[arg(long)]
+        archive: bool,
+        /// Include community abliterated variants for independent review.
+        #[arg(long)]
+        include_community: bool,
+    },
     /// Preview a model offline, or show the dated starter list with --starter.
     Add {
         /// Hugging Face owner/model or official model page URL.
@@ -416,6 +433,12 @@ pub enum ReviewCommand {
 pub enum WatchCommand {
     /// Run one bounded pass over configured watches.
     Watch {
+        /// Emit brief start and outcome markers on stderr for the Linux system service.
+        #[arg(long)]
+        journal_events: bool,
+        /// Refuse watch unless the visible Linux data mount has the expected UUID.
+        #[arg(long)]
+        require_data_uuid: Option<String>,
         /// Vault configuration file. Defaults to the standard location; see `settings`.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
@@ -438,6 +461,12 @@ pub enum ScheduleCommand {
 #[derive(Debug, Subcommand)]
 #[command(term_width = 80)]
 pub enum ScheduleAction {
+    /// Inspect the prepared Linux system timer and mount without opening a vault.
+    SystemHealth {
+        /// Expected filesystem UUID from the independent installation record.
+        #[arg(long)]
+        data_uuid: String,
+    },
     /// Show the timer, command, and digest. Changes nothing.
     Preview {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
@@ -988,6 +1017,25 @@ pub(crate) fn execute_with(
     let quiet = cli.quiet;
     let _notices = crate::network::Notices::begin(view.stderr_terminal && !view.json && !quiet);
     match cli.command {
+        Command::Review(ReviewCommand::Lineup {
+            config,
+            memory,
+            budget,
+            archive,
+            include_community,
+        }) => {
+            let mut cfg = Config::parse(&read_text(&config)?)?;
+            cfg.inspect_only = true;
+            let size = |s: String| crate::settings::parse_size(&s, false);
+            let report = crate::vault::lineup::preview(
+                &crate::vault::locate(&cfg, &config)?,
+                memory.map(size).transpose()?,
+                budget.map(size).transpose()?,
+                archive,
+                include_community,
+            )?;
+            show(&view, &report, true, |r| r.render())
+        }
         Command::Review(ReviewCommand::Add {
             source,
             config,
@@ -1739,10 +1787,32 @@ pub(crate) fn execute_with(
                 crate::present::render_readiness(report, view.color, view.columns)
             })
         }
-        Command::Watches(WatchCommand::Watch { config, stage }) => {
-            let located = located_config(&config)?;
-            let stage = stage.unwrap_or_else(|| located.stage_dir());
-            let report = crate::vault::run_watches(&located, &stage)?;
+        Command::Watches(WatchCommand::Watch {
+            config,
+            stage,
+            journal_events,
+            require_data_uuid,
+        }) => {
+            if let Some(uuid) = require_data_uuid {
+                crate::schedule::require_data_mount(&uuid, runner)?;
+            }
+            if journal_events {
+                eprintln!("modelprepper-watch-v1 started");
+            }
+            let result = located_config(&config).and_then(|located| {
+                let stage = stage.unwrap_or_else(|| located.stage_dir());
+                crate::vault::run_watches(&located, &stage)
+            });
+            if journal_events {
+                let outcome = match &result {
+                    Ok(r) if !r.ok => "failed",
+                    Ok(r) if r.entries.is_empty() => "empty",
+                    Ok(_) => "succeeded",
+                    Err(_) => "failed",
+                };
+                eprintln!("modelprepper-watch-v1 {outcome}");
+            }
+            let report = result?;
             show(&view, &report, report.ok, |report| {
                 crate::present::render_watch(report, view.color, view.columns)
             })
@@ -1760,38 +1830,51 @@ fn schedule_action(
     unit_dir: Option<&Path>,
 ) -> Result<CommandOutput> {
     let host = crate::schedule::current_host();
-    let directory = match unit_dir {
-        Some(path) => path.to_path_buf(),
-        None => default_unit_dir(host)?,
-    };
+    let directory =
+        || unit_dir.map_or_else(|| default_unit_dir(host), |path| Ok(path.to_path_buf()));
     let report = match command {
-        ScheduleAction::Preview { config, stage } => {
-            crate::schedule::preview(&schedule_plan(&config, stage.as_deref(), &directory, None)?)?
+        ScheduleAction::SystemHealth { data_uuid } => {
+            if !cfg!(target_os = "linux") {
+                return Err(Error::new(
+                    "unsupported_host",
+                    "System service health requires Linux.",
+                ));
+            }
+            let report = crate::schedule::system_health(&data_uuid, runner)?;
+            return show(view, &report, report.inspected(), |r| r.render());
         }
+        ScheduleAction::Preview { config, stage } => crate::schedule::preview(&schedule_plan(
+            &config,
+            stage.as_deref(),
+            &directory()?,
+            None,
+        )?)?,
         ScheduleAction::Install {
             config,
             stage,
             preview,
         } => crate::schedule::install(
-            &schedule_plan(&config, stage.as_deref(), &directory, None)?,
+            &schedule_plan(&config, stage.as_deref(), &directory()?, None)?,
             &preview,
             runner,
         )?,
         ScheduleAction::Remove => {
-            crate::schedule::remove(host, &directory, schedule_uid(), runner)?
+            crate::schedule::remove(host, &directory()?, schedule_uid(), runner)?
         }
         ScheduleAction::Status { config, stage } => {
             let status = crate::schedule::status(
-                &schedule_plan(&config, stage.as_deref(), &directory, None)?,
+                &schedule_plan(&config, stage.as_deref(), &directory()?, None)?,
                 runner,
             )?;
             return show(view, &status, true, |status| {
                 crate::present::render_schedule_status(status, view.color, view.columns)
             });
         }
-        ScheduleAction::Pause => crate::schedule::pause(host, &directory, schedule_uid(), runner)?,
+        ScheduleAction::Pause => {
+            crate::schedule::pause(host, &directory()?, schedule_uid(), runner)?
+        }
         ScheduleAction::Resume => {
-            crate::schedule::resume(host, &directory, schedule_uid(), runner)?
+            crate::schedule::resume(host, &directory()?, schedule_uid(), runner)?
         }
     };
     show(view, &report, true, |report| {

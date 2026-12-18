@@ -1,6 +1,9 @@
 //! OS timer that runs one `watch` pass hourly, every 6 hours, daily or weekly.
 //! It does not approve a transfer.
+mod health;
 use crate::{Error, Result};
+pub(crate) use health::require_data_mount;
+pub use health::system_health;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -157,6 +160,8 @@ pub struct ScheduleStatus {
     pub watch_count: usize,
     pub next_run: Option<String>,
     pub last_run: Option<String>,
+    /// On systemd, last_run is a compatibility alias for the trigger.
+    pub last_trigger: Option<String>,
     pub missed_check_guidance: String,
     pub preview: String,
     pub query_command: Vec<String>,
@@ -389,9 +394,9 @@ pub fn status(plan: &SchedulePlan, runner: &mut dyn HostRunner) -> Result<Schedu
         "drifted" => "Installed timer files differ from your current configuration. Run `modelprepper schedule preview` and reinstall with the new digest.".into(),
         "active" => {
             if last_run.is_none() {
-                "Timer is active with no recorded prior run yet. If the host was powered off across a scheduled start, run `modelprepper watch` once manually.".into()
+                "No trigger was recorded. Check the host logs before running watch manually.".into()
             } else {
-                "Timer is active and matches current configuration. If the host was offline across a scheduled start, run `modelprepper watch` once manually.".into()
+                "A timer event cannot confirm that watch started or succeeded. Check the host logs.".into()
             }
         }
         _ => "Host scheduler state could not be confirmed. Check the host scheduler directly before relying on unattended checks.".into(),
@@ -410,6 +415,11 @@ pub fn status(plan: &SchedulePlan, runner: &mut dyn HostRunner) -> Result<Schedu
         download_window_utc: desired.download_window_utc,
         watch_count: desired.watch_count,
         next_run,
+        last_trigger: if plan.host == Host::Systemd {
+            last_run.clone()
+        } else {
+            None
+        },
         last_run,
         missed_check_guidance,
         preview: desired.preview,
@@ -1310,13 +1320,23 @@ fn parse_host_status(
                 };
                 return (false, enabled, None, None, false, true);
             }
-            let active = active_state == "active";
+            let active = load_state == "loaded" && active_state == "active";
             let enabled = match unit_file_state {
                 "enabled" | "enabled-runtime" => Some(true),
                 "disabled" | "masked" | "static" => Some(false),
-                _ => Some(active),
+                _ => None,
             };
-            (true, enabled, next_run, last_run, active, true)
+            (
+                true,
+                enabled,
+                next_run,
+                last_run,
+                active && enabled == Some(true),
+                enabled.is_some()
+                    && matches!(load_state, "loaded" | "masked")
+                    && !active_state.is_empty()
+                    && !(active_state == "active" && enabled == Some(false)),
+            )
         }
         Host::Launchd => {
             if output.success {
@@ -2265,6 +2285,15 @@ mod tests {
         assert!(active.installed);
         assert_eq!(active.enabled, Some(true));
         assert!(active.matches_config);
+        assert_eq!(active.last_trigger, active.last_run);
+        assert!(active.missed_check_guidance.contains("cannot confirm"));
+        for state in ["disabled", "unexpected"] {
+            let mut ambiguous = active_mock.query_output.clone();
+            ambiguous.stdout = ambiguous
+                .stdout
+                .replace("UnitFileState=enabled", &format!("UnitFileState={state}"));
+            assert!(!parse_host_status(Host::Systemd, &ambiguous, true).5);
+        }
         assert_eq!(
             active.next_run.as_deref(),
             Some("Tue 2026-12-15 00:05:00 UTC")

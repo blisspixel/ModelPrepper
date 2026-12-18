@@ -400,3 +400,21 @@ Only `complete_digest_match` exits successfully. All selected file declarations 
 A live transition from that link to 401/403 with `GatedRepo` or 404 with `EntryNotFound` or `RevisionNotFound` sets `review_preservation`. This says nothing about cause or permanence. Generic denials, ambiguous responses, rate limits and transport failures cannot trigger a recommendation. Conflicting linked identities need investigation. Preserve the last conclusive report on failure.
 
 `--previous` and `--replay` accept only structurally valid, conclusive live observations for the same target and source URL. Times must be strictly increasing and in the past or present, at one-second resolution. Local reports are unauthenticated. Replay cannot establish current access. Optional local news counts use a 30-day stale threshold and never affect the access verdict.
+
+## Linux watch evidence
+
+For a per-user systemd timer, `schedule status` exposes `last_trigger` and retains the same timestamp in `last_run` for compatibility. Neither proves that the service started. An unknown enablement state cannot establish an active schedule.
+
+`schedule system-health --data-uuid UUID` inspects the prepared Linux system timer and the exact mountpoint at `/srv/model-data`. It runs fixed host commands without a shell. It never reads the config, catalog or payload. An unmatched or unverified mount, or a timer outside the recognized active and disabled states, yields a nonzero exit. A zero exit confirms inspection only.
+
+`watch --journal-events` writes brief markers on stderr. The system inspection considers up to 128 matching journal records from the system service's stdout transport, which includes its stderr. Only a nonempty successful watch with a visible start and completion in the same invocation advances the observed success time. Failure, interruption, rotation and permission limits can leave incomplete history. The system journal is local evidence subject to host administration. A trigger time has no proven association with a particular invocation.
+
+## Offline lineup and transfer sizing
+
+`lineup` holds a read-only catalog view for the default destination. It skips recorded revisions, identical declined selections, blocked current reviews and prior approvals. A recorded revision might be a different representation. Estimates use the list order, decimal sizes and one-at-a-time staging. The additional allowance is bounded by free space after the reserve, unused quota and remaining UTC-week payload charges. Each proposed addition must also leave space for its own temporary copy. In-flight work, separately located staging, runtime caches, existing approvals and simultaneous writers can change the real requirement. A preview reserves nothing.
+
+`add --starter` retains the configured `storage_limit_bytes` and uses `remaining_storage_bytes` for the disk comparison. Unknown usage leaves the comparison unknown.
+
+Ranged fetch starts at up to 1 MiB. A full segment completed in under five seconds can double the next allowance up to 256 MiB. An interrupted read with observed payload reduces the allowance toward half the bytes seen, down to 1 MiB. The per-request timeout, consecutive retry limit, checksums and weekly reservation rules remain in effect. Only complete committed ranges are reused.
+
+On Linux, the prepared `watch --require-data-uuid UUID` compares the mount ID of an open data directory with the exact mountpoint and UUID before opening the config or emitting a start event. The service also retains its systemd mount dependencies and pre-start check. This is a point-in-time check. It cannot authenticate cloned media or prevent a later physical disconnect.

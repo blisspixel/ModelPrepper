@@ -81,6 +81,21 @@ When the VM is ready, the administrator must create the unprivileged account and
 
 Before installing, run `cargo xtask check-units --binary <linux-binary>`. It verifies temporary copies with `systemd-analyze verify`, installs nothing, and starts nothing. On the actual guest, inspect the edited units, verify again, run one supervised pass, inspect `systemctl status modelprepper-vault.service` and `journalctl -u modelprepper-vault.service`, then explicitly enable the timer only after the mount/restart drill passes. A failed source or transfer now makes `watch` exit nonzero and keeps its per-source report. Proposals and budget pauses remain normal results. Timer activation does not create approvals, discover candidates or qualify unattended admission.
 
+### Check a system watch when the disk is missing
+
+Use the UUID recorded during installation. Reading it back from an untrusted replacement would defeat the comparison. This command reads host evidence without opening the vault or starting a service.
+
+```sh
+modelprepper schedule system-health --data-uuid "$expected_uuid" --json
+```
+
+1. Check `storage` first. If it reports `missing`, `wrong_uuid` or `unverified`, restore the correct mount. Do not initialize a replacement at the bare mountpoint. A UUID match alone cannot distinguish a cloned filesystem.
+2. Compare `last_trigger` and `next_trigger` with `last_attempt_utc` and `last_success_utc`. A timer can fire while a failed mount guard prevents a new watch. A previous success can predate the latest trigger. The next trigger is a scheduled time, with no promise of an automatic retry.
+3. Check `last_outcome`. A start without a matching outcome may mean interruption or incomplete logs. An empty watch list cannot record success. A successful watch pass can include budget pauses or proposals. Verify the saved bytes separately.
+4. If timestamps are unknown, check journal access and retention. The updated service template adds `--journal-events` and `--require-data-uuid` to `watch`. Replace both UUID placeholders. The open directory must match the mount ID as well as the expected filesystem UUID. Existing units need a reviewed update after installing the corresponding CLI. Old logs cannot supply missing markers. Never enable the timer just to populate these fields.
+
+The CLI queries the prepared system unit, independently of the per-user `schedule status`. A successful inspection means the mount matches and the timer state is active or disabled. Inspect the individual observations before relying on a check. The command makes no changes and issues no transfer grant.
+
 ## Optional container package
 
 The [development Dockerfile](../deploy/container/Dockerfile) builds the same locked native executable and puts it in a small Debian runtime with the project license. Rust exists only in the build stage; no Python, Node, torrent client, database server or inference runtime is installed in the final image. Docker is optional. No image is published and no multi-architecture container qualification is claimed. Builder and runtime images are pinned by digest. Review base updates explicitly and record the final image digest with validation evidence. Published images will need dependency notices and provenance under the release gate.

@@ -14,7 +14,7 @@ StateDirectoryMode=0700
 WorkingDirectory=/var/lib/modelprepper
 # Substitute the independently recorded data filesystem UUID before installation.
 ExecStartPre=/usr/bin/findmnt --noheadings --output TARGET --mountpoint /srv/model-data --source UUID=REPLACE_WITH_DATA_UUID
-ExecStart=/usr/local/bin/modelprepper watch --config /var/lib/modelprepper/config.toml --stage /srv/model-data/stage --json --quiet
+ExecStart=/usr/local/bin/modelprepper watch --config /var/lib/modelprepper/config.toml --stage /srv/model-data/stage --json --quiet --journal-events --require-data-uuid REPLACE_WITH_DATA_UUID
 TimeoutStartSec=12h
 Restart=no
 UMask=0077

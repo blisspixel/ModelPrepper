@@ -439,7 +439,7 @@ fn period_total(config: &Config, period_start: &str) -> Result<u64> {
     ledger_total(&catalog.db, period_start)
 }
 
-fn ledger_total(db: &rusqlite::Connection, period_start: &str) -> Result<u64> {
+pub(super) fn ledger_total(db: &rusqlite::Connection, period_start: &str) -> Result<u64> {
     let total: i64 = db
         .query_row(
             "SELECT COALESCE(SUM(payload_bytes), 0) FROM period_charges WHERE period_start=?1",

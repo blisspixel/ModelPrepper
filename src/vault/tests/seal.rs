@@ -1351,3 +1351,85 @@ fn window_closes_before_admission_and_between_requests_without_losing_progress()
     assert_eq!(server.finish().len(), bodies().len());
     assert_eq!(custody_count(&config), 1);
 }
+
+#[test]
+fn interrupted_large_read_retries_below_observed_capacity() {
+    let mib = 1024 * 1024;
+    assert_eq!(smaller_range(256 * mib, 6 * mib, mib), 3 * mib);
+    assert_eq!(smaller_range(3 * mib, 1, mib), mib);
+    assert_eq!(smaller_range(mib, 1, mib), mib);
+    assert_eq!(smaller_range(128, 32, 128), 128);
+}
+
+#[test]
+fn lineup_uses_review_decisions_and_never_replaces_a_decline() {
+    use crate::vault::lineup::preview;
+    let (_dir, config, _stage) = setup();
+    let pinned = |repo: &str, revision: &str| {
+        let mut item = inventory();
+        item.source.repo_id = repo.into();
+        item.source.resolved_revision = revision.into();
+        item
+    };
+    let coder = pinned(
+        "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+        "2e1fd397ee46e1388853d2af2c993145b0f1098a",
+    );
+    let saved = save_inventory(&config, coder);
+    let big = pinned(
+        "Qwen/Qwen4-35B-A3B",
+        "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+    );
+    let prior = grant_inventory(&config, big);
+    let mut blocked = pinned(
+        "openai/whisper-small",
+        "973afd24965f72e36ca33b3055d56a652f456b4d",
+    );
+    blocked.license.status = EvidenceStatus::Unreviewed;
+    save_inventory(&config, blocked);
+    save(&config);
+    let read = |config: &crate::Config| {
+        let report = preview(
+            config,
+            Some(24_000_000_000),
+            Some(20_000_000_000),
+            true,
+            true,
+        )
+        .unwrap();
+        let text = report.render();
+        assert!(text.contains("Offline lineup"));
+        let json = serde_json::to_value(report).unwrap();
+        assert_eq!(json["transfer_authorized"], false);
+        json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["repo"].as_str().unwrap().to_owned(), e.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let rows = read(&config);
+    let coder = &rows["Qwen/Qwen2.5-Coder-1.5B-Instruct"];
+    assert_eq!(coder["plan_id"], saved.plan_id);
+    assert_eq!(coder["bytes"], saved.review.payload_bytes);
+    assert_eq!(coder["included"], true);
+    assert_eq!(rows["openai/whisper-small"]["disposition"], "blocked");
+    assert_eq!(
+        rows["Qwen/Qwen4-35B-A3B"]["disposition"],
+        "previously_approved"
+    );
+    assert_eq!(rows["Qwen/Qwen4-35B-A3B"]["plan_id"], prior.plan_id);
+    let mut changed = config.clone();
+    changed.storage.min_free_bytes += 1;
+    assert_eq!(
+        read(&changed)["Qwen/Qwen2.5-Coder-1.5B-Instruct"]["disposition"],
+        "needs_review"
+    );
+    super::super::decide(&config, &saved.plan_id, Decision::Rejected).unwrap();
+    for state in [&config, &changed] {
+        let rows = read(state);
+        let coder = &rows["Qwen/Qwen2.5-Coder-1.5B-Instruct"];
+        assert_eq!(coder["disposition"], "declined");
+        assert_eq!(coder["included"], false);
+    }
+}

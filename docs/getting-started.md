@@ -24,6 +24,32 @@ The preview suggests half of free space after the reserve, rounded down to whole
 
 Keep the same `--root`, `--reserve` and `--config` options you used for the preview. Set the budget once and append `--yes` to create the vault. The program checks the disk again. `--yes` creates an empty vault and config only. It never authorizes a model, schedules a task or tests a runtime. Use `settings` to inspect the weekly transfer cap before approving anything. If config creation succeeded but initialization stopped, check the disk and run `init` with the saved config.
 
+## Choose a lineup for your hardware
+
+`add --starter` offers three introductory text models. For an initialized vault, `lineup` compares a wider dated list with the remaining quota, available disk, reserve, weekly allowance and saved reviews. It works offline.
+
+```text
+modelprepper lineup --budget 20GB --memory 24GB
+modelprepper lineup --memory 128GB --include-community
+modelprepper lineup --memory 160GB --budget 1TB --json
+modelprepper lineup --memory 24GB --archive --budget 2TB
+```
+
+Add `--config FILE` for a nondefault vault. On a 500 GB laptop, start with an additional budget you can spare. On a storage server, set the memory of the machine that will run one model. These are decimal sizes. Omit `--memory` to use detected system RAM. Unknown memory cannot establish a fit. `--archive` includes candidates beyond the target. `--include-community` opts into abliterated variants whose behavior and quality require independent evaluation.
+
+Read the rows marked `+` as candidates for review. Replace `CONFIG` in the suggested command with your config path. If a review already exists, inspect its exact plan ID in JSON with `proposals show --plan ID`. Review the evidence before using `decide` and `fetch`. The command never grants approval. A blocked choice leaves a gap to investigate.
+
+| Target | Examples from the December 2026 snapshot | What to test |
+| --- | --- | --- |
+| Small CPU host | Qwen2.5 0.5B Instruct Q4, about 0.49 GB | A short response in a fresh offline runtime |
+| 24 GB | Qwen3 14B Q4, 9 GB, or 30B A3B Q4, 18.6 GB | Try the smaller one first. Measure context cache, system and runtime overhead. |
+| 128 GB | Qwen4 35B A3B Q4, 35.2 GB, or gpt-oss-120b, about 65.3 GB for the selected files | Check quantization support and the exact template. The vision projector is separate. |
+| 160 GB | Qwen4 original, about 113.7 GB, or Qwen3 235B Q4, 142.2 GB | The larger split set leaves limited room for context and other applications. Check every shard. |
+
+These targets are planning estimates. RAM, dedicated GPU memory and unified memory are different constraints. Active parameter counts alone cannot size a model. A storage server may keep many models for other machines. Confirm each real task with an [offline drill](validation-drills.md#offline-task-and-restore).
+
+The pinned list in [lineup.json](../resources/lineup.json) covers chat, coding, translation, retrieval, vision, speech and reasoning. Publisher metadata can change and a model card can lack the license file or companions required by the vault. For newer leads, use `discover-hub` and compare exact files before review. No popularity signal can authorize transfer.
+
 ## Configure and adopt storage
 
 ```text
