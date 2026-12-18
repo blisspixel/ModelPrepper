@@ -261,7 +261,11 @@ fn schedule_panel(ui: &mut Ui, panel: &mut SchedulePreview, submit: &mut Option<
             );
             row(
                 ui,
-                "Last run",
+                if status.host == modelprepper::schedule::Host::Systemd {
+                    "Last trigger"
+                } else {
+                    "Last run"
+                },
                 status.last_run.as_deref().unwrap_or("None recorded"),
             );
             note(ui, &status.missed_check_guidance);

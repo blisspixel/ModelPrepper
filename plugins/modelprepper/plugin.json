@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "modelprepper",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "description": "Check local model vaults and research public changes in model availability."
 }

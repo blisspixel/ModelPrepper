@@ -56,6 +56,7 @@ pub struct StarterReport {
     pub available_disk_bytes: Option<u64>,
     pub reserve_bytes: Option<u64>,
     pub storage_limit_bytes: Option<u64>,
+    pub remaining_storage_bytes: Option<u64>,
     pub entries: Vec<StarterAssessment>,
     pub local_folder_guidance: &'static str,
     pub network_contact: bool,
@@ -208,25 +209,31 @@ pub fn starter_report(config: Option<&Config>) -> Result<StarterReport> {
     let (route, available, reserve, limit) = match config {
         Some(cfg) => {
             let route = crate::network::label(cfg.proxy());
-            let status = crate::vault::status(cfg).ok();
+            let mut view = cfg.clone();
+            view.inspect_only = true;
+            let status = crate::vault::overview(&view).ok();
+            let remaining = status
+                .as_ref()
+                .and_then(|s| s.summary.recorded_bytes)
+                .map(|used| cfg.storage.max_stored_bytes.saturating_sub(used));
             let free = status.and_then(|st| {
-                st.volumes
+                st.status
+                    .volumes
                     .into_iter()
-                    .find(|v| v.label == cfg.storage.default_volume)
+                    .find(|v| {
+                        v.label == cfg.storage.default_volume
+                            && !v.read_only
+                            && v.state == "mounted"
+                    })
                     .and_then(|v| v.available_bytes)
             });
-            (
-                route,
-                free,
-                Some(cfg.storage.min_free_bytes),
-                Some(cfg.storage.max_stored_bytes),
-            )
+            (route, free, Some(cfg.storage.min_free_bytes), remaining)
         }
         None => (crate::network::label(None), None, None, None),
     };
-    Ok(starter_report_with(
-        hardware, route, available, reserve, limit,
-    ))
+    let mut report = starter_report_with(hardware, route, available, reserve, limit);
+    report.storage_limit_bytes = config.map(|cfg| cfg.storage.max_stored_bytes);
+    Ok(report)
 }
 
 pub fn starter_report_with(
@@ -258,6 +265,7 @@ pub fn starter_report_with(
         available_disk_bytes,
         reserve_bytes,
         storage_limit_bytes,
+        remaining_storage_bytes: storage_limit_bytes,
         entries,
         local_folder_guidance: "Already have model files locally? Run `modelprepper add <repo> --review`, then `modelprepper verify-local --config <file> --plan <id> --path <dir>` and `modelprepper adopt --config <file> --plan <id> --path <dir> --copy`.",
         network_contact: false,

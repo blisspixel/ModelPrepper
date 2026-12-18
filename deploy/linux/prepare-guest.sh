@@ -109,6 +109,13 @@ fi
 command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload
 findmnt -rn --mountpoint "$mountpoint" >/dev/null 2>&1 || mount "$mountpoint"
 [ "$(findmnt -rn --mountpoint "$mountpoint" -o UUID)" = "$uuid" ] || die "$mountpoint is not the expected filesystem $uuid"
+# Compare the open directory with the mount table in case a parent hides the data disk.
+exec 9<"$mountpoint"
+visible_id=$(awk '$1 == "mnt_id:" {print $2}' /proc/self/fdinfo/9)
+exec 9<&-
+if [ -z "$visible_id" ] || [ "$(findmnt -rn --mountpoint "$mountpoint" -o ID)" != "$visible_id" ]; then
+	die "the data mount is hidden or ambiguous"
+fi
 
 if ! id "$account" >/dev/null 2>&1; then
 	useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$account"

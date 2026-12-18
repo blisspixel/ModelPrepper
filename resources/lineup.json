@@ -1,0 +1,157 @@
+[
+  {
+    "role": "chat",
+    "repo": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+    "revision": "9217f5db79a29953eb74d5343926648285ec7e67",
+    "estimate_mb": 500,
+    "memory_gb": 2,
+    "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+  },
+  {
+    "role": "retrieval",
+    "repo": "Qwen/Qwen3-Embedding-0.6B",
+    "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+    "estimate_mb": 1250,
+    "memory_gb": 3
+  },
+  {
+    "role": "speech",
+    "repo": "openai/whisper-small",
+    "revision": "973afd24965f72e36ca33b3055d56a652f456b4d",
+    "estimate_mb": 1000,
+    "memory_gb": 4
+  },
+  {
+    "role": "coding",
+    "repo": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+    "revision": "2e1fd397ee46e1388853d2af2c993145b0f1098a",
+    "estimate_mb": 3100,
+    "memory_gb": 6
+  },
+  {
+    "role": "vision",
+    "repo": "Qwen/Qwen3-VL-2B-Instruct",
+    "revision": "89644892e4d85e24eaac8bacfd4f463576704203",
+    "estimate_mb": 4300,
+    "memory_gb": 8
+  },
+  {
+    "role": "translation",
+    "repo": "Qwen/Qwen2.5-7B-Instruct-GGUF",
+    "revision": "bb5d59e06d9551d752d08b292a50eb208b07ab1f",
+    "estimate_mb": 4700,
+    "memory_gb": 8,
+    "file": "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
+  },
+  {
+    "role": "coding",
+    "repo": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+    "revision": "13fb94bfda8c8cf22497dc57b78f391a9acb426a",
+    "estimate_mb": 4700,
+    "memory_gb": 8,
+    "file": "qwen2.5-coder-7b-instruct-q4_k_m.gguf"
+  },
+  {
+    "role": "chat",
+    "repo": "Qwen/Qwen3-14B-GGUF",
+    "revision": "530227a7d994db8eca5ab5ced2fb692b614357fd",
+    "estimate_mb": 9100,
+    "memory_gb": 16,
+    "file": "Qwen3-14B-Q4_K_M.gguf"
+  },
+  {
+    "role": "chat",
+    "repo": "Qwen/Qwen3-30B-A3B-GGUF",
+    "revision": "e4d4bafdfb96a411a163846265362aceb0b9c63a",
+    "estimate_mb": 18600,
+    "memory_gb": 24,
+    "file": "Qwen3-30B-A3B-Q4_K_M.gguf"
+  },
+  {
+    "role": "community",
+    "repo": "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
+    "revision": "c4b90228246aef7ecc6cb2be9d80575a911a0f3a",
+    "estimate_mb": 16600,
+    "memory_gb": 24,
+    "file": "Huihui-Qwen3.8-27B-abliterated-UD-DW-Q4_K_M.gguf"
+  },
+  {
+    "role": "chat",
+    "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+    "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+    "estimate_mb": 35300,
+    "memory_gb": 48,
+    "file": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
+  },
+  {
+    "role": "vision",
+    "repo": "Qwen/Qwen3.8-27B",
+    "revision": "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
+    "estimate_mb": 55700,
+    "memory_gb": 80
+  },
+  {
+    "role": "community",
+    "repo": "huihui-ai/Huihui-Qwen3.8-27B-abliterated",
+    "revision": "739e3c5b89849f6c238ce1e5b70008612ae42cdd",
+    "estimate_mb": 55700,
+    "memory_gb": 80
+  },
+  {
+    "role": "coding",
+    "repo": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+    "revision": "b2cff646eb4bb1d68355c01b18ae02e7cf42d120",
+    "estimate_mb": 61200,
+    "memory_gb": 80
+  },
+  {
+    "role": "reasoning",
+    "repo": "openai/gpt-oss-120b",
+    "revision": "b5c939de8f754692c1647ca79fbf85e8c1e70f8a",
+    "estimate_mb": 65500,
+    "memory_gb": 96
+  },
+  {
+    "role": "vision",
+    "repo": "Qwen/Qwen4-35B-A3B",
+    "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+    "estimate_mb": 114000,
+    "memory_gb": 160
+  },
+  {
+    "role": "chat",
+    "repo": "Qwen/Qwen3-235B-A22B-GGUF",
+    "revision": "211e807ecd6d37446a747409108783e39a04e80f",
+    "estimate_mb": 142300,
+    "memory_gb": 160,
+    "file": "Q4_K_M/Qwen3-235B-A22B-Q4_K_M-00001-of-00005.gguf"
+  },
+  {
+    "role": "chat",
+    "repo": "Qwen/Qwen3-Next-80B-A3B-Instruct",
+    "revision": "9c7f2fbe84465e40164a94cc16cd30b6999b0cc7",
+    "estimate_mb": 163000,
+    "memory_gb": 224
+  },
+  {
+    "role": "chat",
+    "repo": "Qwen/Qwen3-235B-A22B-Instruct-2507",
+    "revision": "ac9c66cc9b46af7306746a9250f23d47083d689e",
+    "estimate_mb": 471000,
+    "memory_gb": 640
+  },
+  {
+    "role": "reasoning",
+    "repo": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+    "estimate_mb": 511000,
+    "memory_gb": 768
+  },
+  {
+    "role": "reasoning",
+    "repo": "deepseek-ai/DeepSeek-V3.2",
+    "revision": "a7e62ac04ecb2c0a54d736dc46601c5606cf10a6",
+    "estimate_mb": 690000,
+    "memory_gb": 960
+  }
+]

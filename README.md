@@ -22,8 +22,10 @@ You are responsible for what you download, keep, run, and share, and for the law
 
 ## What it does
 
+- **Plan for your hardware.** [Compare a lineup](docs/getting-started.md#choose-a-lineup-for-your-hardware) against a small laptop allowance or an archive budget. Choose the memory target of the computer that will run each model.
 - **Verify and keep.** Pin a model to an exact commit, check its license evidence, approve it, and ModelPrepper downloads it in resumable segments, checks every file against the publisher's hashes, and seals it as an ordinary self-contained folder.
 - **Watch.** Check for new commits on demand or set up a schedule. If a repository becomes unavailable, a revision goes missing, or access is restricted, ModelPrepper records the event and shows which copies it protects.
+- **Check a headless vault.** [Inspect the Linux data mount and watch history](docs/headless-linux.md#check-a-system-watch-when-the-disk-is-missing) even when a disconnected disk prevents a scheduled check.
 - **Check an access claim.** [Compare two dated checks of one pinned weight file](docs/getting-started.md#check-access-to-one-weight-file) without downloading it.
 - **Keep what makes it usable.** [Save local runtime installers, dependencies and instructions](docs/getting-started.md#keep-tools-offline) alongside your models. Verify the files and try a real task offline.
 - **Recover.** Saved models stay on disk when a publisher disappears or storage fills up. ModelPrepper does not automatically delete them. You can rebuild the catalog offline or keep an optional second copy elsewhere.

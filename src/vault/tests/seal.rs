@@ -1351,3 +1351,12 @@ fn window_closes_before_admission_and_between_requests_without_losing_progress()
     assert_eq!(server.finish().len(), bodies().len());
     assert_eq!(custody_count(&config), 1);
 }
+
+#[test]
+fn interrupted_large_read_retries_below_observed_capacity() {
+    let mib = 1024 * 1024;
+    assert_eq!(smaller_range(256 * mib, 6 * mib, mib), 3 * mib);
+    assert_eq!(smaller_range(3 * mib, 1, mib), mib);
+    assert_eq!(smaller_range(mib, 1, mib), mib);
+    assert_eq!(smaller_range(128, 32, 128), 128);
+}

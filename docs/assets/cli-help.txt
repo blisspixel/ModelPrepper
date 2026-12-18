@@ -29,6 +29,8 @@ Setup:
                      setup, review, and recovery notices
   tui                Launch a read-only, offline keyboard terminal view of local
                      vault state
+  lineup             Plan a balanced offline shortlist against the connected
+                     disk and remaining quota
   add                Preview a model offline, or show the dated starter list
                      with --starter
 

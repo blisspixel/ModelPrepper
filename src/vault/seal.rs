@@ -346,10 +346,13 @@ fn fetch_with_clock(
         }
         RevisionStage::create(&plan_stage, &prepared.source, &files)?
     };
-    let allowance = segment_bytes.max(1);
+    let ceiling = segment_bytes.max(1);
+    // Start small so even the first checkpoint can fit a slow connection.
+    // Keep the request bound finite even on a persistently slow route.
+    let floor = ceiling.min(1024 * 1024);
+    let mut allowance = floor;
     let planned_segments = files.iter().fold(0usize, |sum, file| {
-        let chunks =
-            usize::try_from(file.size_bytes.div_ceil(allowance).max(1)).unwrap_or(usize::MAX);
+        let chunks = usize::try_from(file.size_bytes.div_ceil(floor).max(1)).unwrap_or(usize::MAX);
         sum.saturating_add(chunks)
     });
     let retry_headroom = planned_segments.saturating_mul(max_segment_retries);
@@ -388,16 +391,26 @@ fn fetch_with_clock(
         #[cfg(test)]
         crate::fixture::transfer_checkpoint("before_request");
         let attempt = http.segment_scope();
+        let started = std::time::Instant::now();
         let result = session.stage_next_with(&attempt, base, allowance);
+        let elapsed = started.elapsed();
         super::measurement::finish(config, &period, plan_id, attempt.payload_read())?;
         match result {
-            Ok(_) => consecutive_retries = 0,
+            Ok(_) => {
+                consecutive_retries = 0;
+                if attempt.payload_read() == allowance && elapsed.as_secs() < 5 {
+                    allowance = allowance.saturating_mul(2).min(ceiling);
+                }
+            }
             Err(error)
                 if is_retryable_segment_error(&error)
                     && consecutive_retries < max_segment_retries
                     && steps < cap =>
             {
                 consecutive_retries += 1;
+                if error.code == "source_read_failed" && attempt.payload_read() > 0 {
+                    allowance = smaller_range(allowance, attempt.payload_read(), floor);
+                }
                 if !retry_backoff.is_zero() {
                     let shift = u32::try_from(consecutive_retries - 1).unwrap_or(4).min(4);
                     std::thread::sleep(retry_backoff.saturating_mul(1u32 << shift));
@@ -1392,6 +1405,10 @@ pub(crate) fn checked_stage(config: &Config, stage: &Path) -> Result<PathBuf> {
         }
     }
     Ok(stage)
+}
+
+fn smaller_range(current: u64, received: u64, floor: u64) -> u64 {
+    (current.min(received) / 2).max(floor)
 }
 
 fn is_retryable_segment_error(error: &Error) -> bool {

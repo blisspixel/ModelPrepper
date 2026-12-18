@@ -1,8 +1,8 @@
 preview  no files written
-  models  /tmp/modelprepper-demo-zFsexI/vault/models
-  catalog  /tmp/modelprepper-demo-zFsexI/vault/catalog
-  downloads  /tmp/modelprepper-demo-zFsexI/vault/modelprepper-stage
-  config  /tmp/modelprepper-demo-zFsexI/config.toml
+  models  /tmp/modelprepper-demo-nuYG5c/vault/models
+  catalog  /tmp/modelprepper-demo-nuYG5c/vault/catalog
+  downloads  /tmp/modelprepper-demo-nuYG5c/vault/modelprepper-stage
+  config  /tmp/modelprepper-demo-nuYG5c/config.toml
   disk free  31.2 GB (29.0 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)

@@ -2168,7 +2168,11 @@ pub fn render_schedule_status(
     ));
     lines.push(field(
         columns,
-        "last run",
+        if status.host == crate::schedule::Host::Systemd {
+            "last trigger"
+        } else {
+            "last run"
+        },
         status.last_run.as_deref().unwrap_or("none recorded"),
     ));
     lines.push(field(columns, "preview", &status.preview));

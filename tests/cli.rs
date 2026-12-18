@@ -1011,6 +1011,37 @@ fn an_empty_watch_stays_offline_without_a_vault() {
         "stage",
     ]);
     assert!(json.status.success(), "{json:?}");
+    assert!(json.stderr.is_empty());
+    let events = binary(&[
+        "watch",
+        "--config",
+        config.to_str().unwrap(),
+        "--journal-events",
+        "--json",
+        "--quiet",
+    ]);
+    assert!(events.status.success());
+    assert_eq!(
+        String::from_utf8(events.stderr)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "modelprepper-watch-v1 started",
+            "modelprepper-watch-v1 empty"
+        ]
+    );
+    let bad = binary(&[
+        "watch",
+        "--config",
+        dir.path().join("missing").to_str().unwrap(),
+        "--journal-events",
+        "--json",
+    ]);
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8(bad.stderr).unwrap();
+    assert!(stderr.contains("modelprepper-watch-v1 failed"));
+    assert!(!stderr.contains("succeeded"));
     let body: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(body["status"], "watched");
     assert_eq!(body["transfer_authorized"], false);
@@ -2122,4 +2153,64 @@ fn explain_requires_explicit_send_and_keeps_the_local_report_on_failure() {
             .status
             .success()
     );
+}
+
+#[test]
+fn lineup_respects_target_allowance_and_a_disconnected_disk() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let volume = root.join("models");
+    let mut config = modelprepper::Config::default_for(root.join("catalog"), volume.clone());
+    config.storage.min_free_bytes = 1_000_000;
+    config.storage.max_stored_bytes = 2_000_000_000;
+    modelprepper::vault::initialize(&config).unwrap();
+    let path = root.join("vault.toml");
+    fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "lineup",
+            "--config",
+            path.to_str().unwrap(),
+            "--memory",
+            "24GB",
+            "--json",
+        ];
+        args.extend(extra);
+        binary(&args)
+    };
+    let out = run(&["--budget", "500MB"]);
+    assert!(out.status.success(), "{out:?}");
+    let plan: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(plan["planned_bytes"].as_u64().unwrap() <= 500_000_000);
+    assert_eq!(plan["remaining_quota_bytes"], 2_000_000_000u64);
+    assert_eq!(plan["network_contact"], false);
+    assert_eq!(plan["transfer_authorized"], false);
+    assert!(
+        plan["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["role"] != "community"
+                && (!p["included"].as_bool().unwrap() || p["memory_gb"].as_u64().unwrap() <= 24))
+    );
+    let expanded = run(&["--archive", "--include-community"]);
+    assert!(expanded.status.success());
+    let more: serde_json::Value = serde_json::from_slice(&expanded.stdout).unwrap();
+    assert!(
+        more["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["role"] == "community")
+    );
+    assert!(more["planned_bytes"].as_u64().unwrap() <= 2_000_000_000);
+    assert!(
+        modelprepper::vault::proposals(&config, None, 10)
+            .unwrap()
+            .proposals
+            .is_empty()
+    );
+    fs::rename(&volume, root.join("detached")).unwrap();
+    assert!(!run(&[]).status.success());
+    assert!(!volume.exists());
 }
