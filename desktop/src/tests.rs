@@ -807,6 +807,7 @@ fn add_screen_shows_starter_models_and_retention_dry_run_renders_offline() {
     )
     .unwrap();
     let Report::Locator(loc) = run(Job::VerifyLocator {
+        plan: None,
         manifest: locator_path,
     })
     .unwrap() else {
@@ -815,6 +816,8 @@ fn add_screen_shows_starter_models_and_retention_dry_run_renders_offline() {
     assert!(!loc.network_contact);
     assert!(!loc.transfer_authorized);
     assert!(loc.witness_signature_present);
+    assert!(loc.scope_note().contains("No saved review"));
+    assert!(loc.signature_label().contains("not authenticated"));
     app.navigate(Page::Report(Box::new(Report::Locator(loc))));
     let loc_labels = frame(&mut app, &ctx, 420.);
     assert!(

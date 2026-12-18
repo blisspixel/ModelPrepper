@@ -78,6 +78,27 @@ impl Http {
         Ok((body, link))
     }
 
+    /// Observe only the publisher response. Never follow a redirect to a payload.
+    pub(crate) fn publisher_head(&self, url: &Url) -> Result<ureq::http::Response<ureq::Body>> {
+        validate_url(url, None)?;
+        #[cfg(test)]
+        let url = &Url::parse(self.test_origin.as_deref().expect("HEAD fixture required"))
+            .unwrap()
+            .join(url.path())
+            .unwrap();
+        crate::network::announce(&self.agent, url);
+        self.agent
+            .head(url.as_str())
+            .header("Accept-Encoding", "identity")
+            .call()
+            .map_err(|_| {
+                Error::new(
+                    "source_unavailable",
+                    "Publisher metadata request failed. Keep the previous observation.",
+                )
+            })
+    }
+
     pub(crate) fn open(
         &self,
         url: &Url,
@@ -227,6 +248,10 @@ fn identity_encoding(value: &ureq::http::HeaderValue) -> bool {
                 .split(',')
                 .all(|part| part.trim().eq_ignore_ascii_case("identity"))
     })
+}
+
+pub(crate) fn trusted_hub_link(value: &str) -> bool {
+    Url::parse(value).is_ok_and(|url| validate_url(&url, None).is_ok())
 }
 
 fn validate_url(url: &Url, test_origin: Option<&str>) -> Result<()> {

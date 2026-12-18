@@ -277,6 +277,23 @@ Run `modelprepper brief` on the machine holding the catalog. Start with unavaila
 
 The briefing works without a model, provider or timer. It reads saved observations and measures disk space. Run `status` locally for disk names and quota usage, `alerts` for sources and `proposals list` for individual decisions. Check the exact plan before authorizing a transfer.
 
+### Check access to one weight file
+
+A hosted API can close while public weights remain available. Use `scout` to check the file itself. Copy the repository, full commit and file path from your review. Replace the example values below. The first command previews the exact URL offline.
+
+```text
+modelprepper scout --repo owner/model --revision COMMIT --file model.safetensors
+modelprepper scout --repo owner/model --revision COMMIT --file model.safetensors --check --json > before.json
+modelprepper scout --repo owner/model --revision COMMIT --file model.safetensors --check --previous before.json --json > after.json
+modelprepper scout --repo owner/model --revision COMMIT --file model.safetensors --previous before.json --replay after.json
+```
+
+Only use `--check` when you want Hugging Face to receive the repository, commit and file path. Add `--config FILE` to use your configured route. The check stops before downloading weights. It cannot prove that the linked bytes are retrievable.
+
+Keep a successful first observation. Check again later, writing to a **new** filename each time. Shell redirection can erase an earlier report before the command starts. Replay compares dated observations offline. Use reports you trust because local JSON can be edited.
+
+For context, add `--feed FILE` for each local news feed. Run `news-check --feed FILE` to see individual stories. A headline alone cannot prompt a preservation review. If the publisher now reports gated access or a missing file or revision, check your copies and permissions. An ambiguous failure calls for a retry.
+
 ### Optional Ollama explanation
 
 Use a trusted, local-only Ollama server with an installed GGUF model. Substitute its exact name and tag for `example:small`. The CLI never installs a model. On a small computer you can keep using `brief` without any inference cost.

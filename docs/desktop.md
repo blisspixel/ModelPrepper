@@ -6,19 +6,19 @@ Read [first steps](start.md) in your language. Open `START-HERE.txt` next to the
 
 ## Download the preview
 
-Choose a desktop archive from [v0.18.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.18.0). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.19.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.19.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.18.0/modelprepper-v0.18.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.18.0/modelprepper-v0.18.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.18.0/modelprepper-v0.18.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.18.0/modelprepper-v0.18.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.19.0/modelprepper-v0.19.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.19.0/modelprepper-v0.19.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.19.0/modelprepper-v0.19.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.19.0/modelprepper-v0.19.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
 These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and [build from source](#run-from-a-checkout) if needed. Linux requires a graphical session and OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.18.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.19.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -57,6 +57,8 @@ These Linux examples use small local files. Choose an image for a larger view.
 With a vault open and no text field active, press Ctrl (Cmd on macOS) plus 1 for Library, 2 for Add model, 3 for Saved reviews, 4 for Source events or 5 for Settings. Ctrl/Cmd+R refreshes supported local views. Escape backs out of a review decision or local folder confirmation. Settings includes a glossary and commands you can copy.
 
 **Language (offline catalog)** remembers a choice among 50 languages for two notices, on Add model and **Verify offline recovery locator**. Controls stay in English. The locator check reads local JSON without contacting a mirror or granting approval. **About ModelPrepper** shows the desktop version and manual update guidance.
+
+In **Saved reviews**, open **Plan and disk identifiers** and choose **Copy plan ID**. Paste it into **Verify offline recovery locator** in Settings to compare selected file declarations. Leave the field empty to inspect the manifest alone. Even a complete match leaves the recovery link and witness signature unverified. Check any donor folder separately with `verify-local --config FILE --plan PLAN_ID --path FOLDER`.
 
 The page stays visible with its controls disabled during a job. Verification counts files. Backup counts checks of the original and preparation of the second copy. **Stop after current file** can take several minutes for one large file. Retry verification from the beginning. Retry the same backup to recheck and reuse completed staged files. Once publication begins, let the final check finish before ejecting either disk.
 

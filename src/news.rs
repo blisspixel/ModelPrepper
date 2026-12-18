@@ -770,11 +770,10 @@ fn story_dedup_key(title: &str, link: &str, deceptive_link: bool) -> String {
         let query_suffix = if kept_query.is_empty() {
             String::new()
         } else {
-            let joined = kept_query
-                .into_iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("&");
+            // A decoded '&' inside a value must not turn into a second parameter.
+            let joined = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(kept_query)
+                .finish();
             format!("?{joined}")
         };
         return format!("url:{clean_host}{port}{path}{query_suffix}");
@@ -857,6 +856,42 @@ fn classify_stance(title: &str, summary: Option<&str>) -> &'static str {
         Some(s) => format!("{} {}", title.to_ascii_lowercase(), s.to_ascii_lowercase()),
         None => title.to_ascii_lowercase(),
     };
+    // A hosted endpoint sunset alone says nothing about published weight access.
+    if ["api", "endpoint", "hosted service"]
+        .iter()
+        .any(|word| has_word(&lower, word))
+        && [
+            "deprecated",
+            "sunset",
+            "retired",
+            "discontinued",
+            "shutting down",
+            "shutdown",
+            "removed",
+        ]
+        .iter()
+        .any(|word| has_word(&lower, word))
+        && (![
+            "weights",
+            "weight",
+            "checkpoint",
+            "download",
+            "gguf",
+            "safetensors",
+        ]
+        .iter()
+        .any(|word| has_word(&lower, word))
+            || [
+                "weights unchanged",
+                "weights are unchanged",
+                "weights remain public",
+                "weights remain available",
+            ]
+            .iter()
+            .any(|word| has_word(&lower, word)))
+    {
+        return "service_notice";
+    }
     let removal = [
         "removed",
         "deleted",
@@ -1254,6 +1289,18 @@ mod tests {
         assert_eq!(bad_report.unavailable_feed_count, 6);
         assert_eq!(bad_report.feeds[0].retrieval_outcome, "oversized");
         assert_eq!(bad_report.feeds[1].retrieval_outcome, "malformed");
+    }
+
+    #[test]
+    fn encoded_delimiter_is_not_a_second_parameter() {
+        assert_ne!(
+            story_dedup_key("", "https://example.org/a?k=x%26z%3Dy", false),
+            story_dedup_key("", "https://example.org/a?k=x&z=y", false)
+        );
+        assert_ne!(
+            classify_stance("Hosted API deprecated and weights removed", None),
+            "service_notice"
+        );
     }
 
     #[test]
