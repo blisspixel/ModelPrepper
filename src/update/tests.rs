@@ -138,6 +138,7 @@ fn already_current_and_check_only_do_not_download_or_mutate() {
             check: true,
             yes: false,
             version: None,
+            ..Default::default()
         },
         "0.2.0",
         &installed,
@@ -291,6 +292,7 @@ fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
             check: false,
             yes: true,
             version: None,
+            ..Default::default()
         },
         "0.1.0",
         &installed,
@@ -323,6 +325,7 @@ fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
             check: false,
             yes: true,
             version: None,
+            ..Default::default()
         },
         "0.1.0",
         &installed,
@@ -358,6 +361,7 @@ fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
             check: false,
             yes: true,
             version: None,
+            ..Default::default()
         },
         "0.1.0",
         &installed,
@@ -397,6 +401,7 @@ fn cancelled_install_and_failed_verification_leave_existing_binary_unchanged() {
             check: false,
             yes: true,
             version: None,
+            ..Default::default()
         },
         "0.1.0",
         &installed,
@@ -435,6 +440,7 @@ fn prerelease_and_preview_tags_stay_separate_from_latest() {
                 check: true,
                 yes: false,
                 version: None,
+                ..Default::default()
             },
             "0.0.9",
             &installed,
@@ -463,6 +469,7 @@ fn prerelease_and_preview_tags_stay_separate_from_latest() {
             check: true,
             yes: false,
             version: Some("v0.2.0-rc.1".into()),
+            ..Default::default()
         },
         "0.1.0",
         &installed,
@@ -544,6 +551,7 @@ fn missing_stable_release_untrusted_redirect_and_parsers_fail_closed() {
             check: true,
             yes: false,
             version: None,
+            ..Default::default()
         },
         "0.1.0",
         &installed,
@@ -571,6 +579,7 @@ fn missing_stable_release_untrusted_redirect_and_parsers_fail_closed() {
             check: true,
             yes: false,
             version: None,
+            ..Default::default()
         },
         "0.1.0",
         &installed,
@@ -650,6 +659,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
             check: true,
             yes: false,
             version: None,
+            ..Default::default()
         },
         "0.2.0",
         &installed,
@@ -672,6 +682,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 check: true,
                 yes: false,
                 version: None,
+                ..Default::default()
             },
             (0..6)
                 .map(|i| response(302, &format!("Location: /r{i}\r\n"), b""))
@@ -683,6 +694,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 check: true,
                 yes: false,
                 version: None,
+                ..Default::default()
             },
             vec![response(302, "", b"")],
             "invalid_redirect",
@@ -692,6 +704,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 check: true,
                 yes: false,
                 version: None,
+                ..Default::default()
             },
             vec![response(200, "Content-Encoding: gzip\r\n", b"{}")],
             "unexpected_encoding",
@@ -701,6 +714,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 check: true,
                 yes: false,
                 version: None,
+                ..Default::default()
             },
             vec![response(500, "", b"error")],
             "release_unavailable",
@@ -710,6 +724,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 check: true,
                 yes: false,
                 version: Some("v0.9.0".into()),
+                ..Default::default()
             },
             vec![response(404, "", b"{}")],
             "release_not_found",
@@ -719,6 +734,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 check: true,
                 yes: false,
                 version: Some("v0.9.0".into()),
+                ..Default::default()
             },
             vec![response(200, "", &release_json("v0.8.0", false, false))],
             "release_mismatch",
@@ -728,6 +744,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 check: true,
                 yes: false,
                 version: None,
+                ..Default::default()
             },
             vec![response(
                 200,
@@ -741,6 +758,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 check: false,
                 yes: true,
                 version: None,
+                ..Default::default()
             },
             vec![
                 response(200, "", &release_json("v0.2.0", false, false)),
@@ -753,6 +771,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 check: false,
                 yes: true,
                 version: None,
+                ..Default::default()
             },
             vec![
                 response(200, "", &release_json("v0.2.0", false, false)),
@@ -771,6 +790,7 @@ fn release_http_and_error_paths_and_text_renderer_are_covered() {
                 check: false,
                 yes: true,
                 version: None,
+                ..Default::default()
             },
             vec![
                 response(200, "", &release_json("v0.2.0", false, false)),
@@ -1078,4 +1098,359 @@ fn release_rate_limit_distinguishes_denials_and_only_displays_numeric_headers() 
         assert!(!error.message.contains("forged"));
         server.finish();
     }
+}
+
+#[test]
+fn desktop_apply_steps_name_each_package_without_replacing_the_install() {
+    for (triple, ext, marker) in [
+        (
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            "start modelprepper-desktop",
+        ),
+        (
+            "aarch64-unknown-linux-gnu",
+            "tar.gz",
+            "start modelprepper-desktop",
+        ),
+        ("aarch64-apple-darwin", "tar.gz", "ModelPrepper.app"),
+        ("x86_64-pc-windows-msvc", "zip", "modelprepper-desktop.exe"),
+    ] {
+        let guidance = desktop_apply_guidance(PlatformTarget {
+            triple,
+            archive_ext: ext,
+            binary_name: "modelprepper-desktop",
+        });
+        assert!(guidance.contains(marker), "{triple}: {guidance}");
+        assert!(guidance.contains("was not changed"), "{triple}");
+        assert!(guidance.contains("Checksums matched"), "{triple}");
+    }
+}
+
+fn desktop_options(
+    preview: bool,
+    check: bool,
+    version: Option<String>,
+    destination: Option<PathBuf>,
+) -> UpdateOptions {
+    UpdateOptions {
+        check,
+        yes: !check,
+        version,
+        product: UpdateProduct::Desktop,
+        preview,
+        destination,
+    }
+}
+
+fn release_list(items: &[(&str, bool, bool)]) -> Vec<u8> {
+    let values: Vec<_> = items
+        .iter()
+        .map(|(tag, prerelease, draft)| {
+            serde_json::json!({
+                "tag_name": tag,
+                "html_url": format!("https://github.com/blisspixel/ModelPrepper/releases/tag/{tag}"),
+                "prerelease": prerelease,
+                "draft": draft
+            })
+        })
+        .collect();
+    serde_json::to_vec(&values).unwrap()
+}
+
+#[test]
+fn desktop_preview_check_selects_newest_preview_without_downloading() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
+    fs::write(&installed, b"existing-binary").unwrap();
+    let server = Server::new(vec![response(
+        200,
+        "",
+        &release_list(&[
+            ("v0.9.0", false, false),
+            ("v0.5.0", true, true),
+            ("v0.3.0", true, false),
+            ("v0.4.0", true, false),
+            ("not-a-tag", true, false),
+        ]),
+    )]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.2.0");
+    let mut confirm = |_prompt: &str| panic!("check must not prompt");
+    let report = run_update_with(
+        &desktop_options(true, true, None, None),
+        "0.2.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap();
+    let requests = server.finish();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].contains("/repos/blisspixel/ModelPrepper/releases?per_page=20 "));
+    assert_eq!(report.status, "update_available");
+    assert!(report.prerelease);
+    assert!(!report.updated);
+    assert_eq!(report.target_tag.as_deref(), Some("v0.4.0"));
+    let asset = target.named_asset("v0.4.0", UpdateProduct::Desktop);
+    assert_eq!(report.asset_name.as_deref(), Some(asset.as_str()));
+    assert!(asset.contains("-desktop-"));
+    assert_eq!(fs::read(&installed).unwrap(), b"existing-binary");
+}
+
+#[test]
+fn desktop_stable_channel_rejects_a_prerelease_latest_release() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
+    fs::write(&installed, b"existing-binary").unwrap();
+    let server = Server::new(vec![response(
+        200,
+        "",
+        &release_json("v0.3.0", true, false),
+    )]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.2.0");
+    let mut confirm = |_prompt: &str| panic!("stable rejection must not prompt");
+    let error = run_update_with(
+        &desktop_options(false, true, None, None),
+        "0.2.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap_err();
+    server.finish();
+    assert_eq!(error.code, "prerelease_rejected");
+    assert_eq!(fs::read(&installed).unwrap(), b"existing-binary");
+}
+
+#[test]
+fn desktop_verified_archive_keeps_the_current_install() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join("modelprepper-desktop");
+    fs::write(&installed, b"keep-me-intact").unwrap();
+    let archive = b"desktop-archive-bytes";
+    let asset = target.named_asset("v0.3.0", UpdateProduct::Desktop);
+    let sums = format!("{}  {asset}\n", sha256_hex(archive));
+    let sums512 = format!("{}  {asset}\n", sha512_hex(archive));
+    let server = Server::new(vec![
+        response(200, "", &release_json("v0.3.0", true, false)),
+        response(200, "", sums.as_bytes()),
+        response(200, "", sums512.as_bytes()),
+        response(200, "", archive),
+    ]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.2.0");
+    let destination = root.join("download");
+    fs::create_dir(&destination).unwrap();
+    let mut confirm = |_prompt: &str| panic!("explicit save must not prompt");
+    let report = run_update_with(
+        &desktop_options(
+            true,
+            false,
+            Some("v0.3.0".into()),
+            Some(destination.clone()),
+        ),
+        "0.2.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap();
+    server.finish();
+    assert_eq!(report.status, "verified");
+    assert!(!report.updated);
+    assert_eq!(report.sha256.as_deref(), Some(sha256_hex(archive).as_str()));
+    assert_eq!(report.sha512.as_deref(), Some(sha512_hex(archive).as_str()));
+    let guidance = report.guidance.unwrap();
+    assert!(guidance.contains("Checksums matched"));
+    assert!(guidance.contains("was not changed"));
+    let marker = if target.triple.contains("windows") {
+        "modelprepper-desktop.exe"
+    } else if target.triple.contains("apple") {
+        "ModelPrepper.app"
+    } else {
+        "start modelprepper-desktop"
+    };
+    assert!(guidance.contains(marker), "{guidance}");
+    assert_eq!(fs::read(&installed).unwrap(), b"keep-me-intact");
+    assert_eq!(fs::read(destination.join(&asset)).unwrap(), archive);
+}
+
+#[test]
+fn desktop_checksum_mismatch_and_failed_check_leave_the_folder_empty() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
+    fs::write(&installed, b"keep-me-intact").unwrap();
+    let destination = root.join("download");
+    fs::create_dir(&destination).unwrap();
+    let asset = target.named_asset("v0.3.0", UpdateProduct::Desktop);
+    let archive = b"desktop-archive-bytes";
+    let bad_sums = format!("{}  {asset}\n", "0".repeat(64));
+    let sums512 = format!("{}  {asset}\n", sha512_hex(archive));
+    let server = Server::new(vec![
+        response(200, "", &release_json("v0.3.0", true, false)),
+        response(200, "", bad_sums.as_bytes()),
+        response(200, "", sums512.as_bytes()),
+        response(200, "", archive),
+    ]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.2.0");
+    let mut confirm = |_prompt: &str| Ok(true);
+    let error = run_update_with(
+        &desktop_options(
+            true,
+            false,
+            Some("v0.3.0".into()),
+            Some(destination.clone()),
+        ),
+        "0.2.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap_err();
+    server.finish();
+    assert_eq!(error.code, "checksum_mismatch");
+    assert!(fs::read_dir(&destination).unwrap().next().is_none());
+    assert_eq!(fs::read(&installed).unwrap(), b"keep-me-intact");
+
+    let missing_sha512 = Server::new(vec![
+        response(200, "", &release_json("v0.3.0", true, false)),
+        response(200, "", bad_sums.as_bytes()),
+        response(404, "", b""),
+    ]);
+    let missing_base = Url::parse(&missing_sha512.origin).unwrap();
+    let missing_http = ReleaseHttp::fixture(&missing_sha512.origin, "0.2.0");
+    let error = run_update_with(
+        &desktop_options(
+            true,
+            false,
+            Some("v0.3.0".into()),
+            Some(destination.clone()),
+        ),
+        "0.2.0",
+        &installed,
+        target,
+        &missing_base,
+        &missing_base,
+        &missing_http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap_err();
+    let requests = missing_sha512.finish();
+    assert_eq!(error.code, "checksums_unavailable");
+    assert_eq!(requests.len(), 3);
+    assert!(fs::read_dir(&destination).unwrap().next().is_none());
+
+    let offline = Server::new(vec![response(500, "", b"down")]);
+    let offline_base = Url::parse(&offline.origin).unwrap();
+    let offline_http = ReleaseHttp::fixture(&offline.origin, "0.2.0");
+    let error = run_update_with(
+        &desktop_options(true, true, None, Some(destination.clone())),
+        "0.2.0",
+        &installed,
+        target,
+        &offline_base,
+        &offline_base,
+        &offline_http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap_err();
+    offline.finish();
+    assert_eq!(error.code, "release_unavailable");
+    assert!(fs::read_dir(&destination).unwrap().next().is_none());
+}
+
+#[test]
+fn desktop_cancelled_save_and_source_checkout_do_not_contact_or_replace() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let installed = root.join(target.binary_name);
+    fs::write(&installed, b"keep-me-intact").unwrap();
+    let destination = root.join("download");
+    fs::create_dir(&destination).unwrap();
+    let server = Server::new(vec![response(
+        200,
+        "",
+        &release_json("v0.3.0", true, false),
+    )]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.2.0");
+    let mut decline = |_prompt: &str| Ok(false);
+    let mut options = desktop_options(
+        true,
+        false,
+        Some("v0.3.0".into()),
+        Some(destination.clone()),
+    );
+    options.yes = false;
+    let report = run_update_with(
+        &options,
+        "0.2.0",
+        &installed,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut decline,
+        &ok_verify,
+    )
+    .unwrap();
+    let requests = server.finish();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(report.status, "cancelled");
+    assert!(!report.updated);
+    assert!(fs::read_dir(&destination).unwrap().next().is_none());
+    assert_eq!(fs::read(&installed).unwrap(), b"keep-me-intact");
+
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"desktop\"\n").unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let exe = root.join("target/release/modelprepper-desktop");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"dev-binary").unwrap();
+    let server = Server::new(vec![]);
+    let base = Url::parse(&server.origin).unwrap();
+    let http = ReleaseHttp::fixture(&server.origin, "0.2.0");
+    let mut confirm = |_prompt: &str| panic!("source checkout must not prompt");
+    let report = run_update_with(
+        &desktop_options(true, false, None, Some(destination)),
+        "0.2.0",
+        &exe,
+        target,
+        &base,
+        &base,
+        &http,
+        &mut confirm,
+        &ok_verify,
+    )
+    .unwrap();
+    server.finish();
+    assert_eq!(report.status, "source_checkout");
+    assert!(!report.network_contact);
+    assert!(report.guidance.unwrap().contains("desktop/Cargo.toml"));
+    assert_eq!(fs::read(&exe).unwrap(), b"dev-binary");
 }

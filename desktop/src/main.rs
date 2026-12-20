@@ -99,6 +99,33 @@ fn error_advice(error: &str) -> &str {
         ) => {
             "Could not reach the publisher or read its response. Check your connection and network settings before trying again."
         }
+        Some(
+            "release_unavailable"
+            | "release_not_found"
+            | "checksums_unavailable"
+            | "release_asset_unavailable",
+        ) => {
+            "Could not reach GitHub Releases or read the release files. Check your connection and network settings. Nothing was changed."
+        }
+        Some("no_stable_release") => {
+            "No stable release is published yet. Choose the preview channel to check preview releases."
+        }
+        Some("no_preview_release") => {
+            "No preview release was found. The stable channel stays separate."
+        }
+        Some("checksum_mismatch") => {
+            "The archive did not match its published checksums. Nothing was saved and the current install was not changed."
+        }
+        Some("release_rate_limited") => {
+            "GitHub is limiting release checks. Wait before trying again. Nothing was changed."
+        }
+        Some("channel_mismatch" | "prerelease_rejected") => {
+            "That release is on the other channel. Switch channels and check again. Nothing was changed."
+        }
+        Some("update_destination_exists") => {
+            "That folder already contains this archive. Choose a different folder. Nothing was replaced."
+        }
+        Some("invalid_output") => "Choose an empty folder with its full path.",
         Some("settings_saved") => {
             "The setting was saved. Reopen Settings to see the current values."
         }
@@ -145,6 +172,8 @@ struct Forms {
     backup_root: String,
     local: String,
     filter: String,
+    update_preview: bool,
+    update_folder: String,
     tools: tools::Input,
     disk_label: String,
     disk_folder: String,
@@ -191,6 +220,7 @@ impl Desktop {
                     .into(),
                 revision: "main".into(),
                 language_override: appearance::load_language(),
+                update_preview: true,
                 ..Default::default()
             },
             smoke,
@@ -240,6 +270,8 @@ impl Desktop {
             Job::LoadDiscoverySnapshot { .. } => "Loading saved discovery snapshot offline",
             Job::NewsCheck { .. } => "Reading local model news feed offline",
             Job::VerifyLocator { .. } => "Qualifying offline recovery locator manifest",
+            Job::CheckDesktopUpdate { .. } => "Checking GitHub Releases",
+            Job::SaveDesktopUpdate { .. } => "Downloading and verifying the desktop archive",
             Job::Review(_) => "Requesting evidence from Hugging Face",
             _ => "Reading local storage",
         };
@@ -440,7 +472,15 @@ impl Desktop {
                         .inner_margin(Margin::symmetric(16, 10))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui|{brand(ui);self.appearance.selector(ui,true);});
+                            ui.horizontal_wrapped(|ui| {
+                                brand(ui);
+                                ui.label(
+                                    RichText::new(concat!("Preview  ", env!("CARGO_PKG_VERSION")))
+                                        .size(13.)
+                                        .color(colors(ui).muted),
+                                );
+                                self.appearance.selector(ui, true);
+                            });
                         });
                     Frame::new()
                         .inner_margin(Margin::symmetric(10, 4))
@@ -602,6 +642,11 @@ impl Desktop {
                     ) =>
             {
                 submit = Some(Job::Open)
+            }
+            Page::Report(report)
+                if escape && matches!(report.as_ref(), Report::DesktopUpdate(_)) =>
+            {
+                submit = Some(Job::Settings)
             }
             Page::Report(report) => report_page(ui, report, &mut submit, &mut go, &mut self.forms),
         }
@@ -804,7 +849,7 @@ fn report_page(
                 &mut forms.language_override,
                 &mut forms.language_unsaved,
             );
-            preferences::guide_section(ui);
+            preferences::guide_section(ui, &mut forms.update_preview, submit);
             ui.add_space(6.);
             ui.collapsing("Verify offline recovery locator", |ui| {
                 card(ui, |ui| {
@@ -1324,6 +1369,13 @@ fn report_page(
         Report::Inspection(report) => inspection::show(ui, report),
         Report::Tools(report) => tools::show(ui, report, submit, go),
         Report::ToolRestore(report) => restore::show(ui, report, submit, go),
+        Report::DesktopUpdate(report) => preferences::update_result(
+            ui,
+            report,
+            forms.update_preview,
+            &mut forms.update_folder,
+            submit,
+        ),
     }
 }
 

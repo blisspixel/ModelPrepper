@@ -1,6 +1,10 @@
 # Roadmap
 
-The [v0.20.1 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.20.1) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+The [v0.21.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.21.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+
+## Delivered in v0.21.0
+
+Settings shows the desktop preview version on a narrow window. **Check for updates** contacts GitHub Releases only after you press it. The preview channel selects the newest prerelease among the 20 most recent releases. The stable channel still reads the latest stable release and refuses a prerelease. After SHA-256 and SHA-512 match, the verified desktop archive is saved in a folder you choose. The running program stays in place. Close the app, extract the archive, and back up the catalog before you switch. Opening the window does not check for updates. Clean-machine install, rollback, and proxy drills stay in wave 78.
 
 ## Delivered in v0.20.1
 

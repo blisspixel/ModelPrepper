@@ -23,11 +23,23 @@ const MAX_CHECKSUMS_BYTES: u64 = 256 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 134_217_728;
 const PREVIEW_ONLY_TAG: &str = "v0.1.0";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdateProduct {
+    #[default]
+    Cli,
+    Desktop,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UpdateOptions {
     pub check: bool,
     pub yes: bool,
     pub version: Option<String>,
+    pub product: UpdateProduct,
+    /// When true, select the newest preview release instead of the stable latest release.
+    pub preview: bool,
+    /// Folder that receives a verified desktop archive. The running program is not replaced.
+    pub destination: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -108,8 +120,21 @@ impl PlatformTarget {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn asset_name(&self, tag: &str) -> String {
-        format!("modelprepper-{tag}-{}.{}", self.triple, self.archive_ext)
+        self.named_asset(tag, UpdateProduct::Cli)
+    }
+
+    pub(crate) fn named_asset(&self, tag: &str, product: UpdateProduct) -> String {
+        match product {
+            UpdateProduct::Cli => {
+                format!("modelprepper-{tag}-{}.{}", self.triple, self.archive_ext)
+            }
+            UpdateProduct::Desktop => format!(
+                "modelprepper-{tag}-desktop-{}.{}",
+                self.triple, self.archive_ext
+            ),
+        }
     }
 }
 
@@ -433,7 +458,7 @@ pub fn run_update(options: &UpdateOptions) -> Result<UpdateReport> {
     run_routed(options, None)
 }
 
-pub(crate) fn run_routed(options: &UpdateOptions, proxy: Option<&str>) -> Result<UpdateReport> {
+pub fn run_routed(options: &UpdateOptions, proxy: Option<&str>) -> Result<UpdateReport> {
     let current_version = env!("CARGO_PKG_VERSION");
     let current_exe = std::env::current_exe()
         .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
@@ -493,13 +518,11 @@ pub(crate) fn run_update_with(
             prerelease: false,
             network_contact: false,
             installed_path: Some(current_exe.to_path_buf()),
-            guidance: Some(
-                "This binary is running from a source checkout or Cargo build directory. Update with: git pull && cargo build --locked --release".into(),
-            ),
+            guidance: Some(source_guidance(options.product).into()),
         });
     }
 
-    let release = fetch_release(api_base, http, options.version.as_deref())?;
+    let release = fetch_selected(api_base, http, options)?;
     let target_ver = ReleaseVersion::parse_tag(&release.tag_name)?;
     let is_preview = release.draft
         || release.prerelease
@@ -512,7 +535,7 @@ pub(crate) fn run_update_with(
             "draft releases cannot be installed",
         ));
     }
-    if options.version.is_none() && is_preview {
+    if options.version.is_none() && is_preview && !options.preview {
         return Err(Error::new(
             "prerelease_rejected",
             "latest release points to a prerelease or preview tag; pass --version <tag> explicitly to install a preview",
@@ -527,7 +550,7 @@ pub(crate) fn run_update_with(
         ));
     }
 
-    let asset_name = target.asset_name(&release.tag_name);
+    let asset_name = target.named_asset(&release.tag_name, options.product);
     let already_current = if options.version.is_some() {
         target_ver == current_ver
     } else {
@@ -644,6 +667,12 @@ pub(crate) fn run_update_with(
             ));
         }
     };
+    if options.product == UpdateProduct::Desktop && expected_sha512.is_none() {
+        return Err(Error::new(
+            "checksums_unavailable",
+            "A desktop archive needs both SHA256SUMS and SHA512SUMS. The current install was not changed.",
+        ));
+    }
 
     let work = TempBuilder::new()
         .prefix("modelprepper-update-")
@@ -667,6 +696,37 @@ pub(crate) fn run_update_with(
             "checksum_mismatch",
             "archive checksum mismatch; existing installation was retained",
         ));
+    }
+
+    if options.product == UpdateProduct::Desktop {
+        let folder = options.destination.as_deref().ok_or_else(|| {
+            Error::new(
+                "invalid_output",
+                "Choose a folder for the verified desktop archive.",
+            )
+        })?;
+        let saved = publish_verified_archive(&archive_path, folder, &asset_name)?;
+        return Ok(UpdateReport {
+            schema_version: 1,
+            status: "verified",
+            current_version: current_ver.bare(),
+            target_version: Some(target_ver.bare()),
+            target_tag: Some(release.tag_name),
+            release_url: Some(release.html_url),
+            asset_name: Some(asset_name),
+            sha256: Some(actual_sha256),
+            sha512: Some(actual_sha512),
+            update_available: true,
+            updated: false,
+            prerelease: is_preview,
+            network_contact: true,
+            installed_path: Some(current_exe.to_path_buf()),
+            guidance: Some(format!(
+                "{}\nSaved archive: {}",
+                desktop_apply_guidance(target),
+                saved.display()
+            )),
+        });
     }
 
     let extracted_dir = work.path().join("extracted");
@@ -721,6 +781,151 @@ fn check_rate_limit(status: u16, headers: &ureq::http::HeaderMap) -> Result<()> 
     Err(Error::new("release_rate_limited", message))
 }
 
+fn source_guidance(product: UpdateProduct) -> &'static str {
+    match product {
+        UpdateProduct::Cli => {
+            "This binary is running from a source checkout or Cargo build directory. Update with: git pull && cargo build --locked --release"
+        }
+        UpdateProduct::Desktop => {
+            "This desktop build is running from a source checkout. Update with: git pull && cargo build --manifest-path desktop/Cargo.toml --locked --release"
+        }
+    }
+}
+
+fn desktop_apply_guidance(target: PlatformTarget) -> &'static str {
+    if target.triple.contains("windows") {
+        "Checksums matched. Close ModelPrepper before replacing it. Windows cannot replace the running program. Extract the verified zip to a new folder and start modelprepper-desktop.exe there. Back up the catalog first. The current install was not changed."
+    } else if target.triple.contains("apple") {
+        "Checksums matched. Close ModelPrepper, extract the verified archive, and open the new ModelPrepper.app. Back up the catalog first. The current install was not changed."
+    } else {
+        "Checksums matched. Close ModelPrepper, extract the verified archive to a new folder, and start modelprepper-desktop. Back up the catalog first. The current install was not changed."
+    }
+}
+
+fn publish_verified_archive(
+    archive: &Path,
+    destination_dir: &Path,
+    asset_name: &str,
+) -> Result<PathBuf> {
+    if !destination_dir.is_absolute() {
+        return Err(Error::new(
+            "invalid_output",
+            "Choose a folder with its full path.",
+        ));
+    }
+    if asset_name.contains(['/', '\\']) || asset_name.contains("..") {
+        return Err(Error::new(
+            "release_invalid",
+            "release asset name is not a single file",
+        ));
+    }
+    let meta = fs::metadata(destination_dir).map_err(|_| {
+        Error::new(
+            "invalid_output",
+            "The destination folder is not available. Choose another folder.",
+        )
+    })?;
+    if !meta.is_dir() {
+        return Err(Error::new(
+            "invalid_output",
+            "The destination is not a folder.",
+        ));
+    }
+    let output = destination_dir.join(asset_name);
+    let partial = destination_dir.join(format!(".{asset_name}.{}.partial", Uuid::new_v4()));
+    let copy_result = (|| {
+        let mut input = File::open(archive)
+            .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+            .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+        io::copy(&mut input, &mut out)
+            .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+        out.sync_all()
+            .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+        Ok(())
+    })();
+    if let Err(error) = copy_result {
+        let _ = fs::remove_file(&partial);
+        return Err(error);
+    }
+    match fs::rename(&partial, &output) {
+        Ok(()) => Ok(output),
+        Err(error) => {
+            let _ = fs::remove_file(&partial);
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                Err(Error::new(
+                    "update_destination_exists",
+                    "That folder already has this archive. Choose a different folder. Nothing was replaced.",
+                ))
+            } else {
+                Err(Error::new("update_io_failed", error.to_string()))
+            }
+        }
+    }
+}
+
+fn fetch_selected(
+    api_base: &Url,
+    http: &ReleaseHttp,
+    options: &UpdateOptions,
+) -> Result<GitHubRelease> {
+    if options.preview && options.version.is_none() {
+        return fetch_newest_preview(api_base, http);
+    }
+    let release = fetch_release(api_base, http, options.version.as_deref())?;
+    if options.preview && !release.prerelease {
+        return Err(Error::new(
+            "channel_mismatch",
+            "the requested tag is not a preview release; use the stable channel for a stable tag",
+        ));
+    }
+    Ok(release)
+}
+
+fn fetch_newest_preview(api_base: &Url, http: &ReleaseHttp) -> Result<GitHubRelease> {
+    let mut url = api_base
+        .join(&format!("/repos/{REPO_SLUG}/releases"))
+        .map_err(|error| Error::new("untrusted_url", error.to_string()))?;
+    url.query_pairs_mut().append_pair("per_page", "20");
+    let (status, bytes) = http.get_bytes(
+        &url,
+        Some("application/vnd.github+json"),
+        MAX_RELEASE_JSON_BYTES,
+    )?;
+    if status != 200 {
+        return Err(Error::new(
+            "release_unavailable",
+            format!(
+                "GitHub releases API returned HTTP {status}. Check GitHub availability and your network route before retrying."
+            ),
+        ));
+    }
+    let releases: Vec<GitHubRelease> = serde_json::from_slice(&bytes)
+        .map_err(|_| Error::new("release_invalid", "GitHub release list could not be parsed"))?;
+    let mut best: Option<(ReleaseVersion, GitHubRelease)> = None;
+    for release in releases {
+        if release.draft || !release.prerelease {
+            continue;
+        }
+        let Ok(version) = ReleaseVersion::parse_tag(&release.tag_name) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(current, _)| version > *current) {
+            best = Some((version, release));
+        }
+    }
+    let (_, release) = best.ok_or_else(|| {
+        Error::new(
+            "no_preview_release",
+            "no preview release is published in the newest 20 releases; the stable channel stays separate",
+        )
+    })?;
+    accept_release(release)
+}
+
 fn fetch_release(
     api_base: &Url,
     http: &ReleaseHttp,
@@ -758,12 +963,16 @@ fn fetch_release(
             ),
         ));
     }
-    let mut release: GitHubRelease = serde_json::from_slice(&bytes).map_err(|_| {
+    let release: GitHubRelease = serde_json::from_slice(&bytes).map_err(|_| {
         Error::new(
             "release_invalid",
             "GitHub release metadata could not be parsed",
         )
     })?;
+    accept_release(release)
+}
+
+fn accept_release(mut release: GitHubRelease) -> Result<GitHubRelease> {
     if release
         .html_url
         .bytes()

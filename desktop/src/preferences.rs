@@ -586,11 +586,34 @@ pub(crate) fn language_section(
     });
 }
 
-pub(crate) fn guide_section(ui: &mut Ui) {
-    ui.collapsing("About ModelPrepper", |ui| {
-        ui.label(concat!("Desktop preview ", env!("CARGO_PKG_VERSION"), " (MIT license)"));
-        note(ui, "For an update, download the desktop archive for your platform and verify its checksums and provenance before replacing the app. Back up your catalog first.");
-        ui.label("https://github.com/blisspixel/ModelPrepper/releases");
+pub(crate) fn guide_section(ui: &mut Ui, preview: &mut bool, submit: &mut Option<Job>) {
+    section(ui, "ABOUT");
+    card(ui, |ui| {
+        ui.label(concat!(
+            "Desktop preview ",
+            env!("CARGO_PKG_VERSION"),
+            " (MIT license)"
+        ));
+        note(
+            ui,
+            "Preview releases stay separate from a future stable release. Opening this window does not check for updates.",
+        );
+        note(
+            ui,
+            "Check for updates contacts GitHub Releases only after you press the button. Nothing is downloaded until you choose a folder and confirm.",
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(*preview, "Preview channel").clicked() {
+                *preview = true;
+            }
+            if ui.selectable_label(!*preview, "Stable channel").clicked() {
+                *preview = false;
+            }
+        });
+        if action(ui, "Check for updates") {
+            *submit = Some(Job::CheckDesktopUpdate { preview: *preview });
+        }
+        bundled_notices(ui);
     });
     ui.add_space(6.);
     ui.collapsing("Shortcuts, glossary & CLI companion", |ui| {
@@ -668,6 +691,133 @@ pub(crate) fn guide_section(ui: &mut Ui) {
             }
         });
     });
+}
+
+pub(crate) fn update_result(
+    ui: &mut Ui,
+    report: &modelprepper::update::UpdateReport,
+    preview: bool,
+    folder: &mut String,
+    submit: &mut Option<Job>,
+) {
+    section(ui, "UPDATE");
+    title(ui, update_heading(report.status));
+    note(ui, update_sentence(report.status));
+    if let Some(version) = &report.target_version {
+        row(ui, "Release", version);
+    }
+    if let Some(url) = &report.release_url {
+        row(ui, "Release notes", url);
+    }
+    if let Some(asset) = &report.asset_name {
+        row(ui, "Archive", asset);
+    }
+    if let Some(guidance) = &report.guidance {
+        note(ui, guidance);
+    }
+    if report.status == "update_available" {
+        path_input(
+            ui,
+            "Save the verified archive in",
+            folder,
+            "Choose an empty folder",
+            Pick::Folder,
+        );
+        note(
+            ui,
+            "The download is checked against SHA-256 and SHA-512 before it is saved. The current install is not replaced.",
+        );
+        if action(ui, "Download verified archive") {
+            let destination = PathBuf::from(folder.as_str());
+            if destination.is_absolute()
+                && let Some(tag) = report.target_tag.clone()
+            {
+                *submit = Some(Job::SaveDesktopUpdate {
+                    preview,
+                    tag,
+                    destination,
+                });
+            }
+        }
+    }
+    if ui.button("Back to settings").clicked() {
+        *submit = Some(Job::Settings);
+    }
+    ui.collapsing("Details", |ui| {
+        ui.label(format!(
+            "{}   current {}",
+            report.status, report.current_version
+        ));
+    });
+}
+
+fn update_heading(status: &str) -> &'static str {
+    match status {
+        "up_to_date" => "You are up to date",
+        "update_available" => "A newer release is available",
+        "verified" => "Verified archive saved",
+        "source_checkout" => "This is a source build",
+        "cancelled" => "Update cancelled",
+        _ => "Update check finished",
+    }
+}
+
+fn update_sentence(status: &str) -> &'static str {
+    match status {
+        "up_to_date" => "This install matches the newest release on the selected channel.",
+        "update_available" => {
+            "Review the release notes, then save a verified archive. ModelPrepper does not replace itself."
+        }
+        "verified" => {
+            "The checksums matched. Follow the steps below after you close this window. The current install was not changed."
+        }
+        "source_checkout" => "Rebuild from the source checkout. This check did not contact GitHub.",
+        "cancelled" => "Nothing was downloaded and the current install was not changed.",
+        _ => "Check the details, then try the check again. The current install was not changed.",
+    }
+}
+
+fn bundled_notices(ui: &mut Ui) {
+    let Some(exe) = std::env::current_exe().ok() else {
+        note(ui, "License and notices ship inside the desktop archive.");
+        return;
+    };
+    let dir = resource_dir(&exe);
+    let mut shown = false;
+    for name in ["LICENSE", "THIRD-PARTY-NOTICES.txt", "START-HERE.txt"] {
+        let path = dir.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > 262_144 {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        shown = true;
+        ui.collapsing(name, |ui| {
+            ui.label(text);
+        });
+    }
+    if !shown {
+        note(
+            ui,
+            "License and notices ship inside the desktop archive. A source build keeps them in the repository.",
+        );
+    }
+}
+
+fn resource_dir(exe: &Path) -> PathBuf {
+    if exe
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .is_some_and(|name| name == "MacOS")
+        && let Some(contents) = exe.parent().and_then(|parent| parent.parent())
+    {
+        return contents.join("Resources");
+    }
+    exe.parent().unwrap_or(exe).to_path_buf()
 }
 
 #[cfg(test)]

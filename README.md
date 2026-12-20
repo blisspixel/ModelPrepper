@@ -35,7 +35,7 @@ You can [install a preview](docs/installation.md#install-a-preview) on Linux, ma
 
 ## Desktop preview
 
-[Download the native desktop preview](docs/desktop.md#download-the-preview) for Linux, Apple silicon Macs or Windows. Set up a vault, preview a model offline and inspect the publisher review. Approve the exact selection, then download, pause or resume it. Already have the files? Check a local folder against a saved review and copy matching files offline. The desktop packages have no publisher signature. Use the CLI with the same vault for scheduling.
+[Download the native desktop preview](docs/desktop.md#download-the-preview) for Linux, Apple silicon Macs or Windows. Set up a vault, preview a model offline and inspect the publisher review. Approve the exact selection, then download, pause or resume it. Already have the files? Check a local folder against a saved review and copy matching files offline. In Settings, **Check for updates** contacts GitHub only after you press it and can save a verified archive. It does not replace the running program, and opening the window does not check. The desktop packages have no publisher signature. Use the CLI with the same vault for scheduling.
 
 Choose **System**, **Light** or **Dark**. [Compare storage layouts](docs/storage-layouts.md) for a small removable drive, a laptop, a NAS or a large archive.
 
