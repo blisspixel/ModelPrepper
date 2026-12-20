@@ -28,6 +28,10 @@ fn launch_and_edit_are_offline_and_fit_compact_views() {
     for width in [360., 720., 1100.] {
         let labels = frame(&mut app, &context, width);
         assert!(labels.iter().any(|s| s == "Preview storage"), "{labels:?}");
+        assert!(
+            labels.iter().any(|s| s.contains(env!("CARGO_PKG_VERSION"))),
+            "{width} {labels:?}"
+        );
         assert!(!labels.iter().any(|s| s == "Create empty vault"));
     }
     app.navigate(Page::Add);
@@ -733,6 +737,66 @@ fn add_screen_shows_starter_models_and_retention_dry_run_renders_offline() {
             .iter()
             .any(|s| s == "Verify offline recovery locator")
     );
+    assert!(set_labels.iter().any(|s| s == "ABOUT"));
+    assert!(
+        set_labels
+            .iter()
+            .any(|s| s.contains("only after you press the button"))
+    );
+    assert!(set_labels.iter().any(|s| s == "Check for updates"));
+    assert!(set_labels.iter().any(|s| s == "Preview channel"));
+    app.navigate(Page::Report(Box::new(Report::DesktopUpdate(Box::new(
+        modelprepper::update::UpdateReport {
+            schema_version: 1,
+            status: "update_available",
+            current_version: "0.20.1".into(),
+            target_version: Some("0.21.0".into()),
+            target_tag: Some("v0.21.0".into()),
+            release_url: Some(
+                "https://github.com/blisspixel/ModelPrepper/releases/tag/v0.21.0".into(),
+            ),
+            asset_name: Some("modelprepper-v0.21.0-desktop-x86_64-unknown-linux-gnu.tar.gz".into()),
+            sha256: None,
+            sha512: None,
+            update_available: true,
+            updated: false,
+            prerelease: true,
+            network_contact: true,
+            installed_path: None,
+            guidance: None,
+        },
+    )))));
+    let offer = frame(&mut app, &ctx, 360.);
+    assert!(offer.iter().any(|s| s == "A newer release is available"));
+    assert!(offer.iter().any(|s| s == "Download verified archive"));
+    assert!(offer.iter().any(|s| s.contains(env!("CARGO_PKG_VERSION"))));
+    app.navigate(Page::Report(Box::new(Report::DesktopUpdate(Box::new(
+        modelprepper::update::UpdateReport {
+            schema_version: 1,
+            status: "verified",
+            current_version: "0.20.1".into(),
+            target_version: Some("0.21.0".into()),
+            target_tag: Some("v0.21.0".into()),
+            release_url: None,
+            asset_name: None,
+            sha256: None,
+            sha512: None,
+            update_available: true,
+            updated: false,
+            prerelease: true,
+            network_contact: true,
+            installed_path: None,
+            guidance: Some("Checksums matched. The current install was not changed.".into()),
+        },
+    )))));
+    let saved = frame(&mut app, &ctx, 360.);
+    assert!(saved.iter().any(|s| s == "Verified archive saved"));
+    assert!(!saved.iter().any(|s| s == "Download verified archive"));
+    let mut escaped = ctx.run_ui(key_input(Key::Escape), |ui| {
+        assert!(matches!(app.content(ui), Some(Job::Settings)));
+    });
+    escaped.textures_delta.clear();
+    assert!(app.pending.is_none());
 
     // Offline local model news inbox renders without network contact.
     let feed_dir = tempfile::tempdir().unwrap();

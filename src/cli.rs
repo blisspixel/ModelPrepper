@@ -1260,6 +1260,7 @@ pub(crate) fn execute_with(
                     check,
                     yes,
                     version,
+                    ..Default::default()
                 },
                 network_proxy(config)?.as_deref(),
             )?;

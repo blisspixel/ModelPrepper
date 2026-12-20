@@ -6,19 +6,19 @@ Read [first steps](start.md) in your language. Open `START-HERE.txt` next to the
 
 ## Download the preview
 
-Choose a desktop archive from [v0.20.1](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.20.1). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.21.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.21.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.20.1/modelprepper-v0.20.1-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.20.1/modelprepper-v0.20.1-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.20.1/modelprepper-v0.20.1-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.20.1/modelprepper-v0.20.1-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.21.0/modelprepper-v0.21.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.21.0/modelprepper-v0.21.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.21.0/modelprepper-v0.21.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.21.0/modelprepper-v0.21.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
 These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and [build from source](#run-from-a-checkout) if needed. Linux requires a graphical session and OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.20.1 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.21.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -56,7 +56,7 @@ These Linux examples use small local files. Choose an image for a larger view.
 
 With a vault open and no text field active, press Ctrl (Cmd on macOS) plus 1 for Library, 2 for Add model, 3 for Saved reviews, 4 for Source events or 5 for Settings. Ctrl/Cmd+R refreshes supported local views. Escape backs out of a review decision or local folder confirmation. Settings includes a glossary and commands you can copy.
 
-**Language (offline catalog)** remembers a choice among 50 languages for two notices, on Add model and **Verify offline recovery locator**. Controls stay in English. The locator check reads local JSON without contacting a mirror or granting approval. **About ModelPrepper** shows the desktop version and manual update guidance.
+**Language (offline catalog)** remembers a choice among 50 languages for two notices, on Add model and **Verify offline recovery locator**. Controls stay in English. The locator check reads local JSON without contacting a mirror or granting approval. **About ModelPrepper** shows the desktop version. [Check for a desktop update](#check-for-a-desktop-update) only after you press the button.
 
 In **Saved reviews**, open **Plan and disk identifiers** and choose **Copy plan ID**. Paste it into **Verify offline recovery locator** in Settings to compare selected file declarations. Leave the field empty to inspect the manifest alone. Even a complete match leaves the recovery link and witness signature unverified. Check any donor folder separately with `verify-local --config FILE --plan PLAN_ID --path FOLDER`.
 
@@ -97,6 +97,20 @@ Find the original tool set in Library. Choose **Restore tools** and pick a paren
 ## Inspect GGUF files
 
 After **Verify files on this disk** matches a GGUF copy with a bundle manifest, choose **Inspect GGUF**. You can enter a trusted template digest before inspecting. Read the layout and template result for each file. A verified copy can still have a changed template. [What inspection covers](getting-started.md#inspect-a-saved-gguf).
+
+## Check for a desktop update
+
+The narrow window shows the preview version in the top bar. The wide window shows it in the sidebar. Opening the window does not contact GitHub.
+
+In Settings, **About ModelPrepper** states the version and license. Choose **Preview channel** or **Stable channel**, then **Check for updates**. That is the only time this window contacts GitHub Releases. Nothing is downloaded until you choose a folder and confirm.
+
+The preview channel uses the newest prerelease among the 20 most recent releases and skips drafts and stable releases. The stable channel uses the latest stable release and refuses a prerelease. Until a stable release exists, that channel reports that none is published.
+
+When a newer release is available, choose a folder and **Download verified archive**. ModelPrepper checks SHA-256 and SHA-512, then saves the archive. It does not replace the running program. Close ModelPrepper, back up the catalog, extract the archive to a new folder, and start that copy. On macOS, open the new `ModelPrepper.app`. On Windows, start `modelprepper-desktop.exe` from the new folder. Windows cannot replace a program that is still running.
+
+A source build stays offline and tells you to rebuild with `cargo build --manifest-path desktop/Cargo.toml --locked --release`. The license, third-party notices, and `START-HERE.txt` shown here are the copies beside the executable. A source build keeps those files in the repository.
+
+The CLI `update` command is separate and can replace the command-line program. See [user-run CLI updates](installation.md#user-run-cli-updates).
 
 ## Settings and scheduled checks
 

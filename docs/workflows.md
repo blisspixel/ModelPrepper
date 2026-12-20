@@ -25,7 +25,8 @@ Use the Rust library for state, validation and permissions. A different client m
 | Register and copy | `add-volume`, `replica` and `verify-sealed` | Add backup disk, check the original, copy and verify |
 | Catalog recovery | `catalog-backup` and `rebuild` | Back up catalog and preview a missing-catalog rebuild |
 | Scheduled work | `schedule preview`, `schedule install`, `schedule remove` and `watch` | Configure frequency and UTC download hours, preview the proposed job and read saved access changes. Use the CLI to manage the job. |
-| Collections, runtime readiness and updates | CLI | Planned |
+| Collections and runtime readiness | CLI | Planned |
+| Updates | User-run `update` and `update --check`. The default channel reads the latest stable release. | Settings checks the preview or stable channel only after you press the button, then saves a verified archive. The running program is not replaced. |
 
 Scripts can use JSON. [Agent skills](agent-skills.md) guide a local inspection or a separate public news check. A full-screen terminal client and a dedicated agent server are future clients. Start agent access with local read operations. Actions involving network requests, transfers, timers or deletion need separate authority. Never expose unrestricted command execution as an agent tool.
 

@@ -104,6 +104,14 @@ pub enum Job {
         manifest: PathBuf,
         plan: Option<String>,
     },
+    CheckDesktopUpdate {
+        preview: bool,
+    },
+    SaveDesktopUpdate {
+        preview: bool,
+        tag: String,
+        destination: PathBuf,
+    },
 }
 
 pub enum Report {
@@ -133,6 +141,7 @@ pub enum Report {
     Discovery(Box<modelprepper::hub_discovery::DiscoverySnapshot>),
     NewsInbox(Box<modelprepper::news::NewsInboxReport>),
     Locator(Box<modelprepper::locator::LocatorQualificationReport>),
+    DesktopUpdate(Box<modelprepper::update::UpdateReport>),
 }
 
 pub struct ToolLinksView {
@@ -851,7 +860,44 @@ fn execute(
                 .map(Box::new)
                 .map(Report::Locator)
         }
+        Job::CheckDesktopUpdate { preview } => desktop_update(path, preview, None, None),
+        Job::SaveDesktopUpdate {
+            preview,
+            tag,
+            destination,
+        } => {
+            if !destination.is_absolute() {
+                return Err(Error::new(
+                    "invalid_output",
+                    "Choose a folder with its full path.",
+                ));
+            }
+            desktop_update(path, preview, Some(tag), Some(destination))
+        }
     }
+}
+
+fn desktop_update(
+    path: &Path,
+    preview: bool,
+    tag: Option<String>,
+    destination: Option<PathBuf>,
+) -> modelprepper::Result<Report> {
+    let text = cli::read_text(path)?;
+    let proxy = Config::parse(&text)?.proxy().map(str::to_owned);
+    modelprepper::update::run_routed(
+        &modelprepper::update::UpdateOptions {
+            check: destination.is_none(),
+            yes: destination.is_some(),
+            version: tag,
+            product: modelprepper::update::UpdateProduct::Desktop,
+            preview,
+            destination,
+        },
+        proxy.as_deref(),
+    )
+    .map(Box::new)
+    .map(Report::DesktopUpdate)
 }
 
 fn build_tool_links_view(

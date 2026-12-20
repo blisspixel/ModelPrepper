@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-18T04:47:03+00:00",
+  "captured_at": "2026-12-20T20:22:08+00:00",
   "platform": "Linux",
-  "version": "modelprepper 0.20.1",
-  "source_digest": "6544348c6364f8454f0704f00a2bd70a63a83cc3fcd0307abb1a56c628ca1f24",
+  "version": "modelprepper 0.21.0",
+  "source_digest": "1aca4d231e13272bfc6714533e01e08146311a6c46708b56f04a88707cdccb74",
   "captures": [
     {
       "command": "modelprepper --help",
@@ -16,22 +16,22 @@
       "command": "modelprepper setup --root vault --config config.toml --reserve 1GB --budget 1GB",
       "output": "cli-setup.txt",
       "image": "cli-setup.png",
-      "output_sha256": "1ba808fce52948adfd2c1aa0c62c96a22877b253b7c81d19038c0ebae2531f9f",
-      "image_sha256": "d49c43e2fa60f1e8f99d6ed9c8dca13a8586887990b51bb47571c04820fafd8c"
+      "output_sha256": "ff7fa246489db6c52565faf3ae2370076470c7c9e7914207d3e9f6e97d9ae431",
+      "image_sha256": "d313e38911d7a1a7341a756e3f9df9a9b5175b907e68d3b41968424d3349162f"
     },
     {
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "af5ae2ce9c4e429c6bee21ea1c249f69cd6f54e3629717a0c857513cc3d2cd85",
-      "image_sha256": "416e0de3a38e1b8913c7925c26154ccf035bb9f18fddf82a5c2d3d3c46f018b1"
+      "output_sha256": "71cfffaec1d593b46fb7f03ee76c019e3c7a6517b71cda034013ebe1b3c661b2",
+      "image_sha256": "0fd9eb59e06d5d09333e25e7ba79760ff99fee2532631ca97913b6ee0f90dc95"
     },
     {
       "command": "modelprepper add Qwen/Qwen2.5-0.5B-Instruct --config config.toml",
       "output": "cli-add.txt",
       "image": "cli-add.png",
-      "output_sha256": "703b75e46929d9ff2224fe53e44d4639903ff0ce04bce614aee328b007b8350b",
-      "image_sha256": "89c79ea521db163dd22eba31ba9c54a2c21a679e93538934e497e419ad614dc1"
+      "output_sha256": "15fcf555d8fdfa48f0b1d7b826a1e25574e6a85653a176b855bff30fe186b0c1",
+      "image_sha256": "a1dd75e1db1a76b5f420af6c1a702f109947cbe471a57c6f09ae8ca27eb70c9c"
     }
   ]
 }
