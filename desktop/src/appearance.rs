@@ -207,6 +207,13 @@ impl Appearance {
         let mut chosen = None;
         if compact {
             let name = CHOICES.iter().find(|(p, _)| *p == current).unwrap().1;
+            let label = ui
+                .label(
+                    RichText::new("Appearance")
+                        .size(12.)
+                        .color(super::colors(ui).muted),
+                )
+                .id;
             ComboBox::from_id_salt("appearance")
                 .width(95.)
                 .selected_text(name)
@@ -217,7 +224,9 @@ impl Appearance {
                             chosen = Some((pref, label));
                         }
                     }
-                });
+                })
+                .response
+                .labelled_by(label);
         } else {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;

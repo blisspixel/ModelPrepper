@@ -807,19 +807,43 @@ fn publish_verified_archive(
     destination_dir: &Path,
     asset_name: &str,
 ) -> Result<PathBuf> {
-    if !destination_dir.is_absolute() {
+    let text = destination_dir
+        .to_str()
+        .ok_or_else(|| Error::new("invalid_output", "Choose a folder with its full path."))?;
+    if !destination_dir.is_absolute()
+        || text.chars().any(char::is_control)
+        || text
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "." | ".."))
+    {
         return Err(Error::new(
             "invalid_output",
             "Choose a folder with its full path.",
         ));
     }
-    if asset_name.contains(['/', '\\']) || asset_name.contains("..") {
+    if asset_name.is_empty() || asset_name.contains(['/', '\\']) || asset_name.contains("..") {
         return Err(Error::new(
             "release_invalid",
             "release asset name is not a single file",
         ));
     }
-    let meta = fs::metadata(destination_dir).map_err(|_| {
+    for ancestor in destination_dir.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if crate::vault::is_link_or_reparse(&meta) => {
+                return Err(Error::new(
+                    "symlink_rejected",
+                    "destination folder cannot be or have symlink or reparse-point ancestors",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::new("update_io_failed", error.to_string())),
+        }
+    }
+    let meta = fs::symlink_metadata(destination_dir).map_err(|_| {
         Error::new(
             "invalid_output",
             "The destination folder is not available. Choose another folder.",
@@ -832,38 +856,50 @@ fn publish_verified_archive(
         ));
     }
     let output = destination_dir.join(asset_name);
-    let partial = destination_dir.join(format!(".{asset_name}.{}.partial", Uuid::new_v4()));
-    let copy_result = (|| {
+    let existing_err = || {
+        Error::new(
+            "update_destination_exists",
+            "That folder already has this archive. Choose a different folder. Nothing was replaced.",
+        )
+    };
+    match fs::symlink_metadata(&output) {
+        Ok(meta) if crate::vault::is_link_or_reparse(&meta) => {
+            return Err(Error::new(
+                "symlink_rejected",
+                "destination archive path cannot be a symlink or reparse point",
+            ));
+        }
+        Ok(_) => return Err(existing_err()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::new("update_io_failed", error.to_string())),
+    }
+    let mut temp = TempBuilder::new()
+        .prefix(&format!(".{asset_name}.partial-"))
+        .tempfile_in(destination_dir)
+        .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
+    {
         let mut input = File::open(archive)
             .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&partial)
+        io::copy(&mut input, temp.as_file_mut())
             .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
-        io::copy(&mut input, &mut out)
+        temp.as_file()
+            .sync_all()
             .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
-        out.sync_all()
-            .map_err(|error| Error::new("update_io_failed", error.to_string()))?;
-        Ok(())
-    })();
-    if let Err(error) = copy_result {
-        let _ = fs::remove_file(&partial);
-        return Err(error);
     }
-    match fs::rename(&partial, &output) {
-        Ok(()) => Ok(output),
-        Err(error) => {
-            let _ = fs::remove_file(&partial);
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                Err(Error::new(
-                    "update_destination_exists",
-                    "That folder already has this archive. Choose a different folder. Nothing was replaced.",
-                ))
-            } else {
-                Err(Error::new("update_io_failed", error.to_string()))
+    match temp.persist_noclobber(&output) {
+        Ok(_) => Ok(output),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            if let Ok(meta) = fs::symlink_metadata(&output)
+                && crate::vault::is_link_or_reparse(&meta)
+            {
+                return Err(Error::new(
+                    "symlink_rejected",
+                    "destination archive path cannot be a symlink or reparse point",
+                ));
             }
+            Err(existing_err())
         }
+        Err(error) => Err(Error::new("update_io_failed", error.error.to_string())),
     }
 }
 
@@ -1206,20 +1242,46 @@ fn resolve_tool(candidates: &[&str], fallback: &str) -> PathBuf {
 }
 
 #[cfg(not(windows))]
+fn run_tar_listing(tar: &Path, archive: &Path, flag: &str, err_msg: &str) -> Result<String> {
+    const LISTING_LIMIT: usize = 64 * 1024;
+    let mut child = Command::new(tar)
+        .arg(flag)
+        .arg(archive)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| Error::new("archive_invalid", error.to_string()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| Error::new("archive_invalid", "archive listing pipe unavailable"))?;
+    let mut buf = Vec::new();
+    stdout
+        .take((LISTING_LIMIT + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|error| Error::new("archive_invalid", error.to_string()))?;
+    if buf.len() > LISTING_LIMIT {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Error::new(
+            "archive_invalid",
+            "archive listing exceeds size limit",
+        ));
+    }
+    let status = child
+        .wait()
+        .map_err(|error| Error::new("archive_invalid", error.to_string()))?;
+    if !status.success() {
+        return Err(Error::new("archive_invalid", err_msg));
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[cfg(not(windows))]
 fn extract_tar_gz(archive: &Path, output_dir: &Path, binary_name: &str) -> Result<()> {
     let tar = resolve_tool(&["/usr/bin/tar", "/bin/tar"], "tar");
-    let listed = Command::new(&tar)
-        .arg("-tzf")
-        .arg(archive)
-        .output()
-        .map_err(|error| Error::new("archive_invalid", error.to_string()))?;
-    if !listed.status.success() {
-        return Err(Error::new("archive_invalid", "archive listing failed"));
-    }
-    let mut names: Vec<String> = String::from_utf8_lossy(&listed.stdout)
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let listed_text = run_tar_listing(&tar, archive, "-tzf", "archive listing failed")?;
+    let mut names: Vec<String> = listed_text.lines().map(str::to_owned).collect();
     names.sort();
     let mut expected = vec!["LICENSE".to_owned(), binary_name.to_owned()];
     expected.sort();
@@ -1230,15 +1292,7 @@ fn extract_tar_gz(archive: &Path, output_dir: &Path, binary_name: &str) -> Resul
         ));
     }
 
-    let details = Command::new(&tar)
-        .arg("-tvzf")
-        .arg(archive)
-        .output()
-        .map_err(|error| Error::new("archive_invalid", error.to_string()))?;
-    if !details.status.success() {
-        return Err(Error::new("archive_invalid", "archive inspection failed"));
-    }
-    let details_text = String::from_utf8_lossy(&details.stdout);
+    let details_text = run_tar_listing(&tar, archive, "-tvzf", "archive inspection failed")?;
     let detail_lines: Vec<&str> = details_text
         .lines()
         .map(str::trim_start)

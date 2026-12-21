@@ -233,6 +233,22 @@ fn adopt_selection(
         }
         (relative.clone(), None)
     } else {
+        let planned_paths: Vec<&str> = planned.iter().map(|file| file.path.as_str()).collect();
+        if let Some(held) = preserved_as(
+            &catalog,
+            &config_volumes(config),
+            &repo,
+            &revision,
+            &planned_paths,
+        )? && held != plan_id
+        {
+            return Err(Error::new(
+                "already_preserved",
+                format!(
+                    "this commit and file set is already preserved under plan {held}; nothing to adopt"
+                ),
+            ));
+        }
         for item in &evidence {
             let mismatch = || {
                 Error::new(
@@ -273,7 +289,17 @@ fn adopt_selection(
     };
     let published = volume_path.join(&relative);
     check_path(&published)?;
-    if published.exists() {
+    let published_exists = match fs::symlink_metadata(&published) {
+        Ok(meta) => {
+            if super::is_link_or_reparse(&meta) || !meta.is_dir() {
+                return Err(conflict());
+            }
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(io(error)),
+    };
+    if published_exists {
         let mut verifying = |path: &str, done, total| progress("verifying", path, done, total);
         let check = verify::verify_selection(&inventory, &published, &admit, &mut verifying)?;
         if !check.ok {
@@ -307,15 +333,28 @@ fn adopt_selection(
                 return Err(conflict());
             }
             Some(_) => {}
-            None => record(
-                &catalog,
-                plan_id,
-                &repo,
-                &revision,
-                &volume_label,
-                &relative,
-                &manifest,
-            )?,
+            None => {
+                let owner_exists: bool = catalog
+                    .db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM custody WHERE volume_label=?1 AND relative_dir=?2 AND plan_id!=?3)",
+                        rusqlite::params![&volume_label, &relative, plan_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(db)?;
+                if owner_exists {
+                    return Err(conflict());
+                }
+                record(
+                    &catalog,
+                    plan_id,
+                    &repo,
+                    &revision,
+                    &volume_label,
+                    &relative,
+                    &manifest,
+                )?;
+            }
         }
         let _ = fs::remove_dir_all(&staging);
         let _ = fs::remove_file(&journal);
@@ -395,10 +434,12 @@ fn adopt_selection(
     // keep it. Regular extras are removed; a link is left in place and rejected.
     discard_staging_extras(&staging, &staged)?;
     if let Some(parent) = published.parent() {
-        fs::create_dir_all(parent).map_err(io)?;
-        sync_dir(parent)?;
+        super::create_dir_all_synced(&volume_path, parent)?;
     }
     fs::rename(&staging, &published).map_err(io)?;
+    if let Some(parent) = staging.parent() {
+        sync_dir(parent)?;
+    }
     if let Some(parent) = published.parent() {
         sync_dir(parent)?;
     }
@@ -465,7 +506,12 @@ fn stage_files(
     stop_after_files: Option<usize>,
     mut copy: impl FnMut(&SourceFile) -> Result<()>,
 ) -> Result<()> {
-    fs::create_dir_all(staging).map_err(io)?;
+    if let Some(parent) = staging.parent() {
+        fs::create_dir_all(parent).map_err(io)?;
+        super::create_dir_all_synced(parent, staging)?;
+    } else {
+        fs::create_dir_all(staging).map_err(io)?;
+    }
     let mut done = Vec::new();
     for (index, file) in files.iter().enumerate() {
         if stop_after_files == Some(index) {
@@ -494,19 +540,28 @@ fn copy_one(
     let from = verify::local_path(source, &file.path);
     let to = verify::local_path(staging, &file.path);
     if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).map_err(io)?;
+        super::create_dir_all_synced(staging, parent)?;
     }
     if matched_sha256(&to, file)?.is_some() {
         progress(&file.path, file.size_bytes, file.size_bytes);
         return Ok(());
     }
-    if to.exists() {
-        fs::remove_file(&to).map_err(io)?;
+    for candidate in [&to, &partial_path(&to)] {
+        match fs::symlink_metadata(candidate) {
+            Ok(meta) => {
+                if super::is_link_or_reparse(&meta) || !meta.is_file() {
+                    return Err(Error::new(
+                        "unsafe_vault_path",
+                        "staging destination cannot replace a link or directory",
+                    ));
+                }
+                fs::remove_file(candidate).map_err(io)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io(error)),
+        }
     }
     let partial = partial_path(&to);
-    if partial.exists() {
-        fs::remove_file(&partial).map_err(io)?;
-    }
     super::seal::reservation_fits(
         fs4::available_space(staging).map_err(io)?,
         file.size_bytes,
@@ -522,7 +577,14 @@ fn copy_one(
     let mut buffer = [0_u8; 64 * 1024];
     let mut count = 0_u64;
     loop {
-        let length = input.read(&mut buffer).map_err(io)?;
+        let length = match input.read(&mut buffer) {
+            Ok(length) => length,
+            Err(error) => {
+                drop(output);
+                let _ = fs::remove_file(&partial);
+                return Err(io(error));
+            }
+        };
         if length == 0 {
             break;
         }
@@ -535,7 +597,11 @@ fn copy_one(
                 format!("{} size_mismatch", file.path),
             ));
         }
-        output.write_all(&buffer[..length]).map_err(io)?;
+        if let Err(error) = output.write_all(&buffer[..length]) {
+            drop(output);
+            let _ = fs::remove_file(&partial);
+            return Err(io(error));
+        }
         progress(&file.path, count, file.size_bytes);
     }
     if count != file.size_bytes {
@@ -546,7 +612,11 @@ fn copy_one(
             format!("{} size_mismatch", file.path),
         ));
     }
-    output.sync_all().map_err(io)?;
+    if let Err(error) = output.sync_all() {
+        drop(output);
+        let _ = fs::remove_file(&partial);
+        return Err(io(error));
+    }
     drop(output);
     fs::rename(&partial, &to).map_err(io)?;
     if let Some(parent) = to.parent() {
@@ -568,10 +638,11 @@ pub(crate) fn matched_sha256(path: &Path, file: &SourceFile) -> Result<Option<St
 }
 
 pub(crate) fn matched_digests(path: &Path, file: &SourceFile) -> Result<Option<(String, String)>> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let meta = fs::symlink_metadata(path).map_err(io)?;
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io(error)),
+    };
     if super::is_link_or_reparse(&meta) || !meta.is_file() || meta.len() != file.size_bytes {
         return Ok(None);
     }
@@ -581,12 +652,16 @@ pub(crate) fn matched_digests(path: &Path, file: &SourceFile) -> Result<Option<(
             format!("{} has no upstream identity", file.path),
         )
     })?;
-    let hashed = hash_exact(
+    let hashed = match hash_exact(
         File::open(path).map_err(io)?,
         file.size_bytes,
         expected.algorithm,
         |_| {},
-    )?;
+    ) {
+        Ok(hashed) => hashed,
+        Err(error) if error.code == "size_mismatch" => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let actual = match expected.algorithm {
         HashAlgorithm::Sha256 => hashed.sha256.clone(),
         HashAlgorithm::GitSha1 => hashed
@@ -638,7 +713,7 @@ pub(crate) fn preserved_as(
 ) -> Result<Option<String>> {
     let mut statement = catalog
         .db
-        .prepare("SELECT plan_id, manifest, provenance, volume_label FROM custody WHERE repo_id=?1 AND resolved_revision=?2 ORDER BY plan_id")
+        .prepare("SELECT plan_id, manifest, provenance, volume_label FROM custody WHERE LOWER(repo_id)=LOWER(?1) AND resolved_revision=?2 ORDER BY plan_id")
         .map_err(super::db)?;
     let rows = statement
         .query_map(rusqlite::params![repo, revision], |row| {
@@ -705,7 +780,18 @@ fn discard_staging_extras(staging: &Path, report: &Verification) -> Result<()> {
                 format!("{} is not a regular staging file", file.path),
             ));
         }
-        fs::remove_file(verify::local_path(staging, &file.path)).map_err(io)?;
+        let file_path = verify::local_path(staging, &file.path);
+        let mut parent = file_path.parent();
+        fs::remove_file(&file_path).map_err(io)?;
+        while let Some(dir) = parent {
+            if dir == staging {
+                break;
+            }
+            if fs::remove_dir(dir).is_err() {
+                break;
+            }
+            parent = dir.parent();
+        }
     }
     Ok(())
 }

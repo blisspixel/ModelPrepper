@@ -35,7 +35,10 @@ fn exact(file: &mut File, bytes: &mut [u8]) -> Check<()> {
 impl Header {
     fn read(&mut self, bytes: &mut [u8]) -> Check<()> {
         // Every read is at most STRING_LIMIT, and pos is bounded by HEADER_LIMIT.
-        self.pos += bytes.len() as u64;
+        self.pos = self
+            .pos
+            .checked_add(bytes.len() as u64)
+            .ok_or("unsupported_limit")?;
         if self.pos > HEADER_LIMIT {
             return Err("unsupported_limit");
         }
@@ -64,6 +67,13 @@ impl Header {
         }
         if size > limit {
             return Err(invalid);
+        }
+        let end = self.pos.checked_add(size).ok_or("unsupported_limit")?;
+        if end > HEADER_LIMIT {
+            return Err("unsupported_limit");
+        }
+        if end > self.len {
+            return Err("truncated");
         }
         let mut bytes = vec![0; size as usize];
         self.read(&mut bytes)?;
@@ -118,7 +128,10 @@ impl Header {
         let mut digest = None;
         for _ in 0..count {
             let key = self.string(65_535, "invalid_metadata")?;
-            if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+            if key.is_empty()
+                || !key.bytes().all(|b| b.is_ascii_graphic())
+                || !keys.insert(key.clone())
+            {
                 return Err("invalid_metadata");
             }
             let kind = self.u32()?;
@@ -146,9 +159,6 @@ impl Header {
                     return Err("unsupported_named_templates");
                 }
                 _ => self.value(kind)?,
-            }
-            if !keys.insert(key) {
-                return Err("invalid_metadata");
             }
         }
         Ok((alignment, digest))
@@ -507,5 +517,22 @@ mod tests {
             tensor(&mut data, "same", &[1], 0, offset);
         }
         assert_eq!(check(&data), Err("invalid_tensor"));
+    }
+
+    #[test]
+    fn refuses_truncated_string_before_allocation_and_rejects_duplicate_key_early() {
+        let mut oversized = header(1, 1);
+        oversized.extend((1_000_000_u64).to_le_bytes());
+        assert_eq!(check(&oversized), Err("invalid_metadata"));
+
+        let mut truncated = header(1, 1);
+        truncated.extend((4_096_u64).to_le_bytes());
+        assert_eq!(check(&truncated), Err("truncated"));
+
+        let mut dup = header(1, 2);
+        key(&mut dup, "custom.key", 4);
+        dup.extend(1_u32.to_le_bytes());
+        string(&mut dup, "custom.key");
+        assert_eq!(check(&dup), Err("invalid_metadata"));
     }
 }

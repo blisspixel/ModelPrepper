@@ -908,4 +908,145 @@ mod tests {
                 .contains("not an Ollama models directory")
         );
     }
+
+    #[test]
+    fn roles_coverage_formats_and_text_summaries_handle_all_variants() {
+        assert_eq!(component_role(true, ""), "config");
+        assert_eq!(component_role(false, ""), "unknown");
+        assert_eq!(
+            component_role(false, "application/x.ollama.license"),
+            "license"
+        );
+        assert_eq!(
+            component_role(false, "application/x.ollama.template"),
+            "template"
+        );
+        assert_eq!(
+            component_role(false, "application/x.ollama.system"),
+            "system"
+        );
+        assert_eq!(
+            component_role(false, "application/x.ollama.params"),
+            "parameters"
+        );
+        assert_eq!(component_role(false, "application/x.gguf"), "weights");
+        assert_eq!(component_role(true, "application/octet-stream"), "config");
+        assert_eq!(component_role(false, "application/octet-stream"), "other");
+
+        assert_eq!(
+            detect_format(&["application/vnd.safetensors".into()]),
+            "safetensors"
+        );
+        assert_eq!(detect_format(&["application/x.gguf".into()]), "gguf");
+        assert_eq!(
+            detect_format(&["application/octet-stream".into()]),
+            "unknown"
+        );
+
+        assert_eq!(
+            model_name(Path::new("manifests/registry.example.com/org/m/q4_0")),
+            "org/m:q4_0"
+        );
+        assert_eq!(model_name(Path::new("solo")), "solo");
+        assert_eq!(digest_hex("bad-short"), None);
+
+        let valid_hex = "a".repeat(64);
+        let other_hex = "b".repeat(64);
+        let mk_model = |comp_media: &str, comp_role: &str, dig: &str| RuntimeModel {
+            name: "m:latest".into(),
+            store: PathBuf::new(),
+            format: "gguf".into(),
+            quantization: None,
+            size_bytes: 1,
+            digests: Vec::new(),
+            license_layer: false,
+            template_layer: false,
+            preserved: None,
+            coverage: "not_checked".into(),
+            matched_digests: 0,
+            total_digests: 0,
+            missing_roles: Vec::new(),
+            components: vec![RuntimeComponent {
+                role: comp_role.into(),
+                media_type: comp_media.into(),
+                digest: dig.into(),
+                recorded: None,
+            }],
+        };
+
+        let mut unchecked = mk_model(
+            "application/x.gguf",
+            "weights",
+            &format!("sha256:{valid_hex}"),
+        );
+        apply_coverage(&mut unchecked, None);
+        assert_eq!(unchecked.coverage, "not_checked");
+        let empty_preserved = BTreeSet::new();
+        let mut with_malformed = RuntimeModel {
+            components: vec![
+                RuntimeComponent {
+                    role: "weights".into(),
+                    media_type: "application/x.gguf".into(),
+                    digest: format!("sha256:{valid_hex}"),
+                    recorded: None,
+                },
+                RuntimeComponent {
+                    role: "unknown".into(),
+                    media_type: String::new(),
+                    digest: "bad".into(),
+                    recorded: None,
+                },
+            ],
+            ..mk_model(
+                "application/x.gguf",
+                "weights",
+                &format!("sha256:{valid_hex}"),
+            )
+        };
+        apply_coverage(&mut with_malformed, Some(&empty_preserved));
+        assert_eq!(with_malformed.coverage, "none_recorded");
+
+        let mut has_valid = BTreeSet::new();
+        has_valid.insert(valid_hex.clone());
+        apply_coverage(&mut with_malformed, Some(&has_valid));
+        assert_eq!(with_malformed.coverage, "partially_recorded");
+
+        let mut all_ok = mk_model(
+            "application/x.gguf",
+            "weights",
+            &format!("sha256:{valid_hex}"),
+        );
+        apply_coverage(&mut all_ok, Some(&has_valid));
+        assert_eq!(all_ok.coverage, "all_components_recorded");
+
+        let mut none_ok = mk_model(
+            "application/x.gguf",
+            "weights",
+            &format!("sha256:{other_hex}"),
+        );
+        apply_coverage(&mut none_ok, Some(&has_valid));
+        assert_eq!(none_ok.coverage, "none_recorded");
+
+        for (cov, expect_word) in [
+            ("not_checked", "unchecked"),
+            ("all_components_recorded", "recorded"),
+            ("none_recorded", "none"),
+            ("partially_recorded", "partial"),
+        ] {
+            let mut m = mk_model(
+                "application/x.gguf",
+                "weights",
+                &format!("sha256:{valid_hex}"),
+            );
+            m.coverage = cov.into();
+            let inv = RuntimeInventory {
+                schema_version: 1,
+                models: vec![m],
+                summary: "sum".into(),
+                message: "msg".into(),
+                note: "note".into(),
+            };
+            assert!(inv.text().starts_with(expect_word), "{cov}");
+        }
+    }
 }

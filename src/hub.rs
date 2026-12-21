@@ -312,13 +312,13 @@ pub(crate) fn resolve_with(
             skip("evidence_byte_limit");
             continue;
         };
+        evidence_files += 1;
+        evidence_bytes = total;
         let bytes = fetch_file(http, base, &inventory.source, file)?;
         let Ok(text) = String::from_utf8(bytes) else {
             skip("not_utf8");
             continue;
         };
-        evidence_files += 1;
-        evidence_bytes = total;
         evidence.push(CapturedEvidence {
             path: file.path.clone(),
             sha256: digest(text.as_bytes()),
@@ -447,32 +447,27 @@ fn tokenizer_candidate<'a>(
     base: &str,
     inventory: &'a Inventory,
 ) -> Result<Option<(String, &'a SourceFile)>> {
-    let mut spellings = std::collections::BTreeMap::<String, BTreeSet<&str>>::new();
+    let mut by_dir =
+        std::collections::BTreeMap::<String, (BTreeSet<&str>, Vec<(&str, &SourceFile)>)>::new();
     for file in &inventory.files {
-        if let Some((parent, _)) = file.path.split_once('/') {
-            spellings
-                .entry(parent.to_ascii_lowercase())
-                .or_default()
-                .insert(parent);
+        if let Some((parent, rest)) = file.path.split_once('/') {
+            let entry = by_dir.entry(parent.to_ascii_lowercase()).or_default();
+            entry.0.insert(parent);
+            entry.1.push((rest, file));
         }
     }
     let mut complete = Vec::new();
-    for names in spellings.values() {
+    for (names, members) in by_dir.into_values() {
         // Two spellings of one directory are refused rather than merged.
-        let [directory] = names.iter().copied().collect::<Vec<_>>()[..] else {
+        if names.len() != 1 {
+            continue;
+        }
+        let Some(directory) = names.into_iter().next() else {
             continue;
         };
         if directory.starts_with('.') {
             continue;
         }
-        let members = inventory
-            .files
-            .iter()
-            .filter_map(|file| {
-                let (parent, rest) = file.path.split_once('/')?;
-                (parent == directory).then_some((rest, file))
-            })
-            .collect::<Vec<_>>();
         let clean = members
             .iter()
             .all(|(rest, _)| !rest.contains('/') && CODE_FREE_TOKENIZER_NAMES.contains(rest));
@@ -739,19 +734,11 @@ fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<La
         .find(|f| f.path == "model.safetensors.index.json");
     let closed = if let Some(index) = index {
         let bytes = fetch_bounded(http, base, &inventory.source, index, WEIGHT_INDEX_LIMIT)?;
-        let index: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| Error::new("invalid_layout", "weight index is invalid JSON"))?;
-        let Some(map) = index.get("weight_map").and_then(Value::as_object) else {
+        let Some(shards) = parse_weight_index_shards(&bytes)? else {
             return Ok(Layout::Unsupported);
         };
-        let Some(shards) = map
-            .values()
-            .map(Value::as_str)
-            .collect::<Option<BTreeSet<_>>>()
-        else {
-            return Ok(Layout::Unsupported);
-        };
-        !shards.is_empty() && shards == weights && !weights.contains("model.safetensors")
+        let owned_weights: BTreeSet<String> = weights.iter().map(|s| (*s).to_owned()).collect();
+        !shards.is_empty() && shards == owned_weights && !weights.contains("model.safetensors")
     } else {
         weights == BTreeSet::from(["model.safetensors"])
     };
@@ -766,10 +753,7 @@ fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<La
             tokenizer,
             TOKENIZER_JSON_LIMIT,
         )?;
-        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-            return Ok(Layout::Unsupported);
-        };
-        if !value.get("model").is_some_and(Value::is_object) {
+        if !tokenizer_json_has_model_object(&bytes) {
             return Ok(Layout::Unsupported);
         }
         Some(directory)
@@ -779,6 +763,91 @@ fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<La
     Ok(Layout::Supported {
         tokenizer_directory,
     })
+}
+
+/// Parse `model.safetensors.index.json` without allocating a DOM for every tensor entry.
+/// Returns `Ok(None)` when the JSON has a valid structure but `weight_map` is not an
+/// object mapping keys to strings.
+fn parse_weight_index_shards(bytes: &[u8]) -> Result<Option<BTreeSet<String>>> {
+    struct ShardMap(BTreeSet<String>);
+    impl<'de> Deserialize<'de> for ShardMap {
+        fn deserialize<D: serde::Deserializer<'de>>(
+            deserializer: D,
+        ) -> std::result::Result<Self, D::Error> {
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = ShardMap;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a map of tensor names to shard filenames")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    let mut shards = BTreeSet::new();
+                    while let Some((_k, v)) = map.next_entry::<serde::de::IgnoredAny, String>()? {
+                        shards.insert(v);
+                    }
+                    Ok(ShardMap(shards))
+                }
+            }
+            deserializer.deserialize_map(V)
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct Root {
+        #[serde(default)]
+        weight_map: Option<ShardMap>,
+    }
+
+    match serde_json::from_slice::<Root>(bytes) {
+        Ok(root) => Ok(root.weight_map.map(|map| map.0)),
+        Err(error) if error.is_data() => {
+            serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
+                .map_err(|_| Error::new("invalid_layout", "weight index is invalid JSON"))?;
+            Ok(None)
+        }
+        Err(_) => Err(Error::new("invalid_layout", "weight index is invalid JSON")),
+    }
+}
+
+/// Check that `tokenizer.json` parses as a JSON object whose `"model"` value is an object,
+/// skipping all vocabulary arrays without DOM allocation.
+fn tokenizer_json_has_model_object(bytes: &[u8]) -> bool {
+    struct ModelObject;
+    impl<'de> Deserialize<'de> for ModelObject {
+        fn deserialize<D: serde::Deserializer<'de>>(
+            deserializer: D,
+        ) -> std::result::Result<Self, D::Error> {
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = ModelObject;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a JSON object")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    while map
+                        .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                        .is_some()
+                    {}
+                    Ok(ModelObject)
+                }
+            }
+            deserializer.deserialize_map(V)
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct Root {
+        #[serde(rename = "model")]
+        _model: ModelObject,
+    }
+
+    serde_json::from_slice::<Root>(bytes).is_ok()
 }
 
 #[cfg(test)]

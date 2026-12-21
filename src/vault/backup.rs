@@ -81,15 +81,9 @@ pub fn backup_catalog_for(
         .parent()
         .ok_or_else(|| Error::new("invalid_output", "choose a backup directory"))?;
     check_path(directory)?;
-    let directory = directory.canonicalize().map_err(io)?;
+    let directory = canonical_managed_path(directory)?;
     let output = directory.join(leaf);
-    if paths_overlap(&output, &config.catalog_path)
-        || paths_overlap(&output, &config.stage_dir())
-        || config
-            .volumes
-            .iter()
-            .any(|v| paths_overlap(&output, &v.path))
-    {
+    if managed_overlap(&output, config)? {
         return Err(Error::new(
             "overlapping_vault_paths",
             "place the snapshot outside the catalog, downloads folder and all managed volume trees",
@@ -228,13 +222,7 @@ pub fn restore_catalog_snapshot_with_progress(
         ));
     }
     let canonical_snapshot = requested.canonicalize().map_err(io)?;
-    if paths_overlap(&canonical_snapshot, &config.catalog_path)
-        || paths_overlap(&canonical_snapshot, &config.stage_dir())
-        || config
-            .volumes
-            .iter()
-            .any(|v| paths_overlap(&canonical_snapshot, &v.path))
-    {
+    if managed_overlap(&canonical_snapshot, config)? {
         return Err(Error::new(
             "overlapping_vault_paths",
             "keep the snapshot outside the catalog, downloads folder and all managed volume trees",
@@ -245,7 +233,37 @@ pub fn restore_catalog_snapshot_with_progress(
     filesystem::admit(&config.catalog_path, filesystem::Purpose::Catalog)?;
     let database = config.catalog_path.join("catalog.sqlite3");
     require_no_catalog(&database)?;
-    fs::create_dir_all(&config.catalog_path).map_err(io)?;
+    super::only_entries(&config.catalog_path, &["writer.lock"])?;
+
+    let catalog_dir_exists = match fs::symlink_metadata(&config.catalog_path) {
+        Ok(meta) => {
+            if is_link_or_reparse(&meta) || !meta.is_dir() {
+                return Err(Error::new(
+                    "unsafe_vault_path",
+                    "catalog path must be a real directory",
+                ));
+            }
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(io(error)),
+    };
+    if !catalog_dir_exists {
+        let pre_dir = tempfile::Builder::new()
+            .prefix(".modelprepper-restore-")
+            .tempdir()
+            .map_err(io)?;
+        let (_pre_staged, _pre_bytes, _pre_hash) = stage_and_validate_snapshot(
+            &canonical_snapshot,
+            pre_dir.path(),
+            config,
+            expected_sha256,
+            &mut progress,
+        )?;
+        fs::create_dir_all(&config.catalog_path).map_err(io)?;
+        sync_directory(&config.catalog_path)?;
+    }
+
     let lock_path = config.catalog_path.join("writer.lock");
     check_path(&lock_path)?;
     let lock_file = OpenOptions::new()
@@ -259,16 +277,138 @@ pub fn restore_catalog_snapshot_with_progress(
         .map_err(|_| Error::new("writer_busy", "another process owns the vault writer lock"))?;
     check_path(&config.catalog_path)?;
     require_no_catalog(&database)?;
+    super::only_entries(&config.catalog_path, &["writer.lock"])?;
 
-    // Copy once into an isolated private staging dir under catalog_path so hash,
-    // SQLite validation, and final noclobber publication all operate on the exact same bytes.
     let work = tempfile::Builder::new()
         .prefix(".modelprepper-restore-")
         .tempdir_in(&config.catalog_path)
         .map_err(io)?;
-    let mut staged = tempfile::NamedTempFile::new_in(work.path()).map_err(io)?;
+    let mut noop_progress = |_, _| {};
+    let progress_cb: &mut dyn FnMut(u64, u64) = if catalog_dir_exists {
+        &mut progress
+    } else {
+        &mut noop_progress
+    };
+    let (staged, size_bytes, hash_sha256) = stage_and_validate_snapshot(
+        &canonical_snapshot,
+        work.path(),
+        config,
+        expected_sha256,
+        progress_cb,
+    )?;
+
+    staged.persist_noclobber(&database).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::new(
+                "catalog_exists",
+                "catalog restoration is only for a missing database",
+            )
+        } else {
+            io(e.error)
+        }
+    })?;
+    drop(work);
+    sync_directory(&config.catalog_path)?;
+
+    // Keep the writer lock held through validation, schema migration, and pending registration.
+    let connection =
+        Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(db)?;
+    super::harden_sqlite(&connection)?;
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(db)?;
+    if !matches!(version, 1..=11) {
+        return Err(Error::new(
+            "unsupported_catalog_schema",
+            "catalog schema is not supported",
+        ));
+    }
+    connection
+        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+        .map_err(db)?;
+    super::migrate_catalog_schema(&connection, version)?;
+    let catalog = super::Catalog {
+        db: connection,
+        _writer,
+    };
+    super::register::finish_pending(&catalog, config)?;
+    let ownership = identities(&catalog, config)?;
+    let custody_count: i64 = catalog
+        .db
+        .query_row("SELECT COUNT(*) FROM custody", [], |r| r.get(0))
+        .map_err(db)?;
+    let replica_count: i64 = catalog
+        .db
+        .query_row("SELECT COUNT(*) FROM replicas", [], |r| r.get(0))
+        .map_err(db)?;
+    Ok(CatalogRestore {
+        schema_version: 1,
+        vault_id: ownership.vault_id,
+        snapshot: canonical_snapshot,
+        catalog_path: config.catalog_path.clone(),
+        size_bytes,
+        sha256: hash_sha256,
+        custody_count: u64::try_from(custody_count).unwrap_or(0),
+        replica_count: u64::try_from(replica_count).unwrap_or(0),
+        network_contact: false,
+        transfer_authorized: false,
+    })
+}
+
+fn canonical_managed_path(path: &Path) -> Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(canonical) => Ok(canonical),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut suffix = Vec::new();
+            let mut cursor = path;
+            while let Some(name) = cursor.file_name() {
+                suffix.push(name.to_os_string());
+                let Some(parent) = cursor.parent() else {
+                    break;
+                };
+                cursor = parent;
+                match fs::canonicalize(cursor) {
+                    Ok(mut resolved) => {
+                        for part in suffix.into_iter().rev() {
+                            resolved.push(part);
+                        }
+                        return Ok(resolved);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => return Err(io(err)),
+                }
+            }
+            Ok(path.to_path_buf())
+        }
+        Err(error) => Err(io(error)),
+    }
+}
+
+fn managed_overlap(candidate: &Path, config: &Config) -> Result<bool> {
+    let candidate = canonical_managed_path(candidate)?;
+    if paths_overlap(&candidate, &canonical_managed_path(&config.catalog_path)?)
+        || paths_overlap(&candidate, &canonical_managed_path(&config.stage_dir())?)
+    {
+        return Ok(true);
+    }
+    for volume in &config.volumes {
+        if paths_overlap(&candidate, &canonical_managed_path(&volume.path)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn stage_and_validate_snapshot(
+    canonical_snapshot: &Path,
+    stage_dir: &Path,
+    config: &Config,
+    expected_sha256: Option<&str>,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(tempfile::NamedTempFile, u64, String)> {
+    let mut staged = tempfile::NamedTempFile::new_in(stage_dir).map_err(io)?;
     let size_bytes = {
-        let mut input = fs::File::open(&canonical_snapshot).map_err(io)?;
+        let mut input = fs::File::open(canonical_snapshot).map_err(io)?;
         let copied = std::io::copy(&mut input, staged.as_file_mut()).map_err(io)?;
         staged.as_file().sync_all().map_err(io)?;
         copied
@@ -288,118 +428,85 @@ pub fn restore_catalog_snapshot_with_progress(
         ));
     }
 
-    // Validate staged snapshot integrity, schema version, and vault configuration read-only.
-    {
-        let inspect = Connection::open_with_flags(staged.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|_| {
-                Error::new("invalid_snapshot", "snapshot is not a readable SQLite file")
-            })?;
-        super::harden_sqlite(&inspect)?;
-        let version: u32 = inspect
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(|_| {
-                Error::new(
-                    "invalid_snapshot",
-                    "snapshot is not a valid SQLite database",
-                )
-            })?;
-        if !matches!(version, 1..=11) {
-            return Err(Error::new(
-                "unsupported_catalog_schema",
-                "snapshot catalog schema is not supported",
-            ));
-        }
-        let integrity: String = inspect
-            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-            .map_err(|_| {
-                Error::new("invalid_snapshot", "snapshot failed SQLite integrity_check")
-            })?;
-        if integrity != "ok" {
-            return Err(Error::new(
-                "invalid_snapshot",
-                "snapshot failed SQLite integrity_check",
-            ));
-        }
-        let (vault_id, state): (String, String) = inspect
-            .query_row("SELECT id, state FROM vault", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .map_err(|_| Error::new("invalid_snapshot", "snapshot is missing vault identity"))?;
-        uuid::Uuid::parse_str(&vault_id)
-            .map_err(|_| Error::new("invalid_snapshot", "snapshot vault identity is invalid"))?;
-        if !matches!(state.as_str(), "initializing" | "ready") {
-            return Err(Error::new(
-                "invalid_snapshot",
-                "snapshot vault state is invalid",
-            ));
-        }
-        let mut stmt = inspect
-            .prepare("SELECT label, id, path FROM volumes ORDER BY label")
-            .map_err(db)?;
-        let rows: Vec<(String, String, PathBuf)> = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    PathBuf::from(r.get::<_, String>(2)?),
-                ))
-            })
-            .map_err(db)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db)?;
-        if rows.len() != config.volumes.len()
-            || !rows.iter().all(|(label, vol_id, path)| {
-                uuid::Uuid::parse_str(vol_id).is_ok()
-                    && config
-                        .volumes
-                        .iter()
-                        .any(|v| &v.label == label && &v.path == path)
-            })
-        {
-            return Err(Error::new(
-                "volume_configuration_changed",
-                "snapshot volumes do not match this configuration",
-            ));
-        }
-    }
-
-    staged.persist_noclobber(&database).map_err(|e| {
-        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+    let inspect = Connection::open_with_flags(staged.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| Error::new("invalid_snapshot", "snapshot is not a readable SQLite file"))?;
+    super::harden_sqlite(&inspect)?;
+    let version: u32 = inspect
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|_| {
             Error::new(
-                "catalog_exists",
-                "catalog restoration is only for a missing database",
+                "invalid_snapshot",
+                "snapshot is not a valid SQLite database",
             )
-        } else {
-            io(e.error)
-        }
-    })?;
-    drop(work);
-    sync_directory(&config.catalog_path)?;
-    drop(_writer);
-
-    // Reopen through normal catalog validation and migration to schema 11.
-    let catalog = open_catalog(config, false)?;
-    let ownership = identities(&catalog, config)?;
-    let custody_count: i64 = catalog
-        .db
-        .query_row("SELECT COUNT(*) FROM custody", [], |r| r.get(0))
+        })?;
+    if !matches!(version, 1..=11) {
+        return Err(Error::new(
+            "unsupported_catalog_schema",
+            "snapshot catalog schema is not supported",
+        ));
+    }
+    let integrity: String = inspect
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .map_err(|_| Error::new("invalid_snapshot", "snapshot failed SQLite integrity_check"))?;
+    if integrity != "ok" {
+        return Err(Error::new(
+            "invalid_snapshot",
+            "snapshot failed SQLite integrity_check",
+        ));
+    }
+    let vault_count: i64 = inspect
+        .query_row("SELECT COUNT(*) FROM vault", [], |r| r.get(0))
+        .map_err(|_| Error::new("invalid_snapshot", "snapshot is missing vault identity"))?;
+    if vault_count != 1 {
+        return Err(Error::new(
+            "invalid_snapshot",
+            "snapshot must contain one vault identity",
+        ));
+    }
+    let (vault_id, state): (String, String) = inspect
+        .query_row("SELECT id, state FROM vault", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|_| Error::new("invalid_snapshot", "snapshot is missing vault identity"))?;
+    uuid::Uuid::parse_str(&vault_id)
+        .map_err(|_| Error::new("invalid_snapshot", "snapshot vault identity is invalid"))?;
+    if !matches!(state.as_str(), "initializing" | "ready") {
+        return Err(Error::new(
+            "invalid_snapshot",
+            "snapshot vault state is invalid",
+        ));
+    }
+    let mut stmt = inspect
+        .prepare("SELECT label, id, path FROM volumes ORDER BY label")
         .map_err(db)?;
-    let replica_count: i64 = catalog
-        .db
-        .query_row("SELECT COUNT(*) FROM replicas", [], |r| r.get(0))
+    let rows: Vec<(String, String, PathBuf)> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                PathBuf::from(r.get::<_, String>(2)?),
+            ))
+        })
+        .map_err(db)?
+        .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(db)?;
-    Ok(CatalogRestore {
-        schema_version: 1,
-        vault_id: ownership.vault_id,
-        snapshot: canonical_snapshot,
-        catalog_path: config.catalog_path.clone(),
-        size_bytes,
-        sha256: hash.sha256,
-        custody_count: u64::try_from(custody_count).unwrap_or(0),
-        replica_count: u64::try_from(replica_count).unwrap_or(0),
-        network_contact: false,
-        transfer_authorized: false,
-    })
+    if rows.len() != config.volumes.len()
+        || !rows.iter().all(|(label, vol_id, path)| {
+            uuid::Uuid::parse_str(vol_id).is_ok()
+                && config
+                    .volumes
+                    .iter()
+                    .any(|v| &v.label == label && &v.path == path)
+        })
+    {
+        return Err(Error::new(
+            "volume_configuration_changed",
+            "snapshot volumes do not match this configuration",
+        ));
+    }
+    drop(stmt);
+    drop(inspect);
+    Ok((staged, size_bytes, hash.sha256))
 }
 
 fn require_no_catalog(database: &Path) -> Result<()> {
@@ -555,12 +662,27 @@ mod restore_tests {
             .unwrap()
             .execute_batch("UPDATE volumes SET path='/other/path';")
             .unwrap();
+        fs::remove_dir_all(&config.catalog_path).unwrap();
         assert_eq!(
             restore_catalog_snapshot(&config, &bad_vol, None)
                 .unwrap_err()
                 .code,
             "volume_configuration_changed"
         );
+        // Failed validation never creates config.catalog_path prematurely.
+        assert!(!config.catalog_path.exists());
+
+        // Non-empty catalog directory with unrelated files is refused without creating a catalog.
+        fs::create_dir(&config.catalog_path).unwrap();
+        fs::write(config.catalog_path.join("stray.txt"), b"keep").unwrap();
+        assert_eq!(
+            restore_catalog_snapshot(&config, &snap, Some(&backup.sha256))
+                .unwrap_err()
+                .code,
+            "directory_not_empty"
+        );
+        assert!(!config.catalog_path.join("catalog.sqlite3").exists());
+        fs::remove_dir_all(&config.catalog_path).unwrap();
 
         // Succeeds with verified checksum and restores custody + protection rows.
         let restored = restore_catalog_snapshot(&config, &snap, Some(&backup.sha256)).unwrap();
@@ -574,6 +696,71 @@ mod restore_tests {
         let pins = protected_plans(&config).unwrap();
         assert_eq!(pins.protected.len(), 1);
         assert_eq!(pins.protected[0].reason, "Snapshot pin");
+
+        // Refuses snapshot with multiple vault rows.
+        let multi_vault = root.join("multi-vault.sqlite3");
+        fs::copy(&snap, &multi_vault).unwrap();
+        Connection::open(&multi_vault)
+            .unwrap()
+            .execute_batch("INSERT INTO vault VALUES ('extra', 'ready');")
+            .unwrap();
+        fs::remove_dir_all(&config.catalog_path).unwrap();
+        assert_eq!(
+            restore_catalog_snapshot(&config, &multi_vault, None)
+                .unwrap_err()
+                .code,
+            "invalid_snapshot"
+        );
+    }
+
+    #[test]
+    fn snapshot_restore_rejects_sidecars_missing_dirs_overlaps_and_creates_missing_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let config = crate::Config::default_for(root.join("catalog"), root.join("primary"));
+        crate::vault::initialize(&config).unwrap();
+        let snap = root.join("ok-backup.sqlite3");
+        let backup = backup_catalog_for(&config, &snap, None).unwrap();
+
+        for suffix in ["bad-wal", "bad-shm", "bad-journal"] {
+            let p = root.join(suffix);
+            fs::copy(&snap, &p).unwrap();
+            assert_eq!(
+                restore_catalog_snapshot(&config, &p, None)
+                    .unwrap_err()
+                    .code,
+                "invalid_snapshot"
+            );
+        }
+        assert_eq!(
+            restore_catalog_snapshot(&config, &root.join("does-not-exist.sqlite3"), None)
+                .unwrap_err()
+                .code,
+            "invalid_snapshot"
+        );
+        let dir_snap = root.join("dir-snap");
+        fs::create_dir_all(&dir_snap).unwrap();
+        assert_eq!(
+            restore_catalog_snapshot(&config, &dir_snap, None)
+                .unwrap_err()
+                .code,
+            "invalid_snapshot"
+        );
+        let inside_stage = config.stage_dir().join("inside.sqlite3");
+        fs::create_dir_all(config.stage_dir()).unwrap();
+        fs::copy(&snap, &inside_stage).unwrap();
+        assert_eq!(
+            restore_catalog_snapshot(&config, &inside_stage, None)
+                .unwrap_err()
+                .code,
+            "overlapping_vault_paths"
+        );
+
+        // Removing the catalog directory exercises catalog_dir_exists == false creation on restore.
+        fs::remove_dir_all(&config.catalog_path).unwrap();
+        let restored = restore_catalog_snapshot(&config, &snap, Some(&backup.sha256)).unwrap();
+        assert_eq!(restored.sha256, backup.sha256);
+        assert!(config.catalog_path.join("catalog.sqlite3").is_file());
     }
 }
 

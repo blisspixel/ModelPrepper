@@ -303,7 +303,7 @@ pub(crate) fn check_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn only_entries(path: &Path, allowed: &[&str]) -> Result<()> {
+pub(crate) fn only_entries(path: &Path, allowed: &[&str]) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
@@ -446,14 +446,78 @@ fn open_catalog_mode(
     } else {
         None
     };
+    if new {
+        let staged = tempfile::NamedTempFile::new_in(&config.catalog_path).map_err(io)?;
+        {
+            let staged_conn =
+                Connection::open_with_flags(staged.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)
+                    .map_err(db)?;
+            harden_sqlite(&staged_conn)?;
+            staged_conn
+                .execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+                .map_err(db)?;
+            staged_conn
+                .execute_batch(
+                    "BEGIN IMMEDIATE; CREATE TABLE vault (id TEXT PRIMARY KEY, state TEXT NOT NULL); CREATE TABLE volumes (label TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, path TEXT NOT NULL UNIQUE); PRAGMA user_version=1;",
+                )
+                .map_err(db)?;
+            let vault_id = recovered
+                .as_ref()
+                .map(|rows| rows[0].vault_id.clone())
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
+            let state = if recover { "ready" } else { "initializing" };
+            staged_conn
+                .execute(
+                    "INSERT INTO vault VALUES (?1, ?2)",
+                    params![vault_id, state],
+                )
+                .map_err(db)?;
+            for volume in &config.volumes {
+                let path = volume
+                    .path
+                    .to_str()
+                    .ok_or_else(|| Error::new("unsafe_vault_path", "vault paths must be UTF-8"))?;
+                let volume_id = recovered
+                    .as_ref()
+                    .and_then(|rows| rows.iter().find(|row| row.label == volume.label))
+                    .map(|row| row.volume_id.clone())
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
+                staged_conn
+                    .execute(
+                        "INSERT INTO volumes VALUES (?1, ?2, ?3)",
+                        params![volume.label, volume_id, path],
+                    )
+                    .map_err(db)?;
+            }
+            staged_conn.execute_batch("COMMIT;").map_err(db)?;
+            migrate_catalog_schema(&staged_conn, 1)?;
+        }
+        staged.as_file().sync_all().map_err(io)?;
+        staged.persist_noclobber(&database).map_err(|error| {
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                Error::new("catalog_exists", "catalog already exists")
+            } else {
+                io(error.error)
+            }
+        })?;
+        sync_directory(&config.catalog_path)?;
+        let connection =
+            Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(db)?;
+        harden_sqlite(&connection)?;
+        connection
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+            )
+            .map_err(db)?;
+        return Ok(Catalog {
+            db: connection,
+            _writer: writer,
+        });
+    }
     let flags = if config.inspect_only {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     } else {
         OpenFlags::SQLITE_OPEN_READ_WRITE
-    } | if new {
-        OpenFlags::SQLITE_OPEN_CREATE
-    } else {
-        OpenFlags::empty()
     };
     let connection = Connection::open_with_flags(database, flags).map_err(db)?;
     harden_sqlite(&connection)?;
@@ -474,7 +538,7 @@ fn open_catalog_mode(
             });
         }
     }
-    if (!new && !matches!(version, 1..=11)) || (new && version != 0) {
+    if !matches!(version, 1..=11) {
         return Err(Error::new(
             "unsupported_catalog_schema",
             "catalog schema is not supported",
@@ -483,38 +547,16 @@ fn open_catalog_mode(
     connection
         .execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
         .map_err(db)?;
-    if new {
-        connection.execute_batch("BEGIN IMMEDIATE; CREATE TABLE vault (id TEXT PRIMARY KEY, state TEXT NOT NULL); CREATE TABLE volumes (label TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, path TEXT NOT NULL UNIQUE); PRAGMA user_version=1;").map_err(db)?;
-        let vault_id = recovered
-            .as_ref()
-            .map(|rows| rows[0].vault_id.clone())
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let state = if recover { "ready" } else { "initializing" };
-        connection
-            .execute(
-                "INSERT INTO vault VALUES (?1, ?2)",
-                params![vault_id, state],
-            )
-            .map_err(db)?;
-        for volume in &config.volumes {
-            let path = volume
-                .path
-                .to_str()
-                .ok_or_else(|| Error::new("unsafe_vault_path", "vault paths must be UTF-8"))?;
-            let volume_id = recovered
-                .as_ref()
-                .and_then(|rows| rows.iter().find(|row| row.label == volume.label))
-                .map(|row| row.volume_id.clone())
-                .unwrap_or_else(|| Uuid::new_v4().to_string());
-            connection
-                .execute(
-                    "INSERT INTO volumes VALUES (?1, ?2, ?3)",
-                    params![volume.label, volume_id, path],
-                )
-                .map_err(db)?;
-        }
-        connection.execute_batch("COMMIT;").map_err(db)?;
-    }
+    migrate_catalog_schema(&connection, version)?;
+    let catalog = Catalog {
+        db: connection,
+        _writer: writer,
+    };
+    register::finish_pending(&catalog, config)?;
+    Ok(catalog)
+}
+
+pub(crate) fn migrate_catalog_schema(connection: &Connection, version: u32) -> Result<()> {
     if version < 2 {
         connection.execute_batch("BEGIN IMMEDIATE;
             CREATE TABLE proposals (
@@ -714,14 +756,7 @@ fn open_catalog_mode(
             )
             .map_err(db)?;
     }
-    let catalog = Catalog {
-        db: connection,
-        _writer: writer,
-    };
-    if !new {
-        register::finish_pending(&catalog, config)?;
-    }
-    Ok(catalog)
+    Ok(())
 }
 
 fn recovered_identities(config: &Config) -> Result<Vec<Identity>> {
@@ -842,12 +877,59 @@ fn read_identity(path: &Path) -> Result<Identity> {
     })
 }
 
-fn sync_directory(path: &Path) -> Result<()> {
+pub(crate) fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     fs::File::open(path).map_err(io)?.sync_all().map_err(io)?;
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+pub(crate) fn create_dir_all_synced(root_existing: &Path, target: &Path) -> Result<()> {
+    let rel = target.strip_prefix(root_existing).map_err(|_| {
+        Error::new(
+            "unsafe_vault_path",
+            "vault directory creation cannot escape root",
+        )
+    })?;
+    let mut current = root_existing.to_path_buf();
+    for comp in rel.components() {
+        let std::path::Component::Normal(part) = comp else {
+            return Err(Error::new(
+                "unsafe_vault_path",
+                "vault directory path contains an unsafe component",
+            ));
+        };
+        let parent = current.clone();
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if is_link_or_reparse(&meta) || !meta.is_dir() {
+                    return Err(Error::new(
+                        "unsafe_vault_path",
+                        "vault directory path cannot follow a link or non-directory",
+                    ));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match fs::create_dir(&current) {
+                    Ok(()) => sync_directory(&parent)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let meta = fs::symlink_metadata(&current).map_err(io)?;
+                        if is_link_or_reparse(&meta) || !meta.is_dir() {
+                            return Err(Error::new(
+                                "unsafe_vault_path",
+                                "vault directory path cannot follow a link or non-directory",
+                            ));
+                        }
+                    }
+                    Err(error) => return Err(io(error)),
+                }
+            }
+            Err(error) => return Err(io(error)),
+        }
+    }
+    sync_directory(&current)
 }
 
 pub fn initialize(config: &Config) -> Result<Status> {
@@ -859,6 +941,19 @@ pub fn initialize(config: &Config) -> Result<Status> {
             filesystem::admit(path, Purpose::Payload)?;
             check_path(path)?;
             only_entries(path, &[MARKER, PENDING])?;
+            let expected_bytes = serde_json::to_vec(identity)
+                .map_err(|e| Error::new("output_failed", e.to_string()))?;
+            let pending_path = path.join(PENDING);
+            if let Ok(meta) = fs::symlink_metadata(&pending_path)
+                && !is_link_or_reparse(&meta)
+                && meta.is_file()
+                && (meta.len() as usize) < expected_bytes.len()
+                && let Ok(raw) = fs::read(&pending_path)
+                && raw.len() < expected_bytes.len()
+                && expected_bytes.starts_with(&raw)
+            {
+                fs::remove_file(&pending_path).map_err(io)?;
+            }
             for name in [MARKER, PENDING] {
                 if path.join(name).exists() && read_identity(&path.join(name))? != *identity {
                     return Err(Error::new(
@@ -887,9 +982,11 @@ pub fn initialize(config: &Config) -> Result<Status> {
                         .create_new(true)
                         .open(&pending)
                         .map_err(io)?;
-                    file.write_all(&bytes)
-                        .and_then(|()| file.sync_all())
-                        .map_err(io)?;
+                    if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+                        drop(file);
+                        let _ = fs::remove_file(&pending);
+                        return Err(io(error));
+                    }
                 }
                 fs::rename(&pending, &marker).map_err(io)?;
                 sync_directory(path)?;
@@ -1143,4 +1240,121 @@ pub fn preserved_digests(config: &Config) -> Result<BTreeSet<String>> {
         }
     }
     Ok(digests)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locate_validate_identity_and_catalog_open_guards_cover_edge_branches() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let cfg_file = root.join("config.toml");
+        fs::write(&cfg_file, b"").unwrap();
+
+        // Relative catalog, volume, and stage paths resolve against config_file's parent.
+        let mut rel = Config::default_for(PathBuf::from("rel-cat"), PathBuf::from("rel-vol"));
+        rel.transfer.stage_path = Some(PathBuf::from("rel-stage"));
+        let located = locate(&rel, &cfg_file).unwrap();
+        assert_eq!(located.catalog_path, root.join("rel-cat"));
+        assert_eq!(located.volumes[0].path, root.join("rel-vol"));
+        assert_eq!(
+            located.transfer.stage_path.as_deref(),
+            Some(root.join("rel-stage").as_path())
+        );
+
+        // Dot segments anywhere in catalog, volume, or stage fail closed before canonicalize.
+        for bad_stage in ["stage/./sub", "stage/../escape"] {
+            let mut bad = rel.clone();
+            bad.transfer.stage_path = Some(PathBuf::from(bad_stage));
+            assert_eq!(
+                locate(&bad, &cfg_file).unwrap_err().code,
+                "unsafe_vault_path"
+            );
+        }
+        assert_eq!(
+            validate_locations(&rel).unwrap_err().code,
+            "unsafe_vault_path"
+        );
+        let mut dot_abs = Config::default_for(
+            root.join("cat"),
+            PathBuf::from(format!("{}/./vol", root.display())),
+        );
+        assert_eq!(
+            validate_locations(&dot_abs).unwrap_err().code,
+            "unsafe_vault_path"
+        );
+        dot_abs.volumes[0].path = root.join("vol");
+
+        // inspect_only cannot create, uninitialized catalog refuses read-only open, and existing catalog blocks recovery.
+        let mut ro_cfg = Config::default_for(root.join("ro-cat"), root.join("ro-vol"));
+        ro_cfg.inspect_only = true;
+        assert_eq!(open_catalog(&ro_cfg, true).err().unwrap().code, "read_only");
+        ro_cfg.inspect_only = false;
+        assert_eq!(
+            open_catalog(&ro_cfg, false).err().unwrap().code,
+            "vault_not_initialized"
+        );
+        initialize(&ro_cfg).unwrap();
+        assert_eq!(
+            open_recovered_catalog(&ro_cfg, None).err().unwrap().code,
+            "catalog_exists"
+        );
+
+        // only_entries accepts missing path and refuses unexpected filenames.
+        assert!(only_entries(&root.join("no-dir-yet"), &["x"]).is_ok());
+        let occupied = root.join("occupied");
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("stray.txt"), b"x").unwrap();
+        assert_eq!(
+            only_entries(&occupied, &[MARKER]).unwrap_err().code,
+            "directory_not_empty"
+        );
+
+        // VolumeStatus::require_identity verifies schema_version, vault_id, volume_id, and label.
+        let vol_dir = root.join("ident-vol");
+        fs::create_dir_all(&vol_dir).unwrap();
+        let vs = VolumeStatus {
+            label: "primary".into(),
+            volume_id: "vol-1".into(),
+            path: vol_dir.clone(),
+            state: "mounted",
+            available_bytes: Some(1024),
+            filesystem: "local".into(),
+            filesystem_role: FilesystemRole::Baseline,
+            read_only: false,
+        };
+        assert_eq!(
+            vs.require_identity("vault-1").unwrap_err().code,
+            "volume_unavailable"
+        );
+        let write_id = |schema_version: u32, vault_id: &str, volume_id: &str, label: &str| {
+            fs::write(
+                vol_dir.join(MARKER),
+                serde_json::to_vec(&Identity {
+                    schema_version,
+                    vault_id: vault_id.into(),
+                    volume_id: volume_id.into(),
+                    label: label.into(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        for (sv, va, vo, la) in [
+            (2, "vault-1", "vol-1", "primary"),
+            (1, "wrong-v", "vol-1", "primary"),
+            (1, "vault-1", "wrong-vol", "primary"),
+            (1, "vault-1", "vol-1", "wrong-label"),
+        ] {
+            write_id(sv, va, vo, la);
+            assert_eq!(
+                vs.require_identity("vault-1").unwrap_err().code,
+                "volume_unavailable"
+            );
+        }
+        write_id(1, "vault-1", "vol-1", "primary");
+        vs.require_identity("vault-1").unwrap();
+    }
 }

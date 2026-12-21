@@ -978,8 +978,9 @@ fn unplugged_disk_keeps_historical_coverage_without_claiming_the_bytes() {
 #[test]
 fn intake_respects_free_reserve_and_keeps_the_source() {
     let (_dir, mut config) = setup();
-    config.storage.min_free_bytes =
-        fs4::available_space(&config.volumes[0].path).unwrap() + 1024 * 1024 * 1024;
+    config.storage.min_free_bytes = fs4::available_space(&config.volumes[0].path)
+        .unwrap()
+        .saturating_add(64 * 1024 * 1024 * 1024);
     let sample = sample(true);
     let plan = stored(&config, &sample);
     let error = adopt(&config, &plan, &sample.download, true, &mut |_, _, _, _| {}).unwrap_err();
@@ -1377,6 +1378,223 @@ fn legacy_adoption_retries_in_place_and_rejects_a_redirected_catalog_path() {
         fs::read(legacy.join("model.safetensors")).unwrap(),
         b"weights"
     );
+}
+
+#[test]
+fn adopt_preflight_and_helper_guards_cover_rejections_and_mismatches() {
+    use crate::inventory::UpstreamHash;
+    use crate::vault::{Decision, decide};
+
+    let (dir, config) = setup();
+
+    // Rejected proposal cannot be adopted.
+    let mut sample_rejected = sample(true);
+    sample_rejected.inventory.source.resolved_revision = "b".repeat(40);
+    let rejected_plan = stored(&config, &sample_rejected);
+    decide(&config, &rejected_plan, Decision::Rejected).unwrap();
+    assert_eq!(
+        adopt(
+            &config,
+            &rejected_plan,
+            &sample_rejected.download,
+            false,
+            &mut |_, _, _, _| {}
+        )
+        .unwrap_err()
+        .code,
+        "proposal_rejected"
+    );
+
+    // Unreviewed license and incomplete inventory are refused.
+    let sample_unreviewed = sample(false);
+    let unreviewed_plan = stored(&config, &sample_unreviewed);
+    assert_eq!(
+        adopt(
+            &config,
+            &unreviewed_plan,
+            &sample_unreviewed.download,
+            false,
+            &mut |_, _, _, _| {}
+        )
+        .unwrap_err()
+        .code,
+        "license_needs_review"
+    );
+
+    let mut sample_incomplete = sample(true);
+    sample_incomplete.inventory.source.resolved_revision = "c".repeat(40);
+    sample_incomplete.inventory.complete = false;
+    let incomplete_plan = stored(&config, &sample_incomplete);
+    assert_eq!(
+        adopt(
+            &config,
+            &incomplete_plan,
+            &sample_incomplete.download,
+            false,
+            &mut |_, _, _, _| {}
+        )
+        .unwrap_err()
+        .code,
+        "incomplete_inventory"
+    );
+
+    // Duplicate selection on another plan_id is refused; offline volume fails closed.
+    let first_sample = sample(true);
+    let first_plan = stored(&config, &first_sample);
+    assert!(matches!(
+        adopt(
+            &config,
+            &first_plan,
+            &first_sample.download,
+            false,
+            &mut |_, _, _, _| {}
+        )
+        .unwrap(),
+        Outcome::Recorded(_)
+    ));
+    let mut second_config = config.clone();
+    second_config.storage.min_free_bytes += 1;
+    let second_sample = sample(true);
+    let second_plan = stored(&second_config, &second_sample);
+    assert_ne!(first_plan, second_plan);
+    assert!(
+        adopt(
+            &second_config,
+            &second_plan,
+            &second_sample.download,
+            false,
+            &mut |_, _, _, _| {}
+        )
+        .is_err()
+    );
+
+    let detached_vol = second_config.volumes[0].path.with_extension("detached");
+    fs::rename(&second_config.volumes[0].path, &detached_vol).unwrap();
+    assert_eq!(
+        adopt(
+            &second_config,
+            &second_plan,
+            &second_sample.download,
+            false,
+            &mut |_, _, _, _| {}
+        )
+        .unwrap_err()
+        .code,
+        "volume_unavailable"
+    );
+    fs::rename(&detached_vol, &second_config.volumes[0].path).unwrap();
+
+    // checked_source rejects missing paths and non-directory files.
+    let missing_src = dir.path().join("no-such-source");
+    assert_eq!(
+        super::checked_source(&config, &missing_src)
+            .unwrap_err()
+            .code,
+        "path_not_found"
+    );
+    let file_src = dir.path().join("not-a-dir.txt");
+    fs::write(&file_src, b"abc").unwrap();
+    assert_eq!(
+        super::checked_source(&config, &file_src).unwrap_err().code,
+        "unsafe_path"
+    );
+
+    // matched_digests distinguishes missing files, directories, wrong size, missing upstream_hash, and bad hash.
+    let scratch = fs::canonicalize(dir.path()).unwrap().join("digests");
+    fs::create_dir_all(&scratch).unwrap();
+    let expected = b"hello-sha256";
+    let sf = source_file("blob.bin", expected, Role::Weight, HashAlgorithm::Sha256);
+    assert!(
+        super::matched_digests(&scratch.join("absent.bin"), &sf)
+            .unwrap()
+            .is_none()
+    );
+    let subdir = scratch.join("subdir");
+    fs::create_dir_all(&subdir).unwrap();
+    assert!(super::matched_digests(&subdir, &sf).unwrap().is_none());
+    let bad_len = scratch.join("short.bin");
+    fs::write(&bad_len, b"hi").unwrap();
+    assert!(super::matched_digests(&bad_len, &sf).unwrap().is_none());
+    let bad_hash = scratch.join("wrong.bin");
+    fs::write(&bad_hash, b"HELLO-SHA256").unwrap();
+    assert!(super::matched_digests(&bad_hash, &sf).unwrap().is_none());
+    let mut no_hash_sf = sf.clone();
+    no_hash_sf.upstream_hash = None;
+    let ok_file = scratch.join("good.bin");
+    fs::write(&ok_file, expected).unwrap();
+    assert_eq!(
+        super::matched_digests(&ok_file, &no_hash_sf)
+            .unwrap_err()
+            .code,
+        "missing_hash"
+    );
+    let git_sf = source_file(
+        "notes.txt",
+        b"hello-git",
+        Role::Config,
+        HashAlgorithm::GitSha1,
+    );
+    let git_file = scratch.join("notes.txt");
+    fs::write(&git_file, b"hello-git").unwrap();
+    assert!(
+        super::matched_digests(&git_file, &git_sf)
+            .unwrap()
+            .is_some()
+    );
+
+    // discard_staging_extras removes nested stray files/dirs and rejects directory entries marked extra.
+    let staging = scratch.join("staging");
+    fs::create_dir_all(staging.join("nested/deep")).unwrap();
+    fs::write(staging.join("nested/deep/stray.bin"), b"junk").unwrap();
+    let make_extra = |rel: &str| crate::verify::Verification {
+        schema_version: 1,
+        mode: "verify_local",
+        ok: false,
+        repo_id: "example/model".into(),
+        resolved_revision: COMMIT.into(),
+        files: vec![crate::verify::VerifiedFile {
+            path: rel.into(),
+            status: "extra",
+        }],
+        selected: Vec::new(),
+        excluded: Vec::new(),
+        message: "extra".into(),
+    };
+    super::discard_staging_extras(&staging, &make_extra("nested/deep/stray.bin")).unwrap();
+    assert!(!staging.join("nested").exists());
+    fs::create_dir_all(staging.join("bad_dir")).unwrap();
+    assert_eq!(
+        super::discard_staging_extras(&staging, &make_extra("bad_dir"))
+            .unwrap_err()
+            .code,
+        "unsafe_path"
+    );
+
+    // remove_sources refuses altered sources and treats already-deleted files as removed.
+    let pub_dir = scratch.join("published");
+    fs::create_dir_all(&pub_dir).unwrap();
+    let rm_src = scratch.join("rm-src");
+    fs::create_dir_all(&rm_src).unwrap();
+    let rm_sf = source_file(
+        "w.safetensors",
+        b"weights",
+        Role::Weight,
+        HashAlgorithm::Sha256,
+    );
+    fs::write(pub_dir.join("w.safetensors"), b"weights").unwrap();
+    fs::write(rm_src.join("w.safetensors"), b"tamper!").unwrap();
+    assert_eq!(
+        super::remove_sources(&rm_src, &pub_dir, std::slice::from_ref(&rm_sf))
+            .unwrap_err()
+            .code,
+        "source_remove_failed"
+    );
+    fs::remove_file(rm_src.join("w.safetensors")).unwrap();
+    super::remove_sources(&rm_src, &pub_dir, &[rm_sf]).unwrap();
+    let _ = UpstreamHash {
+        algorithm: HashAlgorithm::Sha256,
+        value: digest(b""),
+    };
 }
 
 #[test]

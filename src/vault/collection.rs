@@ -146,7 +146,7 @@ pub(crate) fn custody_matches(
         .db
         .prepare(
             "SELECT plan_id, volume_label, provenance, manifest FROM custody
-             WHERE repo_id = ?1 AND resolved_revision = ?2
+             WHERE LOWER(repo_id) = LOWER(?1) AND resolved_revision = ?2
              ORDER BY plan_id",
         )
         .map_err(db)?;
@@ -207,7 +207,10 @@ pub(crate) fn custody_matches(
             .entries
             .iter()
             .filter(|other| {
-                other.base_repo.as_deref() == Some(entry.repo_id.as_str())
+                other
+                    .base_repo
+                    .as_deref()
+                    .is_some_and(|base| base.eq_ignore_ascii_case(&entry.repo_id))
                     && other.base_revision.as_deref() == Some(entry.revision.as_str())
             })
             .count() as u64;
@@ -225,7 +228,8 @@ pub(crate) fn custody_matches(
                 custody_rows,
                 dependents,
                 super::upstream::state(&catalog.db, &entry.repo_id)?,
-                gaps.binary_search(&entry.repo_id).is_ok(),
+                gaps.iter()
+                    .any(|gap| gap.eq_ignore_ascii_case(&entry.repo_id)),
                 explicitly_protected,
             ),
             revision_shape: revision_shape(&entry.revision),

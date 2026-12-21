@@ -109,8 +109,9 @@ jobs:
     needs: [validate]
     strategy:
       fail-fast: false
+      # Keep Linux builds on Ubuntu 24.04 LTS so binaries stay within GLIBC 2.39 for Debian 13 and Ubuntu 24.04.
       matrix:
-        os: [ubuntu-latest, ubuntu-26.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -132,6 +133,7 @@ jobs:
             cargo xtask package --binary target/release/modelprepper.exe --version "$RELEASE_TAG" --output-dir release-assets
           else
             sh -n install.sh
+            cargo xtask check-elf --binary target/release/modelprepper --max-glibc 2.39
             cargo xtask test-installers --binary target/release/modelprepper
             cargo xtask package --binary target/release/modelprepper --version "$RELEASE_TAG" --output-dir release-assets
           fi
@@ -147,8 +149,9 @@ jobs:
     needs: [validate]
     strategy:
       fail-fast: false
+      # Keep Linux builds on Ubuntu 24.04 LTS so binaries stay within GLIBC 2.39 for Debian 13 and Ubuntu 24.04.
       matrix:
-        os: [ubuntu-latest, ubuntu-26.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -176,6 +179,9 @@ jobs:
         run: |
           binary=desktop/target/release/modelprepper-desktop
           if [[ "$RUNNER_OS" == "Windows" ]]; then binary+=.exe; fi
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo xtask check-elf --binary "$binary" --max-glibc 2.39
+          fi
           cargo xtask package-desktop --binary "$binary" --version "$RELEASE_TAG" --output-dir desktop-assets
       - name: Test the extracted Windows desktop application
         if: runner.os == 'Windows'

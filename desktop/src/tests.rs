@@ -991,6 +991,20 @@ fn error_guidance_keeps_codes_in_details() {
         ("writer_busy", "Wait"),
         ("volume_unavailable", "Reconnect"),
         ("source_unavailable", "connection"),
+        ("catalog_upgrade_required", "earlier schema"),
+        ("symlink_rejected", "ordinary local folder"),
+        ("invalid_proxy", "proxy"),
+        ("invalid_manifest", "recovery manifest"),
+        ("invalid_discovery_query", "discovery"),
+        ("unsupported_platform", "operating system"),
+        ("release_invalid", "could not be verified"),
+        ("plan_not_stored", "no longer in the catalog"),
+        ("destination_conflict", "already exists"),
+        ("vault_not_ready", "configuration"),
+        ("stale_policy", "Settings or review state"),
+        ("approval_required", "Approve"),
+        ("copy_blocked", "cannot be copied"),
+        ("invalid_source", "existing folder"),
         ("unknown", "details"),
     ] {
         let message = format!("{code}: C:\\vault (os error 2)");
@@ -1117,4 +1131,412 @@ fn tab_walk_follows_library_sidebar_order() {
         previous_y = rect.center().y;
     }
     assert!(app.pending.is_none());
+}
+
+fn shortcut_input(key: Key) -> RawInput {
+    RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1160., 900.))),
+        events: vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }],
+        ..Default::default()
+    }
+}
+
+fn finish_job(app: &mut Desktop, ctx: &Context) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.pending.is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for background desktop job"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let _ = frame(app, ctx, 1160.);
+    }
+}
+
+fn tab_until_focused(
+    app: &mut Desktop,
+    ctx: &Context,
+    target_label: &str,
+    max_steps: usize,
+) -> Option<Id> {
+    ctx.enable_accesskit();
+    for _ in 0..max_steps {
+        let mut output = ctx.run_ui(key_input(Key::Tab), |ui| app.draw(ui));
+        output.textures_delta.clear();
+        if let Some(focused) = ctx.memory(|m| m.focused()) {
+            // Frame 1 after Tab detects the new focus and schedules scroll_to_rect;
+            // Frame 2 lays out ScrollArea at the updated offset.
+            for _ in 0..2 {
+                let mut repaint = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1160., 900.))),
+                        ..Default::default()
+                    },
+                    |ui| app.draw(ui),
+                );
+                repaint.textures_delta.clear();
+            }
+            if let Some(resp) = ctx.read_response(focused) {
+                assert!(
+                    resp.rect.top() >= 0.0 && resp.rect.bottom() <= 900.0,
+                    "focused control clipped outside viewport: {:?}",
+                    resp.rect
+                );
+            }
+            if let Some(tree) = output.platform_output.accesskit_update {
+                let matches_target = tree.nodes.iter().any(|(node_id, node)| {
+                    node_id.0 == focused.value()
+                        && node.label().is_some_and(|label| {
+                            label == target_label || label.starts_with(&format!("{target_label}: "))
+                        })
+                });
+                if matches_target {
+                    return Some(focused);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn keyboard_walkthrough_covers_setup_add_review_confirm_pause_verify_and_escape() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let config_path = root.join("vault.toml");
+    let vault_root = root.join("vault");
+
+    let ctx = Context::default();
+    install(&ctx);
+    let mut app = Desktop::new(false);
+    app.forms.config = config_path.display().to_string();
+    app.forms.root = vault_root.display().to_string();
+    app.forms.budget = "20MB".into();
+    app.forms.reserve = "1MB".into();
+
+    // 1. Setup via Tab + Enter: Preview storage -> Report::Setup -> Create empty vault.
+    let _ = frame(&mut app, &ctx, 1160.);
+    assert!(
+        tab_until_focused(&mut app, &ctx, "Preview storage", 30).is_some(),
+        "Preview storage button should be reachable via Tab"
+    );
+    let mut out = ctx.run_ui(key_input(Key::Enter), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    finish_job(&mut app, &ctx);
+    assert!(
+        matches!(&app.page, Page::Report(r) if matches!(r.as_ref(), Report::Setup(_))),
+        "Preview storage via Enter should open Report::Setup"
+    );
+    let _ = frame(&mut app, &ctx, 1160.);
+
+    // Escape on Setup preview returns to Page::Start without creating files.
+    let mut out = ctx.run_ui(key_input(Key::Escape), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(matches!(app.page, Page::Start) && !config_path.exists());
+
+    // Submit preview & create vault.
+    let preview = engine::run(
+        &config_path,
+        Job::PreviewSetup {
+            root: vault_root.display().to_string(),
+            backup_root: String::new(),
+            budget: "20MB".into(),
+            reserve: "1MB".into(),
+        },
+        |_, _| true,
+    )
+    .unwrap();
+    let Report::Setup(plan) = preview else {
+        panic!()
+    };
+    let created = engine::run(&config_path, Job::Create(Box::new(plan)), |_, _| true).unwrap();
+    app.navigate(Page::Report(Box::new(created)));
+    // Escape on already-created Setup receipt must NOT go back to Start.
+    let mut out = ctx.run_ui(key_input(Key::Escape), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(matches!(app.page, Page::Report(_)));
+
+    // Open Library and import a baseline copy for Verify & tall-list Tab walk.
+    let loaded_text = fs::read_to_string(&config_path).unwrap();
+    let loaded_cfg = modelprepper::vault::locate(
+        &modelprepper::Config::parse(&loaded_text).unwrap(),
+        &config_path,
+    )
+    .unwrap();
+    let source = root.join("src_model");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("weights.bin"), b"tiny-weights").unwrap();
+    for name in [
+        "example/alpha",
+        "example/beta",
+        "example/gamma",
+        "example/delta",
+    ] {
+        vault::import_baseline(&loaded_cfg, &source, name, &"a".repeat(40), "primary").unwrap();
+    }
+    let Report::Library(overview) = engine::run(&config_path, Job::Open, |_, _| true).unwrap()
+    else {
+        panic!()
+    };
+    let vault_id = overview.vault_id.clone();
+    let volume_id = overview.volumes[0].volume_id.clone();
+    app.in_vault = true;
+    app.navigate(Page::Report(Box::new(Report::Library(overview))));
+
+    // 2. Tall Library Tab walk keeps focused controls inside the 900px viewport.
+    let _ = frame(&mut app, &ctx, 1160.);
+    assert!(
+        tab_until_focused(&mut app, &ctx, "Verify files on this disk", 45).is_some(),
+        "Verify files on this disk button should be reachable and visible in tall Library"
+    );
+    let mut out = ctx.run_ui(key_input(Key::Enter), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    finish_job(&mut app, &ctx);
+    assert!(
+        matches!(&app.page, Page::Report(r) if matches!(r.as_ref(), Report::Verified(v) if v.matched)),
+        "Verify via Enter should complete and report matched"
+    );
+
+    // 3. Navigate via Ctrl/Cmd+2 to Add model, Tab to Preview offline, Enter -> Report::Preview -> Escape.
+    let mut out = ctx.run_ui(shortcut_input(Key::Num2), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(matches!(app.page, Page::Add));
+    app.forms.source = "example/model".into();
+    let _ = frame(&mut app, &ctx, 1160.);
+    assert!(
+        tab_until_focused(&mut app, &ctx, "Preview offline", 35).is_some(),
+        "Preview offline should be reachable via Tab"
+    );
+    let mut out = ctx.run_ui(key_input(Key::Enter), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    finish_job(&mut app, &ctx);
+    assert!(
+        matches!(&app.page, Page::Report(r) if matches!(r.as_ref(), Report::Preview(_))),
+        "Preview offline via Enter should open Report::Preview"
+    );
+    let mut out = ctx.run_ui(key_input(Key::Escape), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(matches!(app.page, Page::Add));
+
+    // 4. Saved review -> Approve confirmation (Escape cancels; Enter on Back does not approve; Approve button opens).
+    let inventory =
+        modelprepper::Inventory::parse(include_str!("../../tests/fixtures/inventory.json"))
+            .unwrap();
+    let proposal = |decision: vault::Decision| vault::Proposal {
+        schema_version: 1,
+        plan_id: "c".repeat(64),
+        decision,
+        created_at: 100,
+        observed_available_bytes: 1_000_000,
+        decided_at: (decision != vault::Decision::Pending).then_some(200),
+        policy_current: true,
+        transfer_authorized: false,
+        review: vault::SourceReview {
+            schema_version: 1,
+            domain: "modelprepper.source-review.v1".into(),
+            vault_id: vault_id.clone(),
+            volume_id: volume_id.clone(),
+            volume_label: "primary".into(),
+            policy_digest: "d".repeat(64),
+            inventory: inventory.clone(),
+            evidence: Vec::new(),
+            terms_not_captured: Vec::new(),
+            selected_files: inventory.files.clone(),
+            excluded_files: Vec::new(),
+            payload_bytes: 5504,
+            min_free_bytes: loaded_cfg.storage.min_free_bytes,
+            workspace_bytes: None,
+            blockers: vec![modelprepper::plan::Blocker::TransferBackendUnqualified],
+            files_profile: None,
+            selection: Vec::new(),
+        },
+    };
+
+    let pending_review = engine::Reviewed::for_test(
+        &loaded_cfg,
+        &loaded_text,
+        proposal(vault::Decision::Pending),
+    )
+    .unwrap();
+    app.navigate(Page::Report(Box::new(Report::Review(Box::new(
+        pending_review,
+    )))));
+    let _ = frame(&mut app, &ctx, 1160.);
+    assert!(
+        tab_until_focused(&mut app, &ctx, "Approve...", 35).is_some(),
+        "Approve... should be reachable via Tab"
+    );
+    let mut out = ctx.run_ui(key_input(Key::Enter), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(matches!(app.page, Page::Confirm(_, Operation::Approve)));
+
+    // Pressing Enter without focusing Approve transfers (focus is cleared/elsewhere) must NOT submit approval.
+    ctx.memory_mut(|m| m.request_focus(Id::NULL));
+    let mut out = ctx.run_ui(key_input(Key::Enter), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(app.pending.is_none());
+    assert!(matches!(app.page, Page::Confirm(_, Operation::Approve)));
+
+    // Escape leaves Approve confirmation back to Report::Review without applying.
+    let mut out = ctx.run_ui(key_input(Key::Escape), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(matches!(
+        app.page,
+        Page::Report(ref r) if matches!(r.as_ref(), Report::Review(_))
+    ));
+
+    // 5. Download confirmation -> Escape cancels -> Active fetch Closing::Ask dismissed via Escape -> Pause works.
+    let approved_review = engine::Reviewed::for_test(
+        &loaded_cfg,
+        &loaded_text,
+        proposal(vault::Decision::Approved),
+    )
+    .unwrap();
+    app.navigate(Page::Confirm(Box::new(approved_review), Operation::Fetch));
+    let _ = frame(&mut app, &ctx, 1160.);
+    let mut out = ctx.run_ui(key_input(Key::Escape), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(matches!(
+        app.page,
+        Page::Report(ref r) if matches!(r.as_ref(), Report::Review(_))
+    ));
+
+    // Active download close confirmation: Escape dismisses Closing::Ask without pausing.
+    let (_send, receive) = mpsc::sync_channel(1);
+    let progress = transfer::Progress::default();
+    app.pending = Some(Pending {
+        receive,
+        label: "Downloading or recovering a copy",
+        download: Some(("example/model".into(), progress.clone())),
+        files: None,
+    });
+    app.closing = Closing::Ask;
+    let mut out = ctx.run_ui(key_input(Key::Escape), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert_eq!(app.closing, Closing::Open);
+    assert!(progress.checkpoint(1, 2));
+
+    // Tab to "Pause at next checkpoint and close" and activate via Enter.
+    app.closing = Closing::Ask;
+    let _ = frame(&mut app, &ctx, 1160.);
+    assert!(
+        tab_until_focused(&mut app, &ctx, "Pause at next checkpoint and close", 20).is_some(),
+        "Pause button should be reachable in close confirmation"
+    );
+    let mut out = ctx.run_ui(key_input(Key::Enter), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(!progress.checkpoint(2, 2));
+    assert_eq!(app.closing, Closing::Wait);
+    app.pending = None;
+    app.closing = Closing::Open;
+
+    // 6. Escape cleanly leaves sub-forms (Disk, Backup, Tools, Restore) back to Library.
+    for page in [
+        Page::Disk(vault_id.clone()),
+        Page::Backup(vault_id),
+        Page::Tools,
+        Page::Restore(restore::Input::for_test(
+            "local-tools/sample",
+            &"a".repeat(64),
+        )),
+    ] {
+        app.navigate(page);
+        let mut out = ctx.run_ui(key_input(Key::Escape), |ui| app.draw(ui));
+        out.textures_delta.clear();
+        finish_job(&mut app, &ctx);
+        assert!(matches!(
+            app.page,
+            Page::Report(ref r) if matches!(r.as_ref(), Report::Library(_))
+        ));
+    }
+}
+
+#[test]
+fn error_advice_preserves_plain_prose_with_colons_and_covers_desktop_codes() {
+    let prose = "Could not open C:\\model: access denied";
+    assert_eq!(error_advice(prose), prose);
+    for (code, needle) in [
+        ("bundle_changed", "Verify"),
+        ("invalid_backup_root", "empty backup folder"),
+        ("invalid_setting", "supported setting"),
+        ("invalid_size", "supported setting"),
+        ("invalid_tool_folder", "ordinary local folder"),
+        ("replica_changed", "Refresh Library"),
+        ("settings_changed", "Refresh Library"),
+        ("size_overflow", "exceed"),
+        ("source_unverified", "original disk"),
+        ("verification_inconsistent", "did not match"),
+        ("worker_failed", "background worker"),
+    ] {
+        let msg = format!("{code}: detail");
+        let advice = error_advice(&msg);
+        assert!(
+            advice.contains(needle) && !advice.contains(code),
+            "{code}: {advice}"
+        );
+    }
+}
+
+#[test]
+fn switch_vault_preserves_update_preview_and_cancels_poll_before_close() {
+    let ctx = Context::default();
+    install(&ctx);
+    let mut app = Desktop::new(false);
+    app.in_vault = true;
+    app.forms.update_preview = false;
+    let _ = frame(&mut app, &ctx, 1160.);
+    assert!(
+        tab_until_focused(&mut app, &ctx, "Switch vault", 20).is_some(),
+        "Switch vault button should be reachable via Tab"
+    );
+    let mut out = ctx.run_ui(key_input(Key::Enter), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(!app.in_vault && app.opening);
+    assert!(!app.forms.update_preview);
+
+    // When a popup is open, Escape in content must not navigate away from Tools.
+    app.in_vault = true;
+    app.navigate(Page::Tools);
+    Popup::open_id(&ctx, Id::unique("test_escape_popup"));
+    let _ = frame(&mut app, &ctx, 1160.);
+    Popup::open_id(&ctx, Id::unique("test_escape_popup"));
+    let mut out = ctx.run_ui(key_input(Key::Escape), |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(matches!(app.page, Page::Tools));
+
+    let (send, receive) = mpsc::sync_channel(1);
+    app.pending = Some(Pending {
+        receive,
+        label: "Verifying files",
+        download: None,
+        files: None,
+    });
+    app.closing = Closing::Wait;
+    send.send(Err(
+        "verification_cancelled: Verification stopped safely.".into()
+    ))
+    .unwrap();
+    let mut input = RawInput::default();
+    input
+        .viewports
+        .get_mut(&ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(ViewportEvent::Close);
+    let mut output = ctx.run_ui(input, |ui| app.poll(ui.ctx()));
+    output.textures_delta.clear();
+    assert!(app.pending.is_none());
+    assert!(
+        output.viewport_output[&ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, ViewportCommand::Close))
+    );
 }

@@ -240,8 +240,17 @@ fn resolve_host_program(program: &str) -> PathBuf {
         return first_existing(&["/bin/launchctl"], program);
     }
     #[cfg(all(unix, not(target_os = "macos")))]
-    if program == "systemctl" {
-        return first_existing(&["/usr/bin/systemctl", "/bin/systemctl"], program);
+    match program {
+        "systemctl" | "/usr/bin/systemctl" => {
+            return first_existing(&["/usr/bin/systemctl", "/bin/systemctl"], "systemctl");
+        }
+        "findmnt" | "/usr/bin/findmnt" => {
+            return first_existing(&["/usr/bin/findmnt", "/bin/findmnt"], "findmnt");
+        }
+        "journalctl" | "/usr/bin/journalctl" => {
+            return first_existing(&["/usr/bin/journalctl", "/bin/journalctl"], "journalctl");
+        }
+        _ => {}
     }
     PathBuf::from(program)
 }
@@ -514,7 +523,13 @@ pub fn remove(
         let result = run_one(runner, disable);
         if existed && let Err(error) = result {
             let already_unloaded = host == Host::Launchd
-                && query_one(runner, &status_command(host, uid)).is_ok_and(|out| !out.success);
+                && query_one(runner, &status_command(host, uid)).is_ok_and(|out| {
+                    let err = out.stderr.to_ascii_lowercase();
+                    !out.success
+                        && (err.contains("could not find service")
+                            || err.contains("not loaded")
+                            || err.contains("no such"))
+                });
             if !already_unloaded {
                 return Err(failed("schedule_remove_failed", &error));
             }
@@ -645,10 +660,15 @@ fn systemd(
     unit_dir: &Path,
     frequency: Frequency,
 ) -> Result<Unit> {
-    if working_directory.ends_with('\\') {
+    if working_directory.ends_with('\\')
+        || working_directory
+            .chars()
+            .last()
+            .is_some_and(char::is_whitespace)
+    {
         return Err(Error::new(
             "schedule_unreadable",
-            "systemd working directory cannot end with a backslash",
+            "systemd working directory cannot end with a backslash or whitespace",
         ));
     }
     let exec = command
@@ -832,10 +852,10 @@ fn task(
             "      <StartBoundary>2026-01-05T00:05:00Z</StartBoundary>\n      <Enabled>true</Enabled>\n      <ScheduleByDay>\n        <DaysInterval>1</DaysInterval>\n      </ScheduleByDay>\n"
         }
         Frequency::SixHours => {
-            "      <Repetition>\n        <Interval>PT6H</Interval>\n      </Repetition>\n      <StartBoundary>2026-01-05T00:05:00Z</StartBoundary>\n      <Enabled>true</Enabled>\n      <ScheduleByDay>\n        <DaysInterval>1</DaysInterval>\n      </ScheduleByDay>\n"
+            "      <Repetition>\n        <Interval>PT6H</Interval>\n        <Duration>P1D</Duration>\n      </Repetition>\n      <StartBoundary>2026-01-05T00:05:00Z</StartBoundary>\n      <Enabled>true</Enabled>\n      <ScheduleByDay>\n        <DaysInterval>1</DaysInterval>\n      </ScheduleByDay>\n"
         }
         Frequency::Hourly => {
-            "      <Repetition>\n        <Interval>PT1H</Interval>\n      </Repetition>\n      <StartBoundary>2026-01-05T00:05:00Z</StartBoundary>\n      <Enabled>true</Enabled>\n      <ScheduleByDay>\n        <DaysInterval>1</DaysInterval>\n      </ScheduleByDay>\n"
+            "      <Repetition>\n        <Interval>PT1H</Interval>\n        <Duration>P1D</Duration>\n      </Repetition>\n      <StartBoundary>2026-01-05T00:05:00Z</StartBoundary>\n      <Enabled>true</Enabled>\n      <ScheduleByDay>\n        <DaysInterval>1</DaysInterval>\n      </ScheduleByDay>\n"
         }
     };
     let binary = windows_clean_path(&command[0]);
@@ -1267,6 +1287,7 @@ fn non_empty_timestamp(value: &str) -> Option<String> {
         || trimmed.eq_ignore_ascii_case("n/a")
         || trimmed.eq_ignore_ascii_case("none")
         || trimmed.eq_ignore_ascii_case("not yet")
+        || trimmed.starts_with("11/30/1999")
         || trimmed == "0"
     {
         None
@@ -1341,14 +1362,31 @@ fn parse_host_status(
         Host::Launchd => {
             if output.success {
                 (true, Some(true), None, None, true, true)
-            } else if unit_files_present {
-                (true, Some(false), None, None, false, true)
             } else {
-                (false, None, None, None, false, true)
+                let err = output.stderr.to_ascii_lowercase();
+                let not_found = err.contains("could not find service")
+                    || err.contains("no such process")
+                    || err.contains("cannot find")
+                    || err.contains("not found");
+                if !not_found {
+                    return (false, None, None, None, false, false);
+                }
+                if unit_files_present {
+                    (true, Some(false), None, None, false, true)
+                } else {
+                    (false, None, None, None, false, true)
+                }
             }
         }
         Host::TaskScheduler => {
             if !output.success {
+                let err = output.stderr.to_ascii_lowercase();
+                let not_found = err.contains("cannot find")
+                    || err.contains("does not exist")
+                    || err.contains("not found");
+                if !not_found {
+                    return (false, None, None, None, false, false);
+                }
                 let enabled = if unit_files_present {
                     Some(false)
                 } else {
@@ -2524,6 +2562,29 @@ mod tests {
         assert_eq!(removed.action, "removed");
         assert!(!mac_plan.unit_dir.join(PLIST).exists());
 
+        // Unexpected launchd/TaskScheduler errors and 11/30/1999 sentinel are classified cleanly.
+        assert!(non_empty_timestamp("11/30/1999 12:00:00 AM").is_none());
+        let mut mac_denied = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "Operation not permitted".into(),
+            },
+            fail_run: false,
+        };
+        assert_eq!(
+            status(&mac_plan, &mut mac_denied).unwrap().state,
+            "unverified"
+        );
+        let mut hourly_task = plan(Host::TaskScheduler, mac_dir.path());
+        hourly_task.frequency = Frequency::Hourly;
+        let hourly_xml = preview(&hourly_task).unwrap().files[0].body.clone();
+        assert!(
+            hourly_xml.contains("<Duration>P1D</Duration>"),
+            "{hourly_xml}"
+        );
+
         // TaskScheduler: pause and resume.
         let win_dir = tempfile::tempdir().unwrap();
         let win_plan = plan(Host::TaskScheduler, win_dir.path());
@@ -2747,5 +2808,101 @@ mod tests {
         );
         assert_eq!(fail_bootstrap.calls.len(), 3);
         assert_eq!(fail_bootstrap.calls[2][1], "bootstrap");
+    }
+
+    #[test]
+    fn host_status_and_timestamp_guards_distinguish_absent_from_permission_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+
+        // Systemd working directory rejects trailing whitespace and trailing backslash.
+        assert_eq!(
+            systemd(&["/bin/true".into()], "/tmp/work ", &root, Frequency::Daily)
+                .unwrap_err()
+                .code,
+            "schedule_unreadable"
+        );
+        assert_eq!(
+            systemd(&["/bin/true".into()], r"C:\work\", &root, Frequency::Daily)
+                .unwrap_err()
+                .code,
+            "schedule_unreadable"
+        );
+
+        // Task Scheduler Hourly and SixHours include P1D repetition duration.
+        for freq in [Frequency::Hourly, Frequency::SixHours] {
+            let mut planned = plan(Host::TaskScheduler, &root);
+            planned.frequency = freq;
+            let report = preview(&planned).unwrap();
+            assert!(report.files[0].body.contains("<Duration>P1D</Duration>"));
+        }
+
+        // Launchd and TaskScheduler status classify permission errors as unverified and missing as absent/paused.
+        let mut launchd_plan = plan(Host::Launchd, &root);
+        let mut perm_mock = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "Operation not permitted".into(),
+            },
+            fail_run: true,
+        };
+        assert_eq!(
+            status(&launchd_plan, &mut perm_mock).unwrap().state,
+            "unverified"
+        );
+        assert_eq!(
+            remove(Host::Launchd, &launchd_plan.unit_dir, 501, &mut perm_mock)
+                .unwrap()
+                .action,
+            "absent"
+        );
+
+        let shown = preview(&launchd_plan).unwrap();
+        let mut ok = Record {
+            calls: Vec::new(),
+            fail_at: None,
+        };
+        install(&launchd_plan, &shown.preview, &mut ok).unwrap();
+        assert_eq!(
+            remove(Host::Launchd, &launchd_plan.unit_dir, 501, &mut perm_mock)
+                .unwrap_err()
+                .code,
+            "schedule_remove_failed"
+        );
+        let mut launchd_unloaded = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "Could not find service \"com.modelprepper.vault\"".into(),
+            },
+            fail_run: false,
+        };
+        assert_eq!(
+            status(&launchd_plan, &mut launchd_unloaded).unwrap().state,
+            "paused"
+        );
+
+        launchd_plan.unit_dir = root.join("empty-units");
+        let mut win_plan = plan(Host::TaskScheduler, &root);
+        win_plan.unit_dir = root.join("empty-win-units");
+        assert_eq!(
+            status(&win_plan, &mut perm_mock).unwrap().state,
+            "unverified"
+        );
+
+        // Timestamp sanitization filters Task Scheduler sentinel and empty values.
+        assert_eq!(non_empty_timestamp("11/30/1999 00:00:00"), None);
+        assert_eq!(non_empty_timestamp("not yet"), None);
+        assert_eq!(non_empty_timestamp("none"), None);
+        assert_eq!(non_empty_timestamp("0"), None);
+        assert_eq!(non_empty_timestamp("N/A"), None);
+        assert_eq!(non_empty_timestamp(""), None);
+        assert_eq!(
+            non_empty_timestamp("2026-12-21T00:05:00Z").as_deref(),
+            Some("2026-12-21T00:05:00Z")
+        );
     }
 }

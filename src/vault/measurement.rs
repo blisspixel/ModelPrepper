@@ -50,19 +50,29 @@ pub(super) fn finish(config: &Config, week: &str, plan: &str, bytes: u64) -> Res
 }
 
 pub(super) fn totals(connection: &Connection) -> Result<PayloadReads> {
-    let (bytes, pending): (i64, i64) = connection
-        .query_row(
-            "SELECT COALESCE(SUM(body_bytes),0), COALESCE(SUM(pending),0) FROM payload_reads",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+    let mut stmt = connection
+        .prepare("SELECT body_bytes, pending FROM payload_reads")
         .map_err(db)?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+        .map_err(db)?;
+    let mut total_bytes = 0_u64;
+    let mut total_pending = 0_u64;
     let count = |value| {
         u64::try_from(value)
             .map_err(|_| crate::Error::new("invalid_measurement", "negative payload measurement"))
     };
+    for row in rows {
+        let (bytes, pending) = row.map_err(db)?;
+        total_bytes = total_bytes
+            .checked_add(count(bytes)?)
+            .ok_or_else(|| crate::Error::new("size_overflow", "payload measurement overflow"))?;
+        total_pending = total_pending
+            .checked_add(count(pending)?)
+            .ok_or_else(|| crate::Error::new("size_overflow", "payload measurement overflow"))?;
+    }
     Ok(PayloadReads {
-        body_bytes: count(bytes)?,
-        unfinished_attempts: count(pending)?,
+        body_bytes: total_bytes,
+        unfinished_attempts: total_pending,
     })
 }

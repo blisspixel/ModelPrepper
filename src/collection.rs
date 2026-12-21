@@ -844,6 +844,9 @@ fn publish_export(output: &Path, temp: &Path, text: &str) -> Result<()> {
         ));
     }
     let _ = std::fs::remove_file(temp);
+    if let Some(parent) = output.parent() {
+        let _ = crate::vault::sync_directory(parent);
+    }
     Ok(())
 }
 

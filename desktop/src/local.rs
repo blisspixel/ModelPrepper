@@ -35,9 +35,10 @@ fn source_form(ui: &mut Ui, path: &mut String) -> bool {
             ui,
             "Use the original folder layout. Keep the source outside the catalog and every managed volume.",
         );
-        if Path::new(path).is_absolute() {
+        let trimmed = path.trim();
+        if Path::new(trimmed).is_absolute() {
             submit = action(ui, "Check files offline");
-        } else if !path.is_empty() {
+        } else if !trimmed.is_empty() {
             warning(ui, "Enter a full path, including the drive or root folder.");
         }
     });

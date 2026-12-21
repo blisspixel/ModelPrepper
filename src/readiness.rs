@@ -541,13 +541,26 @@ pub fn preflight(
             base: None,
             locator: None,
         };
-        let finding = inspect_retained(
-            runtime_root.unwrap_or(path),
-            &runtime_file,
-            full_hash,
-            &mut hashed_files,
-            &mut unverified_files,
-        )?;
+        let finding = if runtime_root.is_some() || available {
+            inspect_retained(
+                runtime_root.unwrap_or(path),
+                &runtime_file,
+                full_hash,
+                &mut hashed_files,
+                &mut unverified_files,
+            )?
+        } else {
+            Finding {
+                satisfied: false,
+                missing: true,
+                damaged: false,
+                unverified: false,
+                optional_absent: false,
+                verified_bytes: 0,
+                unverified_bytes: 0,
+                reason: "missing",
+            }
+        };
         verified_bytes = verified_bytes.saturating_add(finding.verified_bytes);
         unverified_bytes = unverified_bytes.saturating_add(finding.unverified_bytes);
         Some(finding)
@@ -1042,13 +1055,21 @@ fn inspect_retained(
         finding.reason = "unverified";
         return Ok(finding);
     }
-    let hashed = hash_exact(
+    let hashed = match hash_exact(
         File::open(verify::local_path(root, &file.path))
             .map_err(|error| Error::new("input_read_failed", format!("{}: {error}", file.path)))?,
         declared,
         crate::inventory::HashAlgorithm::Sha256,
         |_| {},
-    )?;
+    ) {
+        Ok(hashed) => hashed,
+        Err(error) if error.code == "size_mismatch" => {
+            finding.damaged = true;
+            finding.reason = "size_mismatch";
+            return Ok(finding);
+        }
+        Err(error) => return Err(error),
+    };
     *hashed_files += 1;
     if Some(hashed.sha256.as_str()) != file.sha256.as_deref() {
         finding.damaged = true;
@@ -2593,6 +2614,18 @@ mod tests {
         assert_eq!(
             full.verified_bytes,
             ordinary.verified_bytes + ordinary.unverified_bytes
+        );
+
+        // Passing a missing directory with runtime_root == None stays unavailable/untested with the recipe's retained locator.
+        let missing_dir = dir.join("does-not-exist");
+        let missing = super::preflight(&recipe, &missing_dir, None, false, None).unwrap();
+        assert_eq!(missing.availability, "unavailable");
+        assert_eq!(missing.integrity, "unavailable");
+        assert_eq!(missing.runtime_retention, "missing");
+        assert_eq!(missing.offline_readiness, "untested");
+        assert_eq!(
+            missing.retained_runtime_path.as_deref(),
+            Some(recipe.runtime.artifact.locator.as_str())
         );
     }
 }

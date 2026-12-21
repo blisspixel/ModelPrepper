@@ -177,6 +177,10 @@ pub fn read_feed_files(
 }
 
 fn read_bounded_feed(path: &Path) -> std::result::Result<Vec<u8>, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "feed file unavailable".to_owned())?;
+    if crate::vault::is_link_or_reparse(&meta) || !meta.is_file() {
+        return Err("feed file must be a regular local file".to_owned());
+    }
     let file = std::fs::File::open(path).map_err(|_| "feed file unavailable".to_owned())?;
     let mut bytes = Vec::new();
     file.take(MAX_FEED_BYTES as u64 + 1)
@@ -1436,5 +1440,45 @@ mod tests {
         assert_eq!(parsed.title.as_deref(), Some("Atom <rss>"));
         assert_eq!(parsed.items.len(), 1);
         assert_eq!(parsed.items[0].link, "https://example.org/x");
+    }
+
+    #[test]
+    fn xml_dtd_dedup_keys_and_repo_subjects_handle_tricky_inputs() {
+        assert!(parse_xml_feed("<!DOCTYPE foo><rss/>").is_err());
+        assert!(parse_xml_feed("<!ENTITY x 'y'><feed/>").is_err());
+        assert!(parse_xml_feed("<note><title>x</title></note>").is_err());
+
+        let too_many_items = format!(
+            "<rss><channel>{}</channel></rss>",
+            "<item><title>x</title></item>".repeat(MAX_ITEMS_PER_FEED + 1)
+        );
+        assert!(parse_xml_feed(&too_many_items).is_err());
+
+        // RSS with <title/> empty skipped and valid item parsed cleanly.
+        let rss = r#"<rss><channel><title>Feed</title><item><title/><summary/></item><item foo="1"><title>Ok</title><link>https://example.org/p</link></item></channel></rss>"#;
+        let parsed_rss = parse_xml_feed(rss).unwrap();
+        assert_eq!(parsed_rss.items.len(), 1);
+
+        // Dedup key normalizes HTTPS query params, strips utm/ref/fbclid, and falls back to title on deceptive links.
+        assert_eq!(
+            story_dedup_key(
+                "Some Title!",
+                "https://Example.COM:8443/path/?utm_source=x&ref=y&fbclid=z&k=a%26b",
+                false
+            ),
+            "url:example.com:8443/path?k=a%26b"
+        );
+        assert_eq!(
+            story_dedup_key("Hello, World!!", "https://example.org/a", true),
+            "title:hello world"
+        );
+        assert_eq!(
+            extract_repo_subject("Compare cpu/gpu with (Qwen/Qwen2.5-0.5B-Instruct).", None)
+                .as_deref(),
+            Some("Qwen/Qwen2.5-0.5B-Instruct")
+        );
+        assert_eq!(extract_repo_subject("use and/or only", None), None);
+        assert!(has_word("qwen model removed!", "removed"));
+        assert!(!has_word("unremoved", "removed"));
     }
 }

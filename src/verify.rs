@@ -185,9 +185,13 @@ pub(crate) fn file_status(
     let path = local_path(root, &file.path);
     let handle = File::open(&path)
         .map_err(|error| Error::new("input_read_failed", format!("{}: {error}", file.path)))?;
-    let streamed = hash_exact(handle, file.size_bytes, expected.algorithm, |done| {
+    let streamed = match hash_exact(handle, file.size_bytes, expected.algorithm, |done| {
         progress(&file.path, done, file.size_bytes);
-    })?;
+    }) {
+        Ok(streamed) => streamed,
+        Err(error) if error.code == "size_mismatch" => return Ok("size_mismatch"),
+        Err(error) => return Err(error),
+    };
     let actual = match expected.algorithm {
         HashAlgorithm::Sha256 => streamed.sha256,
         HashAlgorithm::GitSha1 => streamed

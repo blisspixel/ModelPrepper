@@ -59,22 +59,31 @@ pub(super) fn confirm(
         let sha_label = ui.label("Expected SHA-256 (optional)").id;
         ui.add(
             eframe::egui::TextEdit::singleline(snapshot_sha256)
-                .char_limit(64)
+                .char_limit(65)
                 .hint_text("64 lowercase hex characters"),
         )
         .labelled_by(sha_label);
+        let sha_trimmed = snapshot_sha256.trim();
+        let sha_valid = sha_trimmed.is_empty()
+            || modelprepper::validation::validate_hex(&sha_trimmed.to_ascii_lowercase(), 64)
+                .is_ok();
+        if !sha_valid {
+            warning(
+                ui,
+                "Enter 64 hexadecimal characters for the expected SHA-256, or leave it blank.",
+            );
+        }
         let trimmed = snapshot_path.trim();
         let snap_path = std::path::Path::new(trimmed);
         if !trimmed.is_empty() && !snap_path.is_absolute() {
             warning(ui, "Choose the snapshot file or enter its full path.");
         }
-        let ready = !trimmed.is_empty() && snap_path.is_absolute();
+        let ready = !trimmed.is_empty() && snap_path.is_absolute() && sha_valid;
         ui.add_enabled_ui(ready, |ui| {
             if action(ui, "Restore catalog snapshot") {
-                let sha = snapshot_sha256.trim();
                 *submit = Some(Job::RestoreSnapshot {
                     snapshot: snap_path.to_path_buf(),
-                    sha256: (!sha.is_empty()).then(|| sha.to_owned()),
+                    sha256: (!sha_trimmed.is_empty()).then(|| sha_trimmed.to_ascii_lowercase()),
                 });
             }
         });

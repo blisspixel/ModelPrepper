@@ -1,7 +1,7 @@
 //! Explicit, copy-only preservation of a curated local folder.
 use super::*;
 use modelprepper::tool_guide::{GUIDES, Guide};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub(super) struct Input {
@@ -80,8 +80,9 @@ pub(super) fn form(ui: &mut Ui, input: &mut Input, submit: &mut Option<Job>) {
                 .margin(vec2(10., 9.)),
         )
         .labelled_by(label.id);
-        let name_ok = valid_name(&input.name);
-        if !input.name.is_empty() && !name_ok {
+        let name_trimmed = input.name.trim();
+        let name_ok = valid_name(name_trimmed);
+        if !name_trimmed.is_empty() && !name_ok {
             warning(
                 ui,
                 "Start with a letter or digit. Use up to 96 ASCII letters, digits, dots, hyphens or underscores. Try transcription-linux-x64.",
@@ -98,18 +99,23 @@ pub(super) fn form(ui: &mut Ui, input: &mut Input, submit: &mut Option<Job>) {
             ui,
             "Choose a dedicated folder outside your vault and ModelPrepper downloads folder. Remove passwords, keys and private files.",
         );
+        let folder_trimmed = input.folder.trim();
+        let folder_abs = !folder_trimmed.is_empty() && Path::new(folder_trimmed).is_absolute();
+        if !folder_trimmed.is_empty() && !folder_abs {
+            warning(ui, "Choose a dedicated folder using its full path.");
+        }
         note(
             ui,
             "The review lists and hashes every file. Nothing is copied until you confirm.",
         );
-        ready = name_ok && !input.folder.trim().is_empty();
+        ready = name_ok && folder_abs;
     });
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled_ui(ready, |ui| {
             if action(ui, "Review files") {
                 *submit = Some(Job::Tools {
-                    name: input.name.clone(),
-                    path: PathBuf::from(&input.folder),
+                    name: input.name.trim().to_owned(),
+                    path: PathBuf::from(input.folder.trim()),
                     confirm: None,
                 });
             }

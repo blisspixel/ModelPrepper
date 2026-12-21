@@ -178,7 +178,7 @@ pub(super) fn current_grant_locked(
     let proposal = match review::load(catalog, config, plan_id) {
         Ok(proposal) => proposal,
         Err(error) if error.code == "invalid_proposal" || error.code == "proposal_not_found" => {
-            return drop_grant(catalog, plan_id);
+            return drop_grant(catalog, config, plan_id);
         }
         Err(error) => return Err(error),
     };
@@ -187,16 +187,19 @@ pub(super) fn current_grant_locked(
         review::Decision::Rejected => {
             return drop_grant_with(
                 catalog,
+                config,
                 plan_id,
                 "the grant was dropped because the review was rejected",
             );
         }
         // A grant row without an approval is not authority to transfer.
         review::Decision::Pending => {
-            catalog
-                .db
-                .execute("DELETE FROM grants WHERE plan_id=?1", [plan_id])
-                .map_err(db)?;
+            if !config.inspect_only {
+                catalog
+                    .db
+                    .execute("DELETE FROM grants WHERE plan_id=?1", [plan_id])
+                    .map_err(db)?;
+            }
             return Err(Error::new(
                 "grant_not_recorded",
                 "this review is not approved",
@@ -206,6 +209,7 @@ pub(super) fn current_grant_locked(
     if !proposal.policy_current {
         return drop_grant_with(
             catalog,
+            config,
             plan_id,
             "the grant was dropped because the active policy changed",
         );
@@ -213,6 +217,7 @@ pub(super) fn current_grant_locked(
     if document(&proposal, kernel)? != stored {
         return drop_grant_with(
             catalog,
+            config,
             plan_id,
             "the grant was dropped because the plan, measured bounds, or volume no longer match",
         );
@@ -349,19 +354,27 @@ fn store(catalog: &super::Catalog, plan_id: &str, document: &str) -> Result<i64>
     recorded_at(catalog, plan_id)
 }
 
-fn drop_grant(catalog: &super::Catalog, plan_id: &str) -> Result<Grant> {
+fn drop_grant(catalog: &super::Catalog, config: &crate::Config, plan_id: &str) -> Result<Grant> {
     drop_grant_with(
         catalog,
+        config,
         plan_id,
         "the grant was dropped because the plan, measured bounds, volume, or policy no longer match",
     )
 }
 
-fn drop_grant_with(catalog: &super::Catalog, plan_id: &str, message: &str) -> Result<Grant> {
-    catalog
-        .db
-        .execute("DELETE FROM grants WHERE plan_id=?1", [plan_id])
-        .map_err(db)?;
+fn drop_grant_with(
+    catalog: &super::Catalog,
+    config: &crate::Config,
+    plan_id: &str,
+    message: &str,
+) -> Result<Grant> {
+    if !config.inspect_only {
+        catalog
+            .db
+            .execute("DELETE FROM grants WHERE plan_id=?1", [plan_id])
+            .map_err(db)?;
+    }
     Err(Error::new("grant_dropped", message))
 }
 

@@ -66,7 +66,24 @@ for tool in blkid findmnt lsblk mount useradd install chattr; do
 done
 case "$mountpoint" in /?*) ;; *) die "--mountpoint must be absolute" ;; esac
 case "$state" in /?*) ;; *) die "--state must be absolute" ;; esac
+for safe_path in "$mountpoint" "$state"; do
+	case "$safe_path" in
+	*[[:space:]\\]* | */./* | */../* | */. | */..) die "unsafe directory path: $safe_path" ;;
+	esac
+done
+[ "$account" != root ] || die "--account cannot be root"
+[ "$intake_owner" != root ] || die "--intake-owner cannot be root"
+check_no_symlinks() {
+	p=$1
+	while [ "$p" != / ] && [ -n "$p" ]; do
+		[ ! -L "$p" ] || die "$1 cannot be or traverse a symlink ($p)"
+		p=$(dirname "$p")
+	done
+}
+check_no_symlinks "$mountpoint"
+check_no_symlinks "$state"
 
+[ ! -L "$data_device" ] || true
 device=$(readlink -f "$data_device")
 [ -b "$device" ] || die "$data_device is not a block device"
 [ "$(lsblk -dno TYPE "$device")" = disk ] || die "$data_device is not a whole disk"
@@ -89,17 +106,19 @@ ext4 | xfs | btrfs) ;;
 *) die "$device holds $fstype; ModelPrepper needs a local ext4, xfs or btrfs filesystem" ;;
 esac
 uuid=$(blkid -s UUID -o value "$device")
-[ -n "$uuid" ] || die "could not read the filesystem UUID of $device"
+printf '%s\n' "$uuid" | LC_ALL=C grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' ||
+	die "unexpected filesystem UUID '$uuid' on $device"
 
 # The bare mountpoint must never receive writes when the disk is absent.
 if ! findmnt -rn --mountpoint "$mountpoint" >/dev/null 2>&1; then
+	[ ! -L "$mountpoint" ] || die "$mountpoint cannot be a symlink"
 	[ -d "$mountpoint" ] && chattr -i "$mountpoint"
 	install -d -o root -g root -m 0755 "$mountpoint"
 	[ -z "$(ls -A "$mountpoint")" ] || die "$mountpoint is not empty while unmounted"
 	chattr +i "$mountpoint"
 fi
 
-fstab_line="UUID=$uuid $mountpoint $fstype defaults,nofail,x-systemd.device-timeout=30s 0 2"
+fstab_line="UUID=$uuid $mountpoint $fstype defaults,nodev,nosuid,noexec,nofail,x-systemd.device-timeout=30s 0 2"
 existing=$(awk -v m="$mountpoint" '$1 !~ /^#/ && $2 == m' /etc/fstab)
 if [ -z "$existing" ]; then
 	printf '%s\n' "$fstab_line" >>/etc/fstab
@@ -120,7 +139,11 @@ fi
 if ! id "$account" >/dev/null 2>&1; then
 	useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$account"
 fi
+[ ! -L "$state" ] || die "$state cannot be a symlink"
 install -d -o "$account" -g "$account" -m 0700 "$state"
+for sub in vault stage incoming; do
+	[ ! -L "$mountpoint/$sub" ] || die "$mountpoint/$sub cannot be a symlink"
+done
 install -d -o "$account" -g "$account" -m 0700 "$mountpoint/vault"
 install -d -o "$account" -g "$account" -m 0700 "$mountpoint/stage"
 if [ -n "$intake_owner" ]; then
@@ -132,16 +155,28 @@ else
 fi
 
 if [ -n "$binary" ]; then
-	"$binary" --version >/dev/null || die "$binary does not run"
-	install -o root -g root -m 0755 "$binary" /usr/local/bin/modelprepper
+	if [ -L "$binary" ] || [ ! -f "$binary" ]; then
+		die "$binary must be a regular file"
+	fi
+	tmp_bin=$(mktemp /usr/local/bin/.modelprepper.XXXXXX)
+	trap 'rm -f -- "$tmp_bin" "${tmp_unit:-}"' EXIT
+	install -o root -g root -m 0755 "$binary" "$tmp_bin"
+	# shellcheck disable=SC2016 # $1 is intentionally evaluated inside the child sh from argv
+	ver_out=$(su -s /bin/sh "$account" -c '"$1" --version' sh "$tmp_bin") || die "$binary failed version check"
+	case "$ver_out" in modelprepper\ *) ;; *) die "unexpected binary version output: $ver_out" ;; esac
+	mv -f "$tmp_bin" /usr/local/bin/modelprepper
 fi
 
 if [ -n "$units" ]; then
-	[ "$mountpoint" = /srv/model-data ] && [ "$account" = modelprepper ] && [ "$state" = /var/lib/modelprepper ] ||
+	if [ "$mountpoint" != /srv/model-data ] || [ "$account" != modelprepper ] || [ "$state" != /var/lib/modelprepper ]; then
 		die "--units expects the default mountpoint, account and state paths used by the shipped units"
-	sed "s/REPLACE_WITH_DATA_UUID/$uuid/" "$units/modelprepper-vault.service" >/etc/systemd/system/modelprepper-vault.service
+	fi
+	tmp_unit=$(mktemp /etc/systemd/system/.modelprepper-vault.service.XXXXXX)
+	trap 'rm -f -- "${tmp_bin:-}" "$tmp_unit"' EXIT
+	sed "s/REPLACE_WITH_DATA_UUID/$uuid/g" "$units/modelprepper-vault.service" >"$tmp_unit"
+	chmod 0644 "$tmp_unit"
+	mv -f "$tmp_unit" /etc/systemd/system/modelprepper-vault.service
 	install -m 0644 "$units/modelprepper-vault.timer" /etc/systemd/system/modelprepper-vault.timer
-	chmod 0644 /etc/systemd/system/modelprepper-vault.service
 	systemctl daemon-reload
 	systemd-analyze verify --generators=yes /etc/systemd/system/modelprepper-vault.service /etc/systemd/system/modelprepper-vault.timer
 fi

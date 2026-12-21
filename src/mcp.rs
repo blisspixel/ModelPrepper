@@ -78,16 +78,6 @@ enum ReadLine {
     TooLong,
 }
 
-fn fill_buf_retry<R: BufRead>(reader: &mut R) -> io::Result<&[u8]> {
-    loop {
-        match reader.fill_buf() {
-            Ok(_) => return reader.fill_buf(),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
 fn read_bounded_line<R: BufRead>(
     reader: &mut R,
     buf: &mut Vec<u8>,
@@ -95,7 +85,11 @@ fn read_bounded_line<R: BufRead>(
 ) -> io::Result<ReadLine> {
     let mut total = 0usize;
     loop {
-        let available = fill_buf_retry(reader)?;
+        let available = match reader.fill_buf() {
+            Ok(slice) => slice,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
         if available.is_empty() {
             return Ok(if total == 0 {
                 ReadLine::Eof
@@ -127,7 +121,11 @@ fn read_bounded_line<R: BufRead>(
 
 fn drain_until_newline<R: BufRead>(reader: &mut R) -> io::Result<()> {
     loop {
-        let available = fill_buf_retry(reader)?;
+        let available = match reader.fill_buf() {
+            Ok(slice) => slice,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
         if available.is_empty() {
             return Ok(());
         }
@@ -159,7 +157,8 @@ pub fn handle_line(config_path: &Path, line: &str) -> Option<Value> {
 }
 
 fn is_valid_request_id(value: &Value) -> bool {
-    matches!(value, Value::String(_) | Value::Number(_))
+    matches!(value, Value::String(_))
+        || matches!(value, Value::Number(num) if num.is_i64() || num.is_u64())
 }
 
 fn error_id(raw: Option<&Value>) -> Value {
@@ -315,6 +314,13 @@ fn handle_tool_call(config_path: &Path, id: Value, params: Option<&Value>) -> Va
                 Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
             };
             let keep_revisions = match optional_usize_arg(args, "keep_revisions") {
+                Ok(Some(0)) => {
+                    return rpc_error(
+                        id,
+                        ERR_INVALID_PARAMS,
+                        "argument `keep_revisions` must be at least 1",
+                    );
+                }
                 Ok(k) => k,
                 Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
             };
@@ -377,12 +383,13 @@ fn read_bounded_config(config_path: &Path) -> Result<String> {
             format!("configured vault file exceeds {MAX_CONFIG_BYTES} byte limit"),
         ));
     }
-    String::from_utf8(bytes).map_err(|_| {
+    let text = String::from_utf8(bytes).map_err(|_| {
         Error::new(
             "config_unreadable",
             "configured vault file is not valid UTF-8",
         )
-    })
+    })?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
 }
 
 fn load_located(config_path: &Path) -> Result<Config> {
@@ -448,7 +455,16 @@ fn call_vault_retention_preview(
 }
 
 fn call_starter_list(config_path: &Path) -> Result<Value> {
-    let located = load_located(config_path).ok();
+    let located = match std::fs::symlink_metadata(config_path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => {
+            return Err(Error::new(
+                "config_unreadable",
+                "cannot read configured vault file",
+            ));
+        }
+        Ok(_) => Some(load_located(config_path)?),
+    };
     to_value(crate::fit::starter_report(located.as_ref())?)
 }
 
@@ -998,5 +1014,50 @@ mod tests {
         // BrokenPipe on stdout exits cleanly with Ok(()).
         let ping = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
         serve(&missing_cfg, Cursor::new(ping), BrokenPipeWriter).unwrap();
+
+        // UTF-8 BOM config files load identically to CLI `read_text`.
+        let (_dir, bom_cfg) = initialized_vault();
+        let raw_cfg = std::fs::read(&bom_cfg).unwrap();
+        let mut with_bom = b"\xEF\xBB\xBF".to_vec();
+        with_bom.extend_from_slice(&raw_cfg);
+        std::fs::write(&bom_cfg, with_bom).unwrap();
+        let bom_resp = handle_line(
+            &bom_cfg,
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_brief"}})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(bom_resp["result"]["isError"], false);
+
+        // Rejects fractional float request IDs, zero keep_revisions, and broken starter configs.
+        let float_id = handle_line(
+            &missing_cfg,
+            &json!({"jsonrpc":"2.0","id":1.5,"method":"ping"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(float_id["error"]["code"], ERR_INVALID_REQUEST);
+
+        let zero_keep = handle_line(
+            &bom_cfg,
+            &json!({
+                "jsonrpc":"2.0",
+                "id":8,
+                "method":"tools/call",
+                "params":{"name":"vault_retention_preview","arguments":{"keep_revisions":0}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(zero_keep["error"]["code"], ERR_INVALID_PARAMS);
+
+        let bad_cfg = bom_cfg.with_file_name("broken.toml");
+        std::fs::write(&bad_cfg, "not valid toml = [").unwrap();
+        let bad_starter = handle_line(
+            &bad_cfg,
+            &json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"starter_list"}})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(bad_starter["result"]["isError"], true);
     }
 }

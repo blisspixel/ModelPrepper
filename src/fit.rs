@@ -164,19 +164,21 @@ pub fn assess_entry(
     reserve_bytes: Option<u64>,
     storage_limit_bytes: Option<u64>,
 ) -> StarterAssessment {
-    let disk_fit = match (available_disk_bytes, reserve_bytes, storage_limit_bytes) {
-        (Some(free), Some(reserve), Some(limit)) => {
-            if entry.approx_disk_bytes > limit {
-                "exceeds_limit"
-            } else if free.saturating_sub(reserve) < entry.approx_disk_bytes {
-                "exceeds_free"
-            } else if free.saturating_sub(reserve) < entry.approx_disk_bytes.saturating_mul(2) {
-                "tight"
-            } else {
-                "fits"
-            }
+    let disk_fit = if storage_limit_bytes.is_some_and(|limit| entry.approx_disk_bytes > limit) {
+        "exceeds_limit"
+    } else if let (Some(free), Some(reserve)) = (available_disk_bytes, reserve_bytes) {
+        let usable = free.saturating_sub(reserve);
+        if usable < entry.approx_disk_bytes {
+            "exceeds_free"
+        } else if storage_limit_bytes.is_none() {
+            "unknown"
+        } else if usable < entry.approx_disk_bytes.saturating_mul(2) {
+            "tight"
+        } else {
+            "fits"
         }
-        _ => "unknown",
+    } else {
+        "unknown"
     };
 
     let memory_fit = match hardware.total_memory_bytes {
@@ -350,6 +352,23 @@ mod tests {
         assert_eq!(tiny.entries[0].disk_fit, "exceeds_free");
         assert_eq!(tiny.entries[0].memory_fit, "tight");
         assert_eq!(tiny.entries[1].memory_fit, "insufficient");
+
+        // Free space failure is reported even when remaining quota limit is unknown.
+        let unknown_limit = starter_report_with(
+            HardwareProbe {
+                os: "linux",
+                arch: "x86_64",
+                cpu_threads: Some(4),
+                total_memory_bytes: None,
+                available_memory_bytes: None,
+                memory_status: "unknown",
+            },
+            "direct",
+            Some(500_000_000),
+            Some(400_000_000),
+            None,
+        );
+        assert_eq!(unknown_limit.entries[0].disk_fit, "exceeds_free");
     }
 
     #[test]

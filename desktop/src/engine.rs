@@ -238,6 +238,15 @@ impl Confirmation<'_> {
 }
 
 impl Reviewed {
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        config: &Config,
+        text: &str,
+        proposal: vault::Proposal,
+    ) -> modelprepper::Result<Self> {
+        Self::new(config, text, proposal)
+    }
+
     fn new(config: &Config, text: &str, proposal: vault::Proposal) -> modelprepper::Result<Self> {
         let status = vault::status(config)?;
         let volume = status

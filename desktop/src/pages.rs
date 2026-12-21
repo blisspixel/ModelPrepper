@@ -87,10 +87,10 @@ impl Desktop {
                 ui.add_space(4.);
                 if action(ui, "Preview storage") {
                     *submit = Some(Job::PreviewSetup {
-                        root: f.root.clone(),
-                        backup_root: f.backup_root.clone(),
-                        budget: f.budget.clone(),
-                        reserve: f.reserve.clone(),
+                        root: f.root.trim().to_owned(),
+                        backup_root: f.backup_root.trim().to_owned(),
+                        budget: f.budget.trim().to_owned(),
+                        reserve: f.reserve.trim().to_owned(),
                     });
                 }
             }
@@ -291,11 +291,17 @@ impl Desktop {
                                             }),
                                     );
                                 });
-                            if ui
+                            let use_btn = ui
                                 .button("Use")
-                                .on_hover_text(format!("Prefill {}", entry.repo_id))
-                                .clicked()
-                            {
+                                .on_hover_text(format!("Prefill {}", entry.repo_id));
+                            use_btn.widget_info(|| {
+                                WidgetInfo::labeled(
+                                    Role::Button,
+                                    ui.is_enabled(),
+                                    format!("Use: {}", entry.repo_id),
+                                )
+                            });
+                            if use_btn.clicked() {
                                 picked_repo = Some(entry.repo_id);
                             }
                         });
@@ -433,8 +439,8 @@ pub(super) fn library(
             }
         });
     } else {
-        for (label, count, _) in metrics {
-            ui.label(format!("{label}   {count}"));
+        for (label, count, color) in metrics {
+            ui.label(RichText::new(format!("{label}   {count}")).color(color));
         }
     }
     note(
@@ -818,33 +824,48 @@ pub(super) fn library(
                                 if tools && kind == "Preserved" {
                                     restore::offer(ui, &copy.repo_id, &copy.plan_id, go);
                                 }
-                                if ui
+                                let verify_btn = ui
                                     .button("Verify files on this disk")
                                     .on_hover_text(format!(
                                         "Check {} on {}",
                                         copy.repo_id, copy.volume_label
-                                    ))
-                                    .clicked()
-                                {
+                                    ));
+                                verify_btn.widget_info(|| {
+                                    WidgetInfo::labeled(
+                                        Role::Button,
+                                        ui.is_enabled(),
+                                        format!(
+                                            "Verify files on this disk: {} ({})",
+                                            copy.repo_id, copy.volume_label
+                                        ),
+                                    )
+                                });
+                                if verify_btn.clicked() {
                                     *submit = Some(Job::Verify {
                                         plan: copy.plan_id.clone(),
                                         volume: copy.volume_label.clone(),
                                     });
                                 }
-                                if kind == "Preserved"
-                                    && ui
-                                        .button(if pinned { "Unpin" } else { "Pin (protect)" })
-                                        .on_hover_text(if pinned {
-                                            "Remove explicit protection pin (files stay kept)"
-                                        } else {
-                                            "Explicitly pin this revision in the protected stash"
-                                        })
-                                        .clicked()
-                                {
-                                    *submit = Some(Job::SetProtect {
-                                        plan: copy.plan_id.clone(),
-                                        protect: !pinned,
+                                if kind == "Preserved" {
+                                    let label = if pinned { "Unpin" } else { "Pin (protect)" };
+                                    let pin_btn = ui.button(label).on_hover_text(if pinned {
+                                        "Remove explicit protection pin (files stay kept)"
+                                    } else {
+                                        "Explicitly pin this revision in the protected stash"
                                     });
+                                    pin_btn.widget_info(|| {
+                                        WidgetInfo::labeled(
+                                            Role::Button,
+                                            ui.is_enabled(),
+                                            format!("{label}: {}", copy.repo_id),
+                                        )
+                                    });
+                                    if pin_btn.clicked() {
+                                        *submit = Some(Job::SetProtect {
+                                            plan: copy.plan_id.clone(),
+                                            protect: !pinned,
+                                        });
+                                    }
                                 }
                                 if kind == "Preserved" && status.volumes.len() > 1 {
                                     replica::offer(ui, status, copy, submit);
@@ -883,12 +904,13 @@ pub(super) fn backup(ui: &mut Ui, id: &str, path: &mut String, submit: &mut Opti
             ui,
             "Use an existing folder outside the catalog, downloads and model folders. Existing files are never replaced.",
         );
-        if !path.is_empty() {
-            row(ui, "Save to", path);
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            row(ui, "Save to", trimmed);
             if action(ui, "Save catalog backup") {
                 *submit = Some(Job::Backup {
                     vault_id: id.into(),
-                    output: path.as_str().into(),
+                    output: trimmed.into(),
                 });
             }
         }
@@ -919,13 +941,23 @@ pub(super) fn disk(ui: &mut Ui, id: &str, f: &mut Forms, submit: &mut Option<Job
             ui,
             "Choose a folder outside the catalog, downloads and existing model folders. No models will be copied until you choose them.",
         );
-        if action(ui, "Preview backup disk") {
-            *submit = Some(Job::PreviewVolume {
-                vault_id: id.into(),
-                label: f.disk_label.clone(),
-                folder: f.disk_folder.as_str().into(),
-            });
+        let label_trimmed = f.disk_label.trim();
+        let folder_trimmed = f.disk_folder.trim();
+        let folder_abs =
+            !folder_trimmed.is_empty() && std::path::Path::new(folder_trimmed).is_absolute();
+        if !folder_trimmed.is_empty() && !folder_abs {
+            warning(ui, "Enter the full path to the empty folder or use Browse.");
         }
+        let disk_ready = !label_trimmed.is_empty() && folder_abs;
+        ui.add_enabled_ui(disk_ready, |ui| {
+            if action(ui, "Preview backup disk") {
+                *submit = Some(Job::PreviewVolume {
+                    vault_id: id.into(),
+                    label: label_trimmed.to_owned(),
+                    folder: folder_trimmed.into(),
+                });
+            }
+        });
     });
     if ui.button("Cancel and reload library").clicked() {
         *submit = Some(Job::Open);
@@ -1029,6 +1061,9 @@ pub(super) fn events(ui: &mut Ui, status: &vault::Status, submit: &mut Option<Jo
                 ui,
                 "These are saved reports. A new source check is needed to confirm current availability.",
             );
+            if ui.button("Open library").clicked() {
+                *submit = Some(Job::Open);
+            }
         });
     }
     details::pages(ui, "Access changes", &status.upstream, |ui, event| {

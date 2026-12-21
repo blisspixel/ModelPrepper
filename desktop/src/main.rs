@@ -71,71 +71,200 @@ enum Closing {
 }
 
 fn error_advice(error: &str) -> &str {
-    if let Some(("replica_cancelled" | "verification_cancelled", message)) = error.split_once(": ")
-    {
+    let Some((code, message)) = error.split_once(": ").filter(|(code, _)| {
+        !code.is_empty()
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    }) else {
+        return error;
+    };
+    if matches!(code, "replica_cancelled" | "verification_cancelled") {
         return message;
     }
-    match error.split_once(": ").map(|(code, _)| code) {
-        Some("setup_changed") => {
+    match code {
+        "setup_changed" => {
             "Storage or settings changed. Reconnect the original disk and preview storage again."
         }
-        Some("config_not_found") => {
+        "config_not_found" => {
             "The configuration is missing. Browse to the saved configuration to open this vault."
         }
-        Some("tool_restore_incomplete") => {
+        "config_unreadable" | "config_write_failed" | "invalid_config" => {
+            "Could not read or write the configuration file. Check its path and permissions."
+        }
+        "tool_restore_incomplete" => {
             "Restoration stopped. Leave the partial folder in place. Preview the restore again in a different parent folder."
         }
-        Some("input_read_failed" | "snapshot_unreadable") => {
-            "Could not read the file. Check its location and permissions or browse to select it again."
+        "input_read_failed" | "snapshot_unreadable" | "filesystem_unreadable" => {
+            "Could not read the file or folder. Check its location and permissions or browse to select it again."
         }
-        Some("writer_busy" | "backup_busy") => {
+        "writer_busy" | "backup_busy" => {
             "Another operation is using the vault. Wait for it to finish, then try again."
         }
-        Some("volume_unavailable") => {
+        "volume_unavailable" => {
             "The storage disk is unavailable. Reconnect the original disk and try again."
         }
-        Some(
-            "source_unavailable" | "source_read_failed" | "source_status" | "source_request_failed",
-        ) => {
-            "Could not reach the publisher or read its response. Check your connection and network settings before trying again."
+        "source_unavailable"
+        | "source_read_failed"
+        | "source_status"
+        | "access_restricted"
+        | "repository_not_found_or_private"
+        | "revision_not_found" => {
+            "Could not reach the publisher or access that repository revision. Check your connection and network settings before trying again."
         }
-        Some(
-            "release_unavailable"
-            | "release_not_found"
-            | "checksums_unavailable"
-            | "release_asset_unavailable",
-        ) => {
+        "release_unavailable"
+        | "release_not_found"
+        | "checksums_unavailable"
+        | "release_asset_unavailable" => {
             "Could not reach GitHub Releases or read the release files. Check your connection and network settings. Nothing was changed."
         }
-        Some("no_stable_release") => {
+        "no_stable_release" => {
             "No stable release is published yet. Choose the preview channel to check preview releases."
         }
-        Some("no_preview_release") => {
-            "No preview release was found. The stable channel stays separate."
-        }
-        Some("checksum_mismatch") => {
+        "no_preview_release" => "No preview release was found. The stable channel stays separate.",
+        "checksum_mismatch" | "checksums_invalid" => {
             "The archive did not match its published checksums. Nothing was saved and the current install was not changed."
         }
-        Some("release_rate_limited") => {
+        "release_rate_limited" => {
             "GitHub is limiting release checks. Wait before trying again. Nothing was changed."
         }
-        Some("channel_mismatch" | "prerelease_rejected") => {
+        "channel_mismatch" | "prerelease_rejected" => {
             "That release is on the other channel. Switch channels and check again. Nothing was changed."
         }
-        Some("update_destination_exists") => {
+        "update_destination_exists" => {
             "That folder already contains this archive. Choose a different folder. Nothing was replaced."
         }
-        Some("invalid_output") => "Choose an empty folder with its full path.",
-        Some("settings_saved") => {
-            "The setting was saved. Reopen Settings to see the current values."
+        "invalid_output" | "output_exists" => {
+            "Choose a new or empty destination path with its full path."
         }
-        Some("insufficient_space" | "storage_ceiling_reached") => {
+        "settings_saved" => "The setting was saved. Reopen Settings to see the current values.",
+        "insufficient_space" | "storage_ceiling_reached" => {
             "There is too little usable space. Check free space and storage limits in Settings."
         }
-        Some(_) => {
+        "catalog_upgrade_required" => {
+            "This catalog uses an earlier schema version. Back up the catalog before opening it for upgrade."
+        }
+        "catalog_exists" => {
+            "A catalog already exists at that path. Choose Open existing or select an empty folder."
+        }
+        "catalog_failed"
+        | "invalid_catalog"
+        | "unsupported_catalog_filesystem"
+        | "checkpoint_journal_failed" => {
+            "Could not open or update the catalog database on this filesystem. Check permissions and free space."
+        }
+        "symlink_rejected" | "unsafe_vault_path" | "unsafe_path" => {
+            "A symlink, reparse point, or unsafe path segment was found. Choose an ordinary local folder."
+        }
+        "invalid_proxy" | "invalid_url" | "invalid_redirect" | "untrusted_url" => {
+            "The proxy, URL, or redirect is invalid or unsupported. Check network settings before trying again."
+        }
+        "invalid_manifest" | "unsupported_manifest_schema" => {
+            "The recovery manifest could not be read or uses an unsupported format. Check the file before trying again."
+        }
+        "invalid_discovery_query"
+        | "invalid_discovery_snapshot"
+        | "invalid_discovery"
+        | "unsupported_discovery_schema" => {
+            "Check the discovery query or snapshot file before trying again."
+        }
+        "unsupported_platform" => {
+            "Release updates are not available for this operating system or architecture."
+        }
+        "release_invalid"
+        | "release_mismatch"
+        | "release_read_failed"
+        | "archive_invalid"
+        | "version_mismatch" => {
+            "The release metadata or archive could not be verified. Nothing was saved and the current install was not changed."
+        }
+        "plan_not_stored" | "proposal_not_found" => {
+            "That record is no longer in the catalog. Refresh the library or saved reviews."
+        }
+        "destination_conflict" => {
+            "The destination folder already exists or conflicts with another path. Choose a different folder."
+        }
+        "vault_not_ready" | "vault_changed" => {
+            "Check the vault configuration and connected disks, then refresh the library."
+        }
+        "replica_changed"
+        | "settings_changed"
+        | "invalid_volume_identity"
+        | "unknown_volume"
+        | "destination_changed" => {
+            "The disk, library, or saved configuration changed. Refresh Library or Settings and retry."
+        }
+        "stale_policy" | "review_changed" | "preview_changed" | "grant_dropped" => {
+            "Settings or review state changed. Refresh and review again before continuing."
+        }
+        "approval_required" => "Approve the saved review before starting a download.",
+        "copy_blocked" | "proposal_rejected" => {
+            "This review cannot be copied or approved in its current state. Check the review details."
+        }
+        "source_unverified" => "Connect the original disk and verify the files before continuing.",
+        "verification_inconsistent"
+        | "hash_mismatch"
+        | "size_mismatch"
+        | "missing_hash"
+        | "missing_evidence_digest" => {
+            "File contents or publisher digests did not match the saved selection. Verify files on disk before continuing."
+        }
+        "bundle_changed" => "This folder now identifies another selection. Verify the copy again.",
+        "not_sealed" => "Complete and verify the preserved copy before repeating this action.",
+        "invalid_source" | "path_not_found" | "missing_parent" | "missing_home" => {
+            "The selected local folder could not be found. Choose an existing folder with its full path."
+        }
+        "invalid_backup_root" => {
+            "Enter the full path to an empty backup folder on another disk, or leave it blank."
+        }
+        "invalid_tool_folder" => {
+            "Choose an ordinary local folder outside the vault using its full path."
+        }
+        "invalid_setting" | "invalid_size" | "invalid_limit" | "invalid_budget" => {
+            "Enter a supported setting value or size above zero."
+        }
+        "size_overflow" => "The combined file sizes exceed the supported limit.",
+        "invalid_snapshot" | "snapshot_write_failed" => {
+            "The catalog snapshot file could not be read or saved. Check its path and permissions."
+        }
+        "invalid_inventory"
+        | "invalid_layout"
+        | "invalid_proposal"
+        | "invalid_selection"
+        | "invalid_version"
+        | "invalid_kit"
+        | "invalid_recipe"
+        | "invalid_measurement"
+        | "invalid_usage"
+        | "invalid_path"
+        | "invalid_clock"
+        | "invalid_collection"
+        | "invalid_encoding"
+        | "invalid_license_encoding"
+        | "metadata_too_large" => {
+            "A record, layout, or input exceeded limits or could not be parsed. Refresh and inspect the details."
+        }
+        "seal_interrupted"
+        | "staging_io_failed"
+        | "vault_io_failed"
+        | "read_failed"
+        | "output_failed"
+        | "export_failed"
+        | "serialize_failed"
+        | "update_io_failed"
+        | "source_remove_failed"
+        | "tui_io_failed" => {
+            "A local file operation stopped before completion. Check disk space and permissions before retrying."
+        }
+        "schedule_not_installed" | "schedule_unreadable" => {
+            "Could not inspect the host timer or task schedule."
+        }
+        "worker_failed" => {
+            "Could not start the background worker. Check system resources and try again."
+        }
+        _ => {
             "The operation did not finish as expected. Check the details and refresh the current view before retrying."
         }
-        None => error,
     }
 }
 
@@ -207,6 +336,7 @@ struct Desktop {
     closing: Closing,
     error: Option<String>,
     scroll_id: u64,
+    last_focused: Option<Id>,
     smoke: bool,
 }
 
@@ -230,6 +360,7 @@ impl Desktop {
     fn navigate(&mut self, page: Page) {
         self.page = page;
         self.scroll_id += 1;
+        self.last_focused = None;
         self.error = None;
     }
     fn submit(&mut self, ctx: &Context, job: Job) {
@@ -330,15 +461,16 @@ impl Desktop {
 
     fn poll(&mut self, ctx: &Context) {
         let Some(pending) = &self.pending else { return };
-        if ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            if self.closing != Closing::Wait {
-                self.closing = Closing::Ask;
-            }
-        }
         let outcome = match pending.receive.try_recv() {
             Ok(value) => value,
             Err(mpsc::TryRecvError::Empty) => {
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    if self.closing != Closing::Wait {
+                        self.closing = Closing::Ask;
+                        self.scroll_id += 1;
+                    }
+                }
                 ctx.request_repaint_after(Duration::from_millis(150));
                 return;
             }
@@ -348,7 +480,13 @@ impl Desktop {
         };
         self.pending = None;
         if std::mem::take(&mut self.closing) == Closing::Wait
-            && (outcome.is_ok() || matches!(&outcome, Err(e) if e.starts_with("transfer_paused: ")))
+            && (outcome.is_ok()
+                || matches!(
+                    &outcome,
+                    Err(e) if e.starts_with("transfer_paused: ")
+                        || e.starts_with("verification_cancelled: ")
+                        || e.starts_with("replica_cancelled: ")
+                ))
         {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
@@ -403,26 +541,40 @@ impl Desktop {
         self.poll(ui.ctx());
         let busy = self.pending.is_some();
         let mut submit = None;
-        if self.in_vault && !busy && !ui.ctx().text_edit_focused() {
-            let nav_key = ui.ctx().input(|i| {
-                if !i.modifiers.command || i.modifiers.shift || i.modifiers.alt {
-                    return None;
-                }
-                if i.key_pressed(Key::Num1) {
-                    Some(1u8)
-                } else if i.key_pressed(Key::Num2) {
-                    Some(2)
-                } else if i.key_pressed(Key::Num3) {
-                    Some(3)
-                } else if i.key_pressed(Key::Num4) {
-                    Some(4)
-                } else if i.key_pressed(Key::Num5) {
-                    Some(5)
-                } else if i.key_pressed(Key::R) {
-                    Some(6)
-                } else {
-                    None
-                }
+        if self.in_vault && !busy && !ui.ctx().text_edit_focused() && !Popup::is_any_open(ui.ctx())
+        {
+            let nav_key = ui.ctx().input_mut(|i| {
+                let mut matched = None;
+                i.events.retain(|event| {
+                    if matched.is_none()
+                        && let Event::Key {
+                            key,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } = event
+                        && modifiers.command
+                        && !modifiers.shift
+                        && !modifiers.alt
+                        && (!modifiers.mac_cmd || !modifiers.ctrl)
+                    {
+                        matched = match key {
+                            Key::Num1 => Some(1u8),
+                            Key::Num2 => Some(2),
+                            Key::Num3 => Some(3),
+                            Key::Num4 => Some(4),
+                            Key::Num5 => Some(5),
+                            Key::R => Some(6),
+                            _ => None,
+                        };
+                        if matched.is_some() {
+                            return false;
+                        }
+                    }
+                    true
+                });
+                matched
             });
             match nav_key {
                 Some(1) => submit = Some(Job::Open),
@@ -460,7 +612,9 @@ impl Desktop {
                         .inner_margin(Margin::symmetric(16, 24)),
                 )
                 .show(ui, |ui| {
-                    ui.add_enabled_ui(!busy, |ui| self.navigation(ui, true, &mut submit));
+                    ui.add_enabled_ui(!busy && submit.is_none(), |ui| {
+                        self.navigation(ui, true, &mut submit)
+                    });
                 });
         }
         CentralPanel::default()
@@ -479,13 +633,13 @@ impl Desktop {
                                         .size(13.)
                                         .color(colors(ui).muted),
                                 );
-                                self.appearance.selector(ui, true);
+                                ui.add_enabled_ui(!busy, |ui| self.appearance.selector(ui, true));
                             });
                         });
                     Frame::new()
                         .inner_margin(Margin::symmetric(10, 4))
                         .show(ui, |ui| {
-                            ui.add_enabled_ui(!busy, |ui| {
+                            ui.add_enabled_ui(!busy && submit.is_none(), |ui| {
                                 ui.horizontal_wrapped(|ui| self.navigation(ui, false, &mut submit))
                             });
                         });
@@ -493,6 +647,7 @@ impl Desktop {
                 ScrollArea::vertical()
                     .id_salt(self.scroll_id)
                     .auto_shrink([false, false])
+                    .animated(false)
                     .show(ui, |ui| {
                         let side = ((ui.available_width() - 920.) / 2.).max(
                             if ui.available_width() > 480. {
@@ -522,7 +677,13 @@ impl Desktop {
                                             card(ui, |ui| {
                                                 ui.strong("An operation is still running");
                                                 ui.label(pending.label);
-                                                if ui.button("Keep working").clicked() {
+                                                if (!Popup::is_any_open(ui.ctx())
+                                                    && ui.ctx().input(|i| {
+                                                        !i.modifiers.any()
+                                                            && i.key_pressed(Key::Escape)
+                                                    }))
+                                                    || ui.button("Keep working").clicked()
+                                                {
                                                     self.closing = Closing::Open;
                                                 }
                                                 if let Some((_, progress)) = &pending.download {
@@ -558,6 +719,21 @@ impl Desktop {
                                 } else if busy {
                                     ui.add_enabled_ui(false, |ui| { self.content(ui); });
                                 }
+                                let focused = ui.ctx().memory(|m| m.focused());
+                                if focused != self.last_focused {
+                                    self.last_focused = focused;
+                                    if let Some(id) = focused
+                                        && let Some(resp) = ui.ctx().read_response(id)
+                                        && resp.layer_id == ui.layer_id()
+                                        && ui.min_rect().intersects(resp.rect)
+                                    {
+                                        ui.scroll_to_rect_animation(
+                                            resp.rect.expand(12.),
+                                            None,
+                                            egui::style::ScrollAnimation::none(),
+                                        );
+                                    }
+                                }
                                 ui.add_space(20.);
                             });
                     });
@@ -567,7 +743,9 @@ impl Desktop {
         }
     }
     fn content(&mut self, ui: &mut Ui) -> Option<Job> {
-        let escape = ui.is_enabled() && ui.input(|i| i.key_pressed(Key::Escape));
+        let escape = ui.is_enabled()
+            && !Popup::is_any_open(ui.ctx())
+            && ui.input(|i| !i.modifiers.any() && i.key_pressed(Key::Escape));
         let mut submit = None;
         let mut go = None;
         match &mut self.page {
@@ -590,11 +768,13 @@ impl Desktop {
                         "A paused download keeps its checkpoints. Pausing here does not revoke approval for scheduled jobs.",
                     );
                 }
-                if ui.button("Reload review").clicked() {
+                if escape || ui.button("Reload review").clicked() {
                     submit = Some(Job::Show(plan.clone()));
                 }
             }
+            Page::Disk(_) if escape => submit = Some(Job::Open),
             Page::Disk(id) => pages::disk(ui, id, &mut self.forms, &mut submit),
+            Page::Backup(_) if escape => submit = Some(Job::Open),
             Page::Backup(id) => pages::backup(ui, id, &mut self.forms.backup, &mut submit),
             Page::Local(review) => {
                 if escape || ui.button("Back to review").clicked() {
@@ -605,11 +785,13 @@ impl Desktop {
                 }
             }
             Page::RetryLocal(plan) => {
-                if ui.button("Reload review and edit folder").clicked() {
+                if escape || ui.button("Reload review and edit folder").clicked() {
                     submit = Some(Job::Show(plan.clone()));
                 }
             }
+            Page::Tools if escape => submit = Some(Job::Open),
             Page::Tools => tools::form(ui, &mut self.forms.tools, &mut submit),
+            Page::Restore(_) if escape => submit = Some(Job::Open),
             Page::Restore(input) => restore::form(ui, input, &mut submit),
             Page::Start => self.start(ui, &mut submit),
             Page::Add => self.add(ui, &mut submit),
@@ -623,28 +805,47 @@ impl Desktop {
             {
                 go = Some(Proceed::Tools)
             }
-            Page::Report(report) if escape && matches!(report.as_ref(), Report::Preview(_)) => {
+            Page::Report(report)
+                if escape
+                    && matches!(
+                        report.as_ref(),
+                        Report::Preview(_) | Report::Discovery(_) | Report::NewsInbox(_)
+                    ) =>
+            {
                 go = Some(Proceed::Add)
             }
             Page::Report(report) if escape && matches!(report.as_ref(), Report::Local(_)) => {
                 go = Some(Proceed::Local)
             }
             Page::Report(report)
-                if escape && matches!(report.as_ref(), Report::Setup(_) | Report::Recovery(_)) =>
+                if escape
+                    && (matches!(report.as_ref(), Report::Setup(plan) if plan.vault_id.is_none())
+                        || matches!(report.as_ref(), Report::Recovery(_))) =>
             {
                 go = Some(Proceed::Edit)
             }
             Page::Report(report)
                 if escape
-                    && matches!(
+                    && (matches!(
                         report.as_ref(),
-                        Report::ReplicaOptions(_) | Report::Volume(_)
-                    ) =>
+                        Report::Volume(plan) if plan.status == "volume_preview"
+                    ) || matches!(
+                        report.as_ref(),
+                        Report::ReplicaOptions(_)
+                            | Report::Retention(_)
+                            | Report::ToolLinks(_)
+                            | Report::Verified(_)
+                            | Report::Inspection(_)
+                    )) =>
             {
                 submit = Some(Job::Open)
             }
             Page::Report(report)
-                if escape && matches!(report.as_ref(), Report::DesktopUpdate(_)) =>
+                if escape
+                    && matches!(
+                        report.as_ref(),
+                        Report::DesktopUpdate(_) | Report::Locator(_)
+                    ) =>
             {
                 submit = Some(Job::Settings)
             }
@@ -722,9 +923,12 @@ impl Desktop {
                                 self.navigate(Page::Start);
                                 submit = Some(Job::Recover(preview));
                             }
-                            Report::Setup(plan) => submit = Some(Job::Create(Box::new(plan))),
+                            Report::Setup(plan) => {
+                                self.navigate(Page::Start);
+                                submit = Some(Job::Create(Box::new(plan)));
+                            }
                             Report::Preview(intent) => {
-                                self.page = Page::Add;
+                                self.navigate(Page::Add);
                                 submit = Some(Job::Review(intent));
                             }
                             _ => unreachable!(),
@@ -944,6 +1148,9 @@ fn report_page(
             );
             if page.proposals.is_empty() {
                 note(ui, "No saved reviews here yet. Start with Add model.");
+                if ui.button("Add a model").clicked() {
+                    *go = Some(Proceed::Add);
+                }
             }
             for item in &page.proposals {
                 ui.push_id(&item.plan_id, |ui| {
@@ -953,7 +1160,15 @@ fn report_page(
                         row(ui, "Plan", &item.plan_id);
                         row(ui, "Selected files", &bytes(item.payload_bytes));
                         row(ui, "Decision", details::decision_label(item.decision));
-                        if ui.button("Inspect review").clicked() {
+                        let inspect_btn = ui.button("Inspect review");
+                        inspect_btn.widget_info(|| {
+                            WidgetInfo::labeled(
+                                Role::Button,
+                                ui.is_enabled(),
+                                format!("Inspect review: {}", item.repo_id),
+                            )
+                        });
+                        if inspect_btn.clicked() {
                             *submit = Some(Job::Show(item.plan_id.clone()));
                         }
                     })
@@ -1225,11 +1440,17 @@ fn report_page(
                                 if cand.gated {
                                     warning(ui, "Gated");
                                 }
-                                if ui
+                                let use_btn = ui
                                     .button("Use")
-                                    .on_hover_text(format!("Prefill {}", cand.repo_id))
-                                    .clicked()
-                                {
+                                    .on_hover_text(format!("Prefill {}", cand.repo_id));
+                                use_btn.widget_info(|| {
+                                    WidgetInfo::labeled(
+                                        Role::Button,
+                                        ui.is_enabled(),
+                                        format!("Use: {}", cand.repo_id),
+                                    )
+                                });
+                                if use_btn.clicked() {
                                     picked = Some(cand.repo_id.clone());
                                 }
                             });
@@ -1366,7 +1587,12 @@ fn report_page(
                 }
             });
         }
-        Report::Inspection(report) => inspection::show(ui, report),
+        Report::Inspection(report) => {
+            inspection::show(ui, report);
+            if ui.button("Back to library").clicked() {
+                *submit = Some(Job::Open);
+            }
+        }
         Report::Tools(report) => tools::show(ui, report, submit, go),
         Report::ToolRestore(report) => restore::show(ui, report, submit, go),
         Report::DesktopUpdate(report) => preferences::update_result(

@@ -8,6 +8,7 @@ mod captures;
 mod container;
 mod coverage;
 mod desktop;
+mod elf;
 mod installers;
 mod links;
 mod notices;
@@ -59,6 +60,13 @@ enum Command {
         #[arg(long)]
         binary: PathBuf,
     },
+    /// Verify a Linux ELF64 binary stays within the supported glibc symbol ceiling.
+    CheckElf {
+        #[arg(long)]
+        binary: PathBuf,
+        #[arg(long)]
+        max_glibc: String,
+    },
     /// Exercise the optional container image offline.
     TestContainer {
         #[arg(long)]
@@ -107,6 +115,7 @@ fn main() -> ExitCode {
         Command::Capture => captures::capture(root()),
         Command::CheckCoverage { report, files } => coverage::main(&report, &files),
         Command::CheckUnits { binary } => units::main(&binary),
+        Command::CheckElf { binary, max_glibc } => elf::main(&binary, &max_glibc),
         Command::TestContainer { image } => container::main(&image),
         Command::TestInstallers { binary } => installers::main(&binary),
         Command::Package {

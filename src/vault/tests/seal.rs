@@ -1362,6 +1362,174 @@ fn interrupted_large_read_retries_below_observed_capacity() {
 }
 
 #[test]
+fn bundle_manifest_and_directory_guards_reject_corrupt_or_mismatched_inputs() {
+    let (dir, config, _stage) = setup();
+    let root = fs::canonicalize(dir.path()).unwrap();
+
+    // directory_exists and available_space_for edge cases.
+    let sub_dir = root.join("exists-dir");
+    fs::create_dir_all(&sub_dir).unwrap();
+    assert!(super::directory_exists(&sub_dir).unwrap());
+    assert!(!super::directory_exists(&root.join("missing-dir")).unwrap());
+    let plain_file = root.join("plain-file");
+    fs::write(&plain_file, b"x").unwrap();
+    assert_eq!(
+        super::directory_exists(&plain_file).unwrap_err().code,
+        "destination_conflict"
+    );
+    assert!(super::available_space_for(&root.join("not-created-yet")).unwrap() > 0);
+    assert_eq!(
+        super::available_space_for(Path::new("")).unwrap_err().code,
+        "unsafe_staging_path"
+    );
+
+    // read_bundle and read_capped fail closed on missing, directory, empty, or oversized manifests.
+    let missing_bundle = root.join("missing-bundle.json");
+    assert!(super::read_bundle(&missing_bundle).unwrap().is_none());
+    let empty_bundle = root.join("empty-bundle.json");
+    fs::write(&empty_bundle, b"").unwrap();
+    assert!(super::read_bundle(&empty_bundle).unwrap().is_none());
+    assert_eq!(
+        super::read_capped(&sub_dir, super::BUNDLE_CAP)
+            .unwrap_err()
+            .code,
+        "not_sealed"
+    );
+    let too_big = root.join("too-big.json");
+    fs::write(&too_big, vec![b'a'; 32]).unwrap();
+    assert_eq!(
+        super::read_capped(&too_big, 16).unwrap_err().code,
+        "not_sealed"
+    );
+
+    // parse_published_bundle validates every structural, digest, path, and provenance constraint.
+    let valid_sha256 = "11".repeat(32);
+    let valid_sha512 = "22".repeat(64);
+    let valid_id = "aa".repeat(32);
+    let mut good_doc = serde_json::json!({
+        "schema_version": 1,
+        "bundle_id": valid_id,
+        "source": {
+            "endpoint": "https://huggingface.co",
+            "repo_type": "model",
+            "repo_id": "example/model",
+            "requested_revision": "main",
+            "resolved_revision": REVISION,
+            "gated": false,
+            "private": false
+        },
+        "profile": "publisher-safetensors-v1",
+        "rights": {
+            "license_id": "mit",
+            "status": "matched"
+        },
+        "files": [{
+            "path": "model.safetensors",
+            "size_bytes": 7,
+            "sha256": valid_sha256,
+            "sha512": valid_sha512
+        }],
+        "excluded": [],
+        "dependencies": [],
+        "provenance": PROVENANCE_RANGED_HTTPS
+    });
+    assert!(super::parse_published_bundle(&serde_json::to_vec(&good_doc).unwrap()).is_ok());
+    assert!(super::parse_published_bundle(b"{bad json").is_err());
+
+    let mut bad = good_doc.clone();
+    bad["schema_version"] = serde_json::json!(2);
+    assert!(super::parse_published_bundle(&serde_json::to_vec(&bad).unwrap()).is_err());
+
+    let mut bad = good_doc.clone();
+    bad["bundle_id"] = serde_json::json!("AA".repeat(32));
+    assert!(super::parse_published_bundle(&serde_json::to_vec(&bad).unwrap()).is_err());
+
+    let mut bad = good_doc.clone();
+    bad["source"]["repo_id"] = serde_json::json!("");
+    assert!(super::parse_published_bundle(&serde_json::to_vec(&bad).unwrap()).is_err());
+
+    let mut bad = good_doc.clone();
+    bad["files"] = serde_json::json!([]);
+    assert!(super::parse_published_bundle(&serde_json::to_vec(&bad).unwrap()).is_err());
+
+    let mut bad = good_doc.clone();
+    bad["files"][0]["path"] = serde_json::json!("../escape");
+    assert!(super::parse_published_bundle(&serde_json::to_vec(&bad).unwrap()).is_err());
+
+    let mut bad = good_doc.clone();
+    bad["files"][0]["sha512"] = serde_json::json!("zz");
+    assert!(super::parse_published_bundle(&serde_json::to_vec(&bad).unwrap()).is_err());
+
+    let mut bad = good_doc.clone();
+    bad["files"][0]["path"] = serde_json::json!("modelprepper-bundle.json");
+    assert!(super::parse_published_bundle(&serde_json::to_vec(&bad).unwrap()).is_err());
+
+    let mut bad = good_doc.clone();
+    bad["provenance"] = serde_json::json!("untrusted-origin");
+    assert_eq!(
+        super::parse_published_bundle(&serde_json::to_vec(&bad).unwrap())
+            .unwrap_err()
+            .code,
+        "not_sealed"
+    );
+
+    // bundle_agrees rejects missing bundles and mismatches in id, repo, revision, len, sha256, or sha512.
+    let plan_id = grant_inventory(&config, inventory());
+    let catalog = crate::vault::open_catalog(&config, false).unwrap();
+    let prepared = super::prepare_locked(&catalog, &config, &plan_id.plan_id, kernel()).unwrap();
+    drop(catalog);
+    assert_eq!(
+        super::bundle_agrees(&missing_bundle, &prepared, &[])
+            .unwrap_err()
+            .code,
+        "not_sealed"
+    );
+
+    let mismatch_path = root.join("mismatch-bundle.json");
+    good_doc["bundle_id"] = serde_json::json!(prepared.plan_id);
+    good_doc["files"] = serde_json::json!([]);
+    fs::write(&mismatch_path, serde_json::to_vec(&good_doc).unwrap()).unwrap();
+    assert_eq!(
+        super::bundle_agrees(
+            &mismatch_path,
+            &prepared,
+            &[(
+                "model.safetensors".into(),
+                7,
+                valid_sha256.clone(),
+                valid_sha512.clone()
+            )]
+        )
+        .unwrap_err()
+        .code,
+        "destination_conflict"
+    );
+
+    good_doc["files"] = serde_json::json!([{
+        "path": "model.safetensors",
+        "size_bytes": 7,
+        "sha256": valid_sha256,
+        "sha512": valid_sha512
+    }]);
+    fs::write(&mismatch_path, serde_json::to_vec(&good_doc).unwrap()).unwrap();
+    assert_eq!(
+        super::bundle_agrees(
+            &mismatch_path,
+            &prepared,
+            &[("model.safetensors".into(), 7, valid_sha256, "33".repeat(64))]
+        )
+        .unwrap_err()
+        .code,
+        "destination_conflict"
+    );
+
+    // same_set and same_hash handle length mismatch and differing algorithm/None pairs.
+    let sf1 = prepared.selected.clone();
+    assert!(!super::same_set(&sf1, &[]));
+    assert!(!super::same_hash(&sf1[0].upstream_hash, &None));
+}
+
+#[test]
 fn lineup_uses_review_decisions_and_never_replaces_a_decline() {
     use crate::vault::lineup::preview;
     let (_dir, config, _stage) = setup();
@@ -1445,4 +1613,42 @@ fn lineup_uses_review_decisions_and_never_replaces_a_decline() {
         assert_eq!(coder["disposition"], "declined");
         assert_eq!(coder["included"], false);
     }
+
+    // Null metadata on an unrelated proposal row does not break lineup.
+    let catalog = open_catalog(&config, false).unwrap();
+    catalog
+        .db
+        .execute(
+            "INSERT INTO proposals (id, created_at, decision, observed_available_bytes, document) VALUES (?1, 1, 'pending', '100', '{}')",
+            rusqlite::params!["e".repeat(64)],
+        )
+        .unwrap();
+    drop(catalog);
+    let rows_after_null = read(&config);
+    assert_eq!(
+        rows_after_null["Qwen/Qwen4-35B-A3B"]["disposition"],
+        "previously_approved"
+    );
+
+    // An older rejected proposal never overrides a newer approved proposal for the same selection.
+    let newer = grant_inventory(
+        &changed,
+        pinned(
+            "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+            "2e1fd397ee46e1388853d2af2c993145b0f1098a",
+        ),
+    );
+    assert_ne!(newer.plan_id, saved.plan_id);
+    let catalog = open_catalog(&changed, false).unwrap();
+    catalog
+        .db
+        .execute(
+            "UPDATE proposals SET created_at = created_at + 100 WHERE id = ?1",
+            rusqlite::params![newer.plan_id],
+        )
+        .unwrap();
+    drop(catalog);
+    let coder_after = &read(&changed)["Qwen/Qwen2.5-Coder-1.5B-Instruct"];
+    assert_eq!(coder_after["disposition"], "previously_approved");
+    assert_eq!(coder_after["plan_id"], newer.plan_id);
 }

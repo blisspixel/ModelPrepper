@@ -44,6 +44,7 @@ else
     fail 'sha256sum or shasum is required'
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/modelprepper-install.XXXXXX")
+case "$work" in /*) ;; *) work="$(pwd)/$work" ;; esac
 candidate=
 license_candidate=
 cleanup() {
@@ -54,13 +55,57 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 fetch() {
-    if command -v curl >/dev/null 2>&1; then
-        curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-            --tlsv1.2 --max-filesize 134217728 \
-            --connect-timeout 10 --max-time 120 --retry 2 --output "$2" "$1"
-    else
+    url=$1
+    dest=$2
+    max_bytes=${3:-134217728}
+    command -v curl >/dev/null 2>&1 ||
         fail 'curl is required for online installation; offline installation needs no network'
-    fi
+    hop=0
+    while [ "$hop" -le 5 ]; do
+        case "$url" in
+            https://api.github.com/*|https://github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*)
+                host_port=${url#https://}
+                host_port=${host_port%%/*}
+                case "$host_port" in
+                    *@*|*:*) fail 'Release URL or redirect is outside the allowed GitHub HTTPS origins.' ;;
+                esac
+                ;;
+            *) fail 'Release URL or redirect is outside the allowed GitHub HTTPS origins.' ;;
+        esac
+        hdr="$work/fetch.headers"
+        part="$work/fetch.part"
+        rm -f -- "$hdr" "$part"
+        curl --disable --fail --silent --show-error --proto '=https' \
+            --tlsv1.2 --max-filesize "$max_bytes" --dump-header "$hdr" \
+            --connect-timeout 10 --max-time 120 --output "$part" "$url" || return $?
+        if [ -s "$hdr" ]; then
+            status=$(awk 'NR==1 { print $2 }' "$hdr" | tr -d '\r')
+            case "$status" in
+                301|302|303|307|308)
+                    [ "$hop" -lt 5 ] || fail 'Release endpoint exceeded redirect limit.'
+                    loc=$(awk 'tolower($1)=="location:" { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' "$hdr")
+                    [ -n "$loc" ] || fail 'Redirect has no valid Location header.'
+                    case "$loc" in
+                        https://*) url=$loc ;;
+                        //*) url="https:$loc" ;;
+                        /*)
+                            origin=${url#https://}
+                            origin="https://${origin%%/*}"
+                            url="$origin$loc"
+                            ;;
+                        *) fail 'Redirect has no valid Location header.' ;;
+                    esac
+                    hop=$((hop + 1))
+                    continue
+                    ;;
+            esac
+        fi
+        size=$(wc -c < "$part")
+        [ "$size" -le "$max_bytes" ] || fail 'Release download exceeds the safety byte limit.'
+        mv -f -- "$part" "$dest"
+        return 0
+    done
+    fail 'Release endpoint exceeded redirect limit.'
 }
 if [ -n "$archive" ]; then
     [ "$version" != latest ] || fail 'offline installation requires --version'
@@ -68,7 +113,7 @@ if [ -n "$archive" ]; then
 else
     [ -z "$checksum" ] || fail '--sha256 is only supported with --archive'
     if [ "$version" = latest ]; then
-        fetch https://api.github.com/repos/blisspixel/ModelPrepper/releases/latest "$work/release.json" || \
+        fetch https://api.github.com/repos/blisspixel/ModelPrepper/releases/latest "$work/release.json" 1048576 || \
             fail 'no stable release could be resolved; build from source or specify a published version'
         if LC_ALL=C grep -Eq '"(draft|prerelease)"[[:space:]]*:[[:space:]]*true' "$work/release.json"; then
             fail 'latest release is a prerelease or draft; specify an explicit --version'
@@ -84,12 +129,13 @@ asset="modelprepper-$version-$target.tar.gz"
 staged_archive="$work/$asset"
 if [ -z "$archive" ]; then
     base="https://github.com/blisspixel/ModelPrepper/releases/download/$version"
-    fetch "$base/SHA256SUMS" "$work/SHA256SUMS" || fail 'release checksums are unavailable'
-    checksum=$(awk -v name="$asset" '$2==name { if(length($1)!=64 || $1 ~ /[^0-9a-f]/) exit 2; count++; hash=$1 } END { if(count!=1) exit 1; print hash }' "$work/SHA256SUMS") || fail 'release checksum entry is missing, invalid, or duplicated'
-    fetch "$base/$asset" "$staged_archive" ||
+    fetch "$base/SHA256SUMS" "$work/SHA256SUMS" 262144 || fail 'release checksums are unavailable'
+    checksum=$(awk -v name="$asset" 'NF==2 && $2==name { if(length($1)!=64 || $1 ~ /[^0-9a-f]/) exit 2; count++; hash=$1 } END { if(count!=1) exit 1; print hash }' "$work/SHA256SUMS") || fail 'release checksum entry is missing, invalid, or duplicated'
+    fetch "$base/$asset" "$staged_archive" 134217728 ||
         fail "Could not download $asset. Check the connection and release version, then retry or install offline with --archive and --sha256."
 else
-    [ -f "$archive" ] || fail 'archive does not exist'
+    [ -f "$archive" ] && [ ! -L "$archive" ] || fail 'archive does not exist'
+    [ "$(wc -c < "$archive")" -le 134217728 ] || fail 'archive exceeds the 128 MiB installer limit'
     cp -- "$archive" "$staged_archive"
 fi
 archive="$staged_archive"
@@ -97,14 +143,33 @@ printf '%s\n' "$checksum" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || fail 'SHA-256 
 [ -f "$archive" ] || fail 'archive does not exist'
 [ "$(hash_file "$archive")" = "$checksum" ] || fail 'archive checksum mismatch; existing installation was retained'
 expected_entries=$(printf '%s\n' LICENSE modelprepper)
-# Preserve tar's exit status instead of hiding corrupt archives behind a pipe.
-tar -tzf "$archive" > "$work/entries" || fail 'archive listing failed'
+# Cap tar listing output against tiny gzip bombs while preserving tar's exit status.
+rm -f -- "$work/tar-status"
+(
+    if tar -tzf "$archive"; then
+        printf 'ok' > "$work/tar-status"
+    else
+        printf 'failed' > "$work/tar-status"
+    fi
+) | head -c 65537 > "$work/entries"
+[ "$(wc -c < "$work/entries")" -le 65536 ] || fail 'archive listing failed'
+[ "$(cat "$work/tar-status")" = ok ] || fail 'archive listing failed'
 [ "$(LC_ALL=C sort "$work/entries")" = "$expected_entries" ] || fail 'archive must contain exactly modelprepper and LICENSE'
-tar -tvzf "$archive" > "$work/details" || fail 'archive inspection failed'
+rm -f -- "$work/tar-status"
+(
+    if tar -tvzf "$archive"; then
+        printf 'ok' > "$work/tar-status"
+    else
+        printf 'failed' > "$work/tar-status"
+    fi
+) | head -c 65537 > "$work/details"
+[ "$(wc -c < "$work/details")" -le 65536 ] || fail 'archive inspection failed'
+[ "$(cat "$work/tar-status")" = ok ] || fail 'archive inspection failed'
 [ "$(cut -c1 "$work/details")" = "$(printf '%s\n' '-' '-')" ] || fail 'archive entries must be regular files'
 # Cap each output before it reaches disk. Do not parse platform-specific tar
 # listing columns or trust an archive's claimed decompressed size.
 for entry in modelprepper LICENSE; do
+    rm -f -- "$work/extract-status"
     (
         if tar -xOzf "$archive" "$entry"; then
             printf 'ok' > "$work/extract-status"
@@ -125,6 +190,9 @@ while [ "$install_dir" != / ]; do
         *) break ;;
     esac
 done
+case "$install_dir" in
+    *[[:cntrl:]]*) fail 'install directory cannot contain control characters' ;;
+esac
 case "/$install_dir/" in */../*|*/./*) fail 'install directory cannot contain dot segments' ;; esac
 walk=$install_dir
 while [ "$walk" != / ]; do
@@ -133,16 +201,16 @@ while [ "$walk" != / ]; do
 done
 [ ! -L "$install_dir/modelprepper" ] && [ ! -d "$install_dir/modelprepper" ] || fail 'existing executable cannot be a symlink or directory'
 [ ! -L "$install_dir/modelprepper.LICENSE" ] && [ ! -d "$install_dir/modelprepper.LICENSE" ] || fail 'existing license cannot be a symlink or directory'
-mkdir -p "$install_dir"
+mkdir -p -- "$install_dir"
 license_candidate=$(mktemp "$install_dir/.modelprepper-license.XXXXXX")
-cp "$work/LICENSE" "$license_candidate"
+cp -- "$work/LICENSE" "$license_candidate"
 chmod 644 "$license_candidate"
 candidate=$(mktemp "$install_dir/.modelprepper.XXXXXX")
-cp "$work/modelprepper" "$candidate"
+cp -- "$work/modelprepper" "$candidate"
 chmod 755 "$candidate"
-mv -f "$candidate" "$install_dir/modelprepper"
+mv -f -- "$candidate" "$install_dir/modelprepper"
 candidate=
-mv -f "$license_candidate" "$install_dir/modelprepper.LICENSE"
+mv -f -- "$license_candidate" "$install_dir/modelprepper.LICENSE"
 license_candidate=
 printf '%s\n' "Installed ModelPrepper ${version#v} at $install_dir/modelprepper"
 case ":${PATH:-}:" in *":$install_dir:"*) ;; *) printf '%s\n' "Add $install_dir to PATH, or run the executable by its full path." ;; esac

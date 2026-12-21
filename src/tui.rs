@@ -109,7 +109,8 @@ pub fn render_screen(snap: &TuiSnapshot, tab: TuiTab, filter: &str, show_help: b
         .collect();
     lines.push("ModelPrepper Terminal View (read-only, offline)".into());
     lines.push(bar.join(" "));
-    lines.push("-".repeat(78));
+    let divider = "-".repeat(crate::present::columns().saturating_sub(2).clamp(24, 78));
+    lines.push(divider.clone());
 
     if show_help {
         lines.push("Keyboard commands:".into());
@@ -119,10 +120,11 @@ pub fn render_screen(snap: &TuiSnapshot, tab: TuiTab, filter: &str, show_help: b
         );
         lines.push("  /<text>     Filter Models by repo, volume, revision, or 'protected'".into());
         lines.push("  c           Clear active filter".into());
+        lines.push("  m           Toggle retention preview mode (keep-all / make-room)".into());
         lines.push("  r           Reload local catalog state from disk".into());
         lines.push("  h or ?      Toggle this help panel".into());
         lines.push("  q           Quit".into());
-        lines.push("-".repeat(78));
+        lines.push(divider.clone());
     }
 
     match tab {
@@ -134,9 +136,9 @@ pub fn render_screen(snap: &TuiSnapshot, tab: TuiTab, filter: &str, show_help: b
         TuiTab::Tools => render_tools_tab(&snap.tool_links, &mut lines),
     }
 
-    lines.push("-".repeat(78));
+    lines.push(divider);
     lines.push(format!(
-        "Tab: {}  |  Keys: 1-6 tab  /text filter  c clear  r refresh  ? help  q quit",
+        "Tab: {}  |  Keys: 1-6 tab  /text filter  c clear  m mode  r refresh  ? help  q quit",
         tab.label()
     ));
     lines.join("\n")
@@ -340,6 +342,8 @@ pub fn run_session<R: BufRead, W: Write>(
     let mut show_help = false;
     let mut status_note: Option<String> = None;
 
+    let mut make_room = true;
+
     loop {
         let mut frame = render_screen(&snap, tab, &filter, show_help);
         if let Some(note) = status_note.take() {
@@ -347,7 +351,7 @@ pub fn run_session<R: BufRead, W: Write>(
             frame.push_str("Notice: ");
             frame.push_str(&sanitize_terminal(&note));
         }
-        match writeln!(writer, "{frame}\n> ").and_then(|()| writer.flush()) {
+        match write!(writer, "{frame}\n> ").and_then(|()| writer.flush()) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
             Err(e) => return Err(Error::new("tui_io_failed", e.to_string())),
@@ -367,36 +371,66 @@ pub fn run_session<R: BufRead, W: Write>(
         if trimmed.is_empty() {
             continue;
         }
-        match trimmed {
+        let lower = trimmed.to_ascii_lowercase();
+        match lower.as_str() {
             "q" | "quit" | "exit" => return Ok(()),
-            "1" => {
+            "1" | "overview" => {
                 tab = TuiTab::Overview;
                 show_help = false;
             }
-            "2" => {
+            "2" | "models" => {
                 tab = TuiTab::Models;
                 show_help = false;
             }
-            "3" => {
+            "3" | "alerts" => {
                 tab = TuiTab::Alerts;
                 show_help = false;
             }
-            "4" => {
+            "4" | "protected" => {
                 tab = TuiTab::Protected;
                 show_help = false;
             }
-            "5" => {
+            "5" | "retention" => {
                 tab = TuiTab::Retention;
                 show_help = false;
             }
-            "6" => {
+            "6" | "tools" => {
                 tab = TuiTab::Tools;
                 show_help = false;
+            }
+            "m" | "mode" => {
+                make_room = !make_room;
+                match load_config(config_path).and_then(|mut cfg| {
+                    cfg.inspect_only = true;
+                    let mut policy = RetentionPolicy::default_for(&cfg);
+                    policy.mode = if make_room {
+                        RetentionMode::MakeRoom
+                    } else {
+                        RetentionMode::KeepAll
+                    };
+                    snap.retention = vault::retention_preview(&cfg, policy)?;
+                    Ok(())
+                }) {
+                    Ok(()) => {
+                        tab = TuiTab::Retention;
+                        status_note = Some(format!(
+                            "Retention mode set to {}.",
+                            if make_room { "make-room" } else { "keep-all" }
+                        ));
+                    }
+                    Err(error) => {
+                        status_note = Some(format!(
+                            "Mode switch failed ({}): {}.",
+                            error.code, error.message
+                        ));
+                    }
+                }
             }
             "r" | "refresh" => {
                 match load_config(config_path).and_then(|cfg| TuiSnapshot::load(&cfg)) {
                     Ok(next) => {
                         snap = next;
+                        make_room = true;
                         status_note = Some("Reloaded local catalog state.".into());
                     }
                     Err(error) => {
@@ -413,8 +447,8 @@ pub fn run_session<R: BufRead, W: Write>(
             "h" | "?" | "help" => {
                 show_help = !show_help;
             }
-            other if other.starts_with('/') => {
-                filter = other[1..].trim().to_owned();
+            _ if trimmed.starts_with('/') => {
+                filter = trimmed[1..].trim().to_owned();
                 tab = TuiTab::Models;
                 show_help = false;
             }
@@ -506,10 +540,11 @@ mod tests {
     #[test]
     fn interactive_session_navigates_all_tabs_filters_and_exits_cleanly() {
         let (_dir, cfg_path) = test_vault_config();
-        let commands = "2\n/protected\nc\n3\n4\n5\n6\n?\nr\n1\nq\n";
+        let commands = "MODELS\n/protected\nc\n3\n4\n5\nm\n6\n?\nr\noverview\nQ\n";
         let mut out = Vec::new();
         run_session(&cfg_path, TuiTab::Overview, Cursor::new(commands), &mut out).unwrap();
         let rendered = String::from_utf8(out).unwrap();
+        assert!(rendered.contains("Retention mode set to keep-all."));
         assert!(rendered.contains("ModelPrepper Terminal View (read-only, offline)"));
         assert!(rendered.contains("example/alpha"));
         assert!(rendered.contains("[Protected]"));

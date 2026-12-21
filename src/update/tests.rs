@@ -1454,3 +1454,69 @@ fn desktop_cancelled_save_and_source_checkout_do_not_contact_or_replace() {
     assert!(report.guidance.unwrap().contains("desktop/Cargo.toml"));
     assert_eq!(fs::read(&exe).unwrap(), b"dev-binary");
 }
+
+#[test]
+fn desktop_archive_refuses_overwrite_symlinks_and_unsafe_destinations() {
+    let target = PlatformTarget::current().unwrap();
+    let (_dir, root) = canonical_tempdir();
+    let archive = root.join("staged.archive");
+    fs::write(&archive, b"new-verified-bytes").unwrap();
+    let asset = target.named_asset("v0.3.0", UpdateProduct::Desktop);
+
+    // Relative and dot-segment destination folders are rejected before touching disk.
+    for bad_dir in [
+        PathBuf::from("relative"),
+        PathBuf::from(format!("{}{}.", root.display(), std::path::MAIN_SEPARATOR)),
+        root.join("sub").join("..").join("download"),
+    ] {
+        let err = publish_verified_archive(&archive, &bad_dir, &asset).unwrap_err();
+        assert_eq!(err.code, "invalid_output");
+    }
+
+    // Existing file at destination is never overwritten.
+    let destination = root.join("download");
+    fs::create_dir(&destination).unwrap();
+    let existing = destination.join(&asset);
+    fs::write(&existing, b"keep-existing-archive").unwrap();
+    let err = publish_verified_archive(&archive, &destination, &asset).unwrap_err();
+    assert_eq!(err.code, "update_destination_exists");
+    assert_eq!(fs::read(&existing).unwrap(), b"keep-existing-archive");
+    assert!(
+        fs::read_dir(&destination)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .all(|e| e.file_name() == asset.as_str())
+    );
+
+    // Symlink/junction destination directory is rejected without writing inside target.
+    let real_target = root.join("outside-target");
+    fs::create_dir(&real_target).unwrap();
+    let link_dir = root.join("link-dest");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real_target, &link_dir).unwrap();
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link_dir)
+            .arg(&real_target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "junction creation failed");
+    }
+    let err = publish_verified_archive(&archive, &link_dir, &asset).unwrap_err();
+    assert_eq!(err.code, "symlink_rejected");
+    assert!(fs::read_dir(&real_target).unwrap().next().is_none());
+
+    #[cfg(unix)]
+    {
+        let link_dest = root.join("clean-dest");
+        fs::create_dir(&link_dest).unwrap();
+        let outside_file = root.join("outside.archive");
+        fs::write(&outside_file, b"original-outside").unwrap();
+        std::os::unix::fs::symlink(&outside_file, link_dest.join(&asset)).unwrap();
+        let err = publish_verified_archive(&archive, &link_dest, &asset).unwrap_err();
+        assert_eq!(err.code, "symlink_rejected");
+        assert_eq!(fs::read(&outside_file).unwrap(), b"original-outside");
+    }
+}
