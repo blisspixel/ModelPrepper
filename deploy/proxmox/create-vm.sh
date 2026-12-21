@@ -99,9 +99,12 @@ valid_ident "$bridge" || die "invalid --bridge: $bridge"
 valid_ident "$user" || die "invalid --user: $user"
 [ -z "$data_format" ] || valid_ident "$data_format" || die "invalid --data-format: $data_format"
 [ -z "$backup_job" ] || valid_ident "$backup_job" || die "invalid --exclude-from-backup: $backup_job"
+lf=$(printf '\n_')
+lf=${lf%_}
+cr=$(printf '\r')
 for no_comma in "$cloud_image" "$ip" "$gateway" "$vendor"; do
 	case "$no_comma" in
-	*,* | *$'\n'* | *$'\r'*) die "argument cannot contain commas or newlines: $no_comma" ;;
+	*,* | *"$lf"* | *"$cr"*) die "argument cannot contain commas or newlines: $no_comma" ;;
 	esac
 done
 [ -z "$ip" ] || [ -n "$gateway" ] || die "--ip needs --gateway"

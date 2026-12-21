@@ -155,18 +155,22 @@ else
 fi
 
 if [ -n "$binary" ]; then
-	[ ! -L "$binary" ] && [ -f "$binary" ] || die "$binary must be a regular file"
+	if [ -L "$binary" ] || [ ! -f "$binary" ]; then
+		die "$binary must be a regular file"
+	fi
 	tmp_bin=$(mktemp /usr/local/bin/.modelprepper.XXXXXX)
 	trap 'rm -f -- "$tmp_bin" "${tmp_unit:-}"' EXIT
 	install -o root -g root -m 0755 "$binary" "$tmp_bin"
+	# shellcheck disable=SC2016 # $1 is intentionally evaluated inside the child sh from argv
 	ver_out=$(su -s /bin/sh "$account" -c '"$1" --version' sh "$tmp_bin") || die "$binary failed version check"
 	case "$ver_out" in modelprepper\ *) ;; *) die "unexpected binary version output: $ver_out" ;; esac
 	mv -f "$tmp_bin" /usr/local/bin/modelprepper
 fi
 
 if [ -n "$units" ]; then
-	[ "$mountpoint" = /srv/model-data ] && [ "$account" = modelprepper ] && [ "$state" = /var/lib/modelprepper ] ||
+	if [ "$mountpoint" != /srv/model-data ] || [ "$account" != modelprepper ] || [ "$state" != /var/lib/modelprepper ]; then
 		die "--units expects the default mountpoint, account and state paths used by the shipped units"
+	fi
 	tmp_unit=$(mktemp /etc/systemd/system/.modelprepper-vault.service.XXXXXX)
 	trap 'rm -f -- "${tmp_bin:-}" "$tmp_unit"' EXIT
 	sed "s/REPLACE_WITH_DATA_UUID/$uuid/g" "$units/modelprepper-vault.service" >"$tmp_unit"

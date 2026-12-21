@@ -44,6 +44,7 @@ else
     fail 'sha256sum or shasum is required'
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/modelprepper-install.XXXXXX")
+case "$work" in /*) ;; *) work="$(pwd)/$work" ;; esac
 candidate=
 license_candidate=
 cleanup() {
@@ -180,7 +181,7 @@ for entry in modelprepper LICENSE; do
     [ "$(cat "$work/extract-status")" = ok ] || fail 'archive extraction failed'
 done
 [ -f "$work/modelprepper" ] && [ ! -L "$work/modelprepper" ] || fail 'invalid executable entry'
-chmod 755 -- "$work/modelprepper"
+chmod 755 "$work/modelprepper"
 [ "$("$work/modelprepper" --version)" = "modelprepper ${version#v}" ] || fail 'binary version does not match release tag'
 case "$install_dir" in /*) ;; *) install_dir="$(pwd)/$install_dir" ;; esac
 while [ "$install_dir" != / ]; do
@@ -203,10 +204,10 @@ done
 mkdir -p -- "$install_dir"
 license_candidate=$(mktemp "$install_dir/.modelprepper-license.XXXXXX")
 cp -- "$work/LICENSE" "$license_candidate"
-chmod 644 -- "$license_candidate"
+chmod 644 "$license_candidate"
 candidate=$(mktemp "$install_dir/.modelprepper.XXXXXX")
 cp -- "$work/modelprepper" "$candidate"
-chmod 755 -- "$candidate"
+chmod 755 "$candidate"
 mv -f -- "$candidate" "$install_dir/modelprepper"
 candidate=
 mv -f -- "$license_candidate" "$install_dir/modelprepper.LICENSE"
