@@ -4359,4 +4359,170 @@ mod tests {
             components: Vec::new(),
         }
     }
+
+    #[test]
+    fn progress_line_runtime_color_and_error_advice_cover_all_modes() {
+        let start = Instant::now();
+
+        // Quiet ProgressLine suppresses output completely.
+        let mut quiet_buf = Vec::new();
+        {
+            let mut quiet = ProgressLine::new(&mut quiet_buf, false, true, 80, 1);
+            quiet.render(start, "verifying", "a.bin", 5, 10);
+        }
+        assert!(quiet_buf.is_empty());
+
+        // Interactive terminal throttles <250ms, renders rate/ETA (both s and min), and flushes newline on Drop.
+        let mut tty_buf = Vec::new();
+        {
+            let mut tty = ProgressLine::new(&mut tty_buf, true, false, 80, 0);
+            tty.render(start, "copying", "weights.bin", 10, 10_000_000);
+            // Throttled < 250ms: should not emit another frame.
+            tty.render(
+                start + Duration::from_millis(50),
+                "copying",
+                "weights.bin",
+                20,
+                10_000_000,
+            );
+            // > 250ms, large remaining => "~min" ETA.
+            tty.render(
+                start + Duration::from_secs(1),
+                "copying",
+                "weights.bin",
+                100,
+                10_000_000,
+            );
+            // Faster rate => "~s" ETA, left open until Drop.
+            tty.render(
+                start + Duration::from_secs(2),
+                "copying",
+                "weights.bin",
+                5_000_000,
+                10_000_000,
+            );
+        }
+        let tty_out = String::from_utf8(tty_buf).unwrap();
+        assert!(tty_out.contains("min"));
+        assert!(tty_out.ends_with('\n'));
+
+        // Non-terminal emits recording cleanly without CR and skips duplicate decile buckets.
+        let mut plain = ProgressLine::new(Vec::<u8>::new(), false, false, 80, 1);
+        plain.render(start, "recording", "catalog", 1, 1);
+        plain.render(start, "hashing", "a.bin", 1, 100);
+        plain.render(start, "hashing", "a.bin", 2, 100);
+        let plain_out = String::from_utf8(plain.out.clone()).unwrap();
+        assert!(plain_out.contains("recording  catalog\n"));
+
+        // Colorized runtime_inventory renders each coverage status cleanly.
+        for cov in [
+            "all_components_recorded",
+            "partially_recorded",
+            "none_recorded",
+            "not_checked",
+        ] {
+            let mut m = runtime_model();
+            m.coverage = cov.into();
+            let inv = crate::runtime::RuntimeInventory {
+                schema_version: 1,
+                models: vec![m],
+                summary: "summary".into(),
+                message: String::new(),
+                note: String::new(),
+            };
+            let out = render_runtime(&inv, true, 80);
+            assert!(!out.is_empty(), "{cov}");
+        }
+
+        // friendly() and next_for() cover missing TOML vs non-TOML and typed config/recipe errors.
+        let missing_toml = Error::new("input_read_failed", "C:\\x\\custom.toml: os error 2");
+        assert!(friendly(&missing_toml).contains("custom.toml"));
+        assert!(next_for(&missing_toml).contains("custom.toml"));
+        let missing_empty = Error::new("input_read_failed", ": no such file");
+        assert!(next_for(&missing_empty).contains("config.toml"));
+        let missing_other = Error::new("input_read_failed", "foo.json: cannot find the file");
+        assert!(next_for(&missing_other).contains("retry"));
+        for code in [
+            "config_write_failed",
+            "overlapping_vault_paths",
+            "invalid_config",
+            "invalid_recipe",
+            "unsupported_profile",
+            "unsupported_source",
+            "unsupported_schema",
+            "invalid_usage",
+            "invalid_budget",
+            "invalid_kit",
+            "invalid_collection",
+            "invalid_selection",
+            "invalid_discovery",
+            "invalid_plan",
+            "output_exists",
+            "export_failed",
+            "collection_not_stored",
+            "vault_not_initialized",
+            "license_needs_review",
+            "proposal_not_approved",
+            "invalid_proposal",
+            "volume_unavailable",
+            "filesystem_read_only",
+            "unsupported_filesystem",
+            "unsupported_catalog_filesystem",
+            "unsupported_staging_filesystem",
+            "schedule_preview_mismatch",
+            "schedule_install_failed",
+            "schedule_remove_failed",
+            "schedule_not_installed",
+            "schedule_pause_failed",
+            "schedule_unreadable",
+            "vault_not_ready",
+            "repository_not_found_or_private",
+            "revision_not_found",
+            "path_not_found",
+            "evidence_mismatch",
+            "destination_conflict",
+            "source_remove_failed",
+            "storage_ceiling_reached",
+            "period_budget_exhausted",
+            "grant_dropped",
+            "grant_blocked",
+            "config_not_found",
+            "unknown_setting",
+            "already_preserved",
+            "revision_outside_bounds",
+            "directory_not_empty",
+            "volume_configuration_changed",
+        ] {
+            assert!(!next_for(&Error::new(code, "msg")).is_empty(), "{code}");
+        }
+
+        // render_update covers all status tones, prerelease tag/non-tag, and optional fields.
+        for (status, prerelease, target_tag) in [
+            ("updated", false, None),
+            ("update_available", true, Some("v0.22.0".into())),
+            ("update_available", true, None),
+            ("update_available", false, None),
+            ("cancelled", false, None),
+            ("source_checkout", false, None),
+        ] {
+            let report = crate::update::UpdateReport {
+                schema_version: 1,
+                status,
+                current_version: "0.21.0".into(),
+                target_version: Some("0.22.0".into()),
+                target_tag,
+                release_url: Some("https://example.org/r".into()),
+                asset_name: Some("mp.tar.gz".into()),
+                sha256: Some("a".repeat(64)),
+                sha512: Some("b".repeat(128)),
+                update_available: status == "update_available",
+                updated: status == "updated",
+                prerelease,
+                network_contact: true,
+                installed_path: None,
+                guidance: Some("verify".into()),
+            };
+            assert!(!render_update(&report, true, 80).is_empty(), "{status}");
+        }
+    }
 }

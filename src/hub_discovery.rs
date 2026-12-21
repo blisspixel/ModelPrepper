@@ -810,7 +810,8 @@ mod tests {
 
         // Save snapshot (create_new refuses overwrite) and load offline.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("discovery-snapshot.json");
+        let dir_root = std::fs::canonicalize(dir.path()).unwrap();
+        let path = dir_root.join("discovery-snapshot.json");
         save_snapshot(&path, &snap).unwrap();
         assert!(save_snapshot(&path, &snap).is_err());
 
@@ -1111,7 +1112,8 @@ mod tests {
 
         // Loaded snapshot sanitizes control/bidi chars and caps tags to MAX_TAGS_PER_CANDIDATE.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("dirty-snapshot.json");
+        let dir_root = std::fs::canonicalize(dir.path()).unwrap();
+        let path = dir_root.join("dirty-snapshot.json");
         let many_tags: Vec<String> = (0..30).map(|i| format!("tag-{i}\x1b[31m")).collect();
         std::fs::write(
             &path,
@@ -1167,9 +1169,9 @@ mod tests {
         assert!(!loaded.transfer_authorized);
 
         // Symlinked destination directory, parent traversal, and BOM snapshot loading.
-        let outside = dir.path().join("outside");
+        let outside = dir_root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        let linked = dir.path().join("linked");
+        let linked = dir_root.join("linked");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, &linked).unwrap();
         #[cfg(windows)]
@@ -1189,13 +1191,69 @@ mod tests {
             "symlink_rejected"
         );
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
-        assert!(save_snapshot(&dir.path().join("../escape.json"), &loaded).is_err());
+        assert!(
+            save_snapshot(
+                &std::path::PathBuf::from(format!("{}/../escape.json", dir_root.display())),
+                &loaded
+            )
+            .is_err()
+        );
 
-        let bom_path = dir.path().join("bom-snapshot.json");
+        let bom_path = dir_root.join("bom-snapshot.json");
         let raw = std::fs::read(&path).unwrap();
         let mut with_bom = b"\xEF\xBB\xBF".to_vec();
         with_bom.extend_from_slice(&raw);
         std::fs::write(&bom_path, with_bom).unwrap();
         assert_eq!(load_snapshot(&bom_path).unwrap().candidates.len(), 1);
+    }
+
+    #[test]
+    fn save_and_load_snapshot_reject_unsafe_paths_directories_and_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let sample = DiscoverySnapshot {
+            schema_version: 1,
+            retrieved_at_utc: "2026-12-21T00:00:00Z".into(),
+            publisher_host: "huggingface.co".into(),
+            network_route: "direct".into(),
+            query: DiscoveryQuery {
+                search: Some("qwen".into()),
+                author: None,
+                filter: None,
+                limit: 20,
+                max_pages: 1,
+            },
+            pages_fetched: 1,
+            partial: false,
+            interrupted_reason: None,
+            truncated_at_page_limit: false,
+            candidates: Vec::new(),
+            ranked: false,
+            absence_implies_removal: false,
+            license_verified: false,
+            transfer_authorized: false,
+            network_contact: false,
+            guidance: "guidance".into(),
+        };
+
+        assert!(save_snapshot(&root.join("bad\nname.json"), &sample).is_err());
+        assert!(
+            save_snapshot(
+                &std::path::PathBuf::from(format!("{}/./snap.json", root.display())),
+                &sample
+            )
+            .is_err()
+        );
+        assert!(save_snapshot(&root.join("missing-dir/snap.json"), &sample).is_err());
+
+        let file_as_dir = root.join("file.txt");
+        std::fs::write(&file_as_dir, b"x").unwrap();
+        assert!(save_snapshot(&file_as_dir.join("snap.json"), &sample).is_err());
+        assert!(load_snapshot(&root).is_err());
+        assert!(load_snapshot(&root.join("missing.json")).is_err());
+
+        let empty_json = root.join("empty.json");
+        std::fs::write(&empty_json, b"").unwrap();
+        assert!(load_snapshot(&empty_json).is_err());
     }
 }

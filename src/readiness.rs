@@ -2615,5 +2615,17 @@ mod tests {
             full.verified_bytes,
             ordinary.verified_bytes + ordinary.unverified_bytes
         );
+
+        // Passing a missing directory with runtime_root == None stays unavailable/untested with the recipe's retained locator.
+        let missing_dir = dir.join("does-not-exist");
+        let missing = super::preflight(&recipe, &missing_dir, None, false, None).unwrap();
+        assert_eq!(missing.availability, "unavailable");
+        assert_eq!(missing.integrity, "unavailable");
+        assert_eq!(missing.runtime_retention, "missing");
+        assert_eq!(missing.offline_readiness, "untested");
+        assert_eq!(
+            missing.retained_runtime_path.as_deref(),
+            Some(recipe.runtime.artifact.locator.as_str())
+        );
     }
 }

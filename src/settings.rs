@@ -1271,4 +1271,63 @@ mod tests {
             "example/model, example/model-GGUF (GGUF: model-Q4_K_M.gguf)"
         );
     }
+
+    #[test]
+    fn toml_editor_and_setting_validation_handle_multiline_comments_and_bounds() {
+        // Multiline strings, single-quoted hashes, escaping, and missing-table insertion.
+        let tricky = "[notes]\r\ntext = \"\"\"line\r\n[storage]\r\nescaped \\\"\"\"\" still inside\r\n\"\"\"\r\nsingle = 'keep # literal'\r\ndouble = \"keep \\\" quote # here\"\r\n";
+        let added = set_in_toml(tricky, "storage", "min_free_bytes", "\"5GB\"").unwrap();
+        assert!(added.contains("[storage]\r\nmin_free_bytes = \"5GB\""));
+        assert!(
+            set_in_toml(
+                "[notes]\ntext = \"\"\"\nhi\n\"\"\"\n",
+                "notes",
+                "text",
+                "\"ok\""
+            )
+            .is_err()
+        );
+
+        // Setting validation rejects zero max_stored_bytes, empty/relative stage folders, and overlapping folders.
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let catalog = root.join("catalog");
+        let models = root.join("models");
+        let cfg_path = root.join("config.toml");
+        let cfg = Config::default_for(catalog.clone(), models.clone());
+        crate::vault::initialize(&cfg).unwrap();
+        std::fs::write(&cfg_path, toml::to_string(&cfg).unwrap()).unwrap();
+
+        assert_eq!(
+            set(&cfg_path, "max_stored_bytes", "0").unwrap_err().code,
+            "invalid_size"
+        );
+        assert_eq!(
+            set(&cfg_path, "stage_path", "   ").unwrap_err().code,
+            "invalid_path"
+        );
+        assert_eq!(
+            set(&cfg_path, "stage_path", "relative/stage")
+                .unwrap_err()
+                .code,
+            "invalid_path"
+        );
+        assert_eq!(
+            set(&cfg_path, "stage_path", &models.display().to_string())
+                .unwrap_err()
+                .code,
+            "unsafe_staging_path"
+        );
+        let file_stage = root.join("not-a-dir");
+        std::fs::write(&file_stage, b"x").unwrap();
+        assert_eq!(
+            set(&cfg_path, "stage_path", &file_stage.display().to_string())
+                .unwrap_err()
+                .code,
+            "unsafe_staging_path"
+        );
+        let ok_win = set(&cfg_path, "download_window_utc", "01:00-03:00").unwrap();
+        assert!(!ok_win.policy_changed);
+        assert_eq!(ok_win.value, "01:00-03:00");
+    }
 }

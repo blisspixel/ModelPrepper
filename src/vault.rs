@@ -1241,3 +1241,120 @@ pub fn preserved_digests(config: &Config) -> Result<BTreeSet<String>> {
     }
     Ok(digests)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locate_validate_identity_and_catalog_open_guards_cover_edge_branches() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let cfg_file = root.join("config.toml");
+        fs::write(&cfg_file, b"").unwrap();
+
+        // Relative catalog, volume, and stage paths resolve against config_file's parent.
+        let mut rel = Config::default_for(PathBuf::from("rel-cat"), PathBuf::from("rel-vol"));
+        rel.transfer.stage_path = Some(PathBuf::from("rel-stage"));
+        let located = locate(&rel, &cfg_file).unwrap();
+        assert_eq!(located.catalog_path, root.join("rel-cat"));
+        assert_eq!(located.volumes[0].path, root.join("rel-vol"));
+        assert_eq!(
+            located.transfer.stage_path.as_deref(),
+            Some(root.join("rel-stage").as_path())
+        );
+
+        // Dot segments anywhere in catalog, volume, or stage fail closed before canonicalize.
+        for bad_stage in ["stage/./sub", "stage/../escape"] {
+            let mut bad = rel.clone();
+            bad.transfer.stage_path = Some(PathBuf::from(bad_stage));
+            assert_eq!(
+                locate(&bad, &cfg_file).unwrap_err().code,
+                "unsafe_vault_path"
+            );
+        }
+        assert_eq!(
+            validate_locations(&rel).unwrap_err().code,
+            "unsafe_vault_path"
+        );
+        let mut dot_abs = Config::default_for(
+            root.join("cat"),
+            PathBuf::from(format!("{}/./vol", root.display())),
+        );
+        assert_eq!(
+            validate_locations(&dot_abs).unwrap_err().code,
+            "unsafe_vault_path"
+        );
+        dot_abs.volumes[0].path = root.join("vol");
+
+        // inspect_only cannot create, uninitialized catalog refuses read-only open, and existing catalog blocks recovery.
+        let mut ro_cfg = Config::default_for(root.join("ro-cat"), root.join("ro-vol"));
+        ro_cfg.inspect_only = true;
+        assert_eq!(open_catalog(&ro_cfg, true).err().unwrap().code, "read_only");
+        ro_cfg.inspect_only = false;
+        assert_eq!(
+            open_catalog(&ro_cfg, false).err().unwrap().code,
+            "vault_not_initialized"
+        );
+        initialize(&ro_cfg).unwrap();
+        assert_eq!(
+            open_recovered_catalog(&ro_cfg, None).err().unwrap().code,
+            "catalog_exists"
+        );
+
+        // only_entries accepts missing path and refuses unexpected filenames.
+        assert!(only_entries(&root.join("no-dir-yet"), &["x"]).is_ok());
+        let occupied = root.join("occupied");
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("stray.txt"), b"x").unwrap();
+        assert_eq!(
+            only_entries(&occupied, &[MARKER]).unwrap_err().code,
+            "directory_not_empty"
+        );
+
+        // VolumeStatus::require_identity verifies schema_version, vault_id, volume_id, and label.
+        let vol_dir = root.join("ident-vol");
+        fs::create_dir_all(&vol_dir).unwrap();
+        let vs = VolumeStatus {
+            label: "primary".into(),
+            volume_id: "vol-1".into(),
+            path: vol_dir.clone(),
+            state: "mounted",
+            available_bytes: Some(1024),
+            filesystem: "local".into(),
+            filesystem_role: FilesystemRole::Baseline,
+            read_only: false,
+        };
+        assert_eq!(
+            vs.require_identity("vault-1").unwrap_err().code,
+            "volume_unavailable"
+        );
+        let write_id = |schema_version: u32, vault_id: &str, volume_id: &str, label: &str| {
+            fs::write(
+                vol_dir.join(MARKER),
+                serde_json::to_vec(&Identity {
+                    schema_version,
+                    vault_id: vault_id.into(),
+                    volume_id: volume_id.into(),
+                    label: label.into(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        for (sv, va, vo, la) in [
+            (2, "vault-1", "vol-1", "primary"),
+            (1, "wrong-v", "vol-1", "primary"),
+            (1, "vault-1", "wrong-vol", "primary"),
+            (1, "vault-1", "vol-1", "wrong-label"),
+        ] {
+            write_id(sv, va, vo, la);
+            assert_eq!(
+                vs.require_identity("vault-1").unwrap_err().code,
+                "volume_unavailable"
+            );
+        }
+        write_id(1, "vault-1", "vol-1", "primary");
+        vs.require_identity("vault-1").unwrap();
+    }
+}

@@ -39,6 +39,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends aria2 bubblewrap jq sqlite3
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
           scripts/test-headless-linux.sh target/release/modelprepper "$(command -v aria2c)" target/debug/xtask
       - name: Verify system service syntax without installing it
         if: runner.os == 'Linux'

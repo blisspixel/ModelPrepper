@@ -696,6 +696,71 @@ mod restore_tests {
         let pins = protected_plans(&config).unwrap();
         assert_eq!(pins.protected.len(), 1);
         assert_eq!(pins.protected[0].reason, "Snapshot pin");
+
+        // Refuses snapshot with multiple vault rows.
+        let multi_vault = root.join("multi-vault.sqlite3");
+        fs::copy(&snap, &multi_vault).unwrap();
+        Connection::open(&multi_vault)
+            .unwrap()
+            .execute_batch("INSERT INTO vault VALUES ('extra', 'ready');")
+            .unwrap();
+        fs::remove_dir_all(&config.catalog_path).unwrap();
+        assert_eq!(
+            restore_catalog_snapshot(&config, &multi_vault, None)
+                .unwrap_err()
+                .code,
+            "invalid_snapshot"
+        );
+    }
+
+    #[test]
+    fn snapshot_restore_rejects_sidecars_missing_dirs_overlaps_and_creates_missing_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let config = crate::Config::default_for(root.join("catalog"), root.join("primary"));
+        crate::vault::initialize(&config).unwrap();
+        let snap = root.join("ok-backup.sqlite3");
+        let backup = backup_catalog_for(&config, &snap, None).unwrap();
+
+        for suffix in ["bad-wal", "bad-shm", "bad-journal"] {
+            let p = root.join(suffix);
+            fs::copy(&snap, &p).unwrap();
+            assert_eq!(
+                restore_catalog_snapshot(&config, &p, None)
+                    .unwrap_err()
+                    .code,
+                "invalid_snapshot"
+            );
+        }
+        assert_eq!(
+            restore_catalog_snapshot(&config, &root.join("does-not-exist.sqlite3"), None)
+                .unwrap_err()
+                .code,
+            "invalid_snapshot"
+        );
+        let dir_snap = root.join("dir-snap");
+        fs::create_dir_all(&dir_snap).unwrap();
+        assert_eq!(
+            restore_catalog_snapshot(&config, &dir_snap, None)
+                .unwrap_err()
+                .code,
+            "invalid_snapshot"
+        );
+        let inside_stage = config.stage_dir().join("inside.sqlite3");
+        fs::create_dir_all(config.stage_dir()).unwrap();
+        fs::copy(&snap, &inside_stage).unwrap();
+        assert_eq!(
+            restore_catalog_snapshot(&config, &inside_stage, None)
+                .unwrap_err()
+                .code,
+            "overlapping_vault_paths"
+        );
+
+        // Removing the catalog directory exercises catalog_dir_exists == false creation on restore.
+        fs::remove_dir_all(&config.catalog_path).unwrap();
+        let restored = restore_catalog_snapshot(&config, &snap, Some(&backup.sha256)).unwrap();
+        assert_eq!(restored.sha256, backup.sha256);
+        assert!(config.catalog_path.join("catalog.sqlite3").is_file());
     }
 }
 

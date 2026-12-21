@@ -1270,3 +1270,46 @@ fn fallback_tokenizer_body_waits_for_a_complete_shard_set() {
         );
     }
 }
+
+#[test]
+fn weight_index_and_tokenizer_streaming_checks_cover_valid_and_malformed_shapes() {
+    let valid = br#"{"metadata":{"total_size":42},"weight_map":{"a":"m1.safetensors","b":"m2.safetensors"}}"#;
+    let shards = super::parse_weight_index_shards(valid).unwrap().unwrap();
+    assert_eq!(
+        shards.into_iter().collect::<Vec<_>>(),
+        vec!["m1.safetensors".to_owned(), "m2.safetensors".to_owned()]
+    );
+
+    for non_map in [
+        br#"{}"#.as_slice(),
+        br#"[]"#,
+        br#"{"weight_map":null}"#,
+        br#"{"weight_map":[]}"#,
+        br#"{"weight_map":{"a":123}}"#,
+    ] {
+        assert_eq!(super::parse_weight_index_shards(non_map).unwrap(), None);
+    }
+
+    for malformed in [br#"{"weight_map":{"a":3"#.as_slice(), br#"{not json"#] {
+        assert_eq!(
+            super::parse_weight_index_shards(malformed)
+                .unwrap_err()
+                .code,
+            "invalid_layout"
+        );
+    }
+
+    assert!(super::tokenizer_json_has_model_object(
+        br#"{"added_tokens":[1,2],"model":{"type":"BPE"}}"#
+    ));
+    for bad in [
+        br#"{}"#.as_slice(),
+        br#"[]"#,
+        br#"{"model":[]}"#,
+        br#"{"model":"BPE"}"#,
+        br#"{"model":{"x":1},"model":{"x":2}}"#,
+        br#"{bad"#,
+    ] {
+        assert!(!super::tokenizer_json_has_model_object(bad));
+    }
+}

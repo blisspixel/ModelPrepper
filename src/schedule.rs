@@ -1366,7 +1366,8 @@ fn parse_host_status(
                 let err = output.stderr.to_ascii_lowercase();
                 let not_found = err.contains("could not find service")
                     || err.contains("no such process")
-                    || err.contains("cannot find");
+                    || err.contains("cannot find")
+                    || err.contains("not found");
                 if !not_found {
                     return (false, None, None, None, false, false);
                 }
@@ -2807,5 +2808,101 @@ mod tests {
         );
         assert_eq!(fail_bootstrap.calls.len(), 3);
         assert_eq!(fail_bootstrap.calls[2][1], "bootstrap");
+    }
+
+    #[test]
+    fn host_status_and_timestamp_guards_distinguish_absent_from_permission_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+
+        // Systemd working directory rejects trailing whitespace and trailing backslash.
+        assert_eq!(
+            systemd(&["/bin/true".into()], "/tmp/work ", &root, Frequency::Daily)
+                .unwrap_err()
+                .code,
+            "schedule_unreadable"
+        );
+        assert_eq!(
+            systemd(&["/bin/true".into()], r"C:\work\", &root, Frequency::Daily)
+                .unwrap_err()
+                .code,
+            "schedule_unreadable"
+        );
+
+        // Task Scheduler Hourly and SixHours include P1D repetition duration.
+        for freq in [Frequency::Hourly, Frequency::SixHours] {
+            let mut planned = plan(Host::TaskScheduler, &root);
+            planned.frequency = freq;
+            let report = preview(&planned).unwrap();
+            assert!(report.files[0].body.contains("<Duration>P1D</Duration>"));
+        }
+
+        // Launchd and TaskScheduler status classify permission errors as unverified and missing as absent/paused.
+        let mut launchd_plan = plan(Host::Launchd, &root);
+        let mut perm_mock = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "Operation not permitted".into(),
+            },
+            fail_run: true,
+        };
+        assert_eq!(
+            status(&launchd_plan, &mut perm_mock).unwrap().state,
+            "unverified"
+        );
+        assert_eq!(
+            remove(Host::Launchd, &launchd_plan.unit_dir, 501, &mut perm_mock)
+                .unwrap()
+                .action,
+            "absent"
+        );
+
+        let shown = preview(&launchd_plan).unwrap();
+        let mut ok = Record {
+            calls: Vec::new(),
+            fail_at: None,
+        };
+        install(&launchd_plan, &shown.preview, &mut ok).unwrap();
+        assert_eq!(
+            remove(Host::Launchd, &launchd_plan.unit_dir, 501, &mut perm_mock)
+                .unwrap_err()
+                .code,
+            "schedule_remove_failed"
+        );
+        let mut launchd_unloaded = QueryMock {
+            calls: Vec::new(),
+            query_output: QueryOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "Could not find service \"com.modelprepper.vault\"".into(),
+            },
+            fail_run: false,
+        };
+        assert_eq!(
+            status(&launchd_plan, &mut launchd_unloaded).unwrap().state,
+            "paused"
+        );
+
+        launchd_plan.unit_dir = root.join("empty-units");
+        let mut win_plan = plan(Host::TaskScheduler, &root);
+        win_plan.unit_dir = root.join("empty-win-units");
+        assert_eq!(
+            status(&win_plan, &mut perm_mock).unwrap().state,
+            "unverified"
+        );
+
+        // Timestamp sanitization filters Task Scheduler sentinel and empty values.
+        assert_eq!(non_empty_timestamp("11/30/1999 00:00:00"), None);
+        assert_eq!(non_empty_timestamp("not yet"), None);
+        assert_eq!(non_empty_timestamp("none"), None);
+        assert_eq!(non_empty_timestamp("0"), None);
+        assert_eq!(non_empty_timestamp("N/A"), None);
+        assert_eq!(non_empty_timestamp(""), None);
+        assert_eq!(
+            non_empty_timestamp("2026-12-21T00:05:00Z").as_deref(),
+            Some("2026-12-21T00:05:00Z")
+        );
     }
 }

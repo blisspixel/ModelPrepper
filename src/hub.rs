@@ -769,248 +769,62 @@ fn supported_layout(http: &Http, base: &str, inventory: &Inventory) -> Result<La
 /// Returns `Ok(None)` when the JSON has a valid structure but `weight_map` is not an
 /// object mapping keys to strings.
 fn parse_weight_index_shards(bytes: &[u8]) -> Result<Option<BTreeSet<String>>> {
-    struct StringOrInvalid(Option<String>);
-    impl<'de> Deserialize<'de> for StringOrInvalid {
+    struct ShardMap(BTreeSet<String>);
+    impl<'de> Deserialize<'de> for ShardMap {
         fn deserialize<D: serde::Deserializer<'de>>(
             deserializer: D,
         ) -> std::result::Result<Self, D::Error> {
             struct V;
             impl<'de> serde::de::Visitor<'de> for V {
-                type Value = StringOrInvalid;
+                type Value = ShardMap;
                 fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    f.write_str("any JSON value")
-                }
-                fn visit_str<E: serde::de::Error>(
-                    self,
-                    v: &str,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(StringOrInvalid(Some(v.to_owned())))
-                }
-                fn visit_string<E: serde::de::Error>(
-                    self,
-                    v: String,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(StringOrInvalid(Some(v)))
-                }
-                fn visit_bool<E: serde::de::Error>(
-                    self,
-                    _: bool,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(StringOrInvalid(None))
-                }
-                fn visit_i64<E: serde::de::Error>(
-                    self,
-                    _: i64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(StringOrInvalid(None))
-                }
-                fn visit_u64<E: serde::de::Error>(
-                    self,
-                    _: u64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(StringOrInvalid(None))
-                }
-                fn visit_f64<E: serde::de::Error>(
-                    self,
-                    _: f64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(StringOrInvalid(None))
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                    Ok(StringOrInvalid(None))
-                }
-                fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                    Ok(StringOrInvalid(None))
-                }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                    self,
-                    mut seq: A,
-                ) -> std::result::Result<Self::Value, A::Error> {
-                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-                    Ok(StringOrInvalid(None))
+                    f.write_str("a map of tensor names to shard filenames")
                 }
                 fn visit_map<A: serde::de::MapAccess<'de>>(
                     self,
                     mut map: A,
                 ) -> std::result::Result<Self::Value, A::Error> {
-                    while map
-                        .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
-                        .is_some()
-                    {}
-                    Ok(StringOrInvalid(None))
-                }
-            }
-            deserializer.deserialize_any(V)
-        }
-    }
-
-    struct WeightMapOrInvalid(Option<BTreeSet<String>>);
-    impl<'de> Deserialize<'de> for WeightMapOrInvalid {
-        fn deserialize<D: serde::de::Deserializer<'de>>(
-            deserializer: D,
-        ) -> std::result::Result<Self, D::Error> {
-            struct V;
-            impl<'de> serde::de::Visitor<'de> for V {
-                type Value = WeightMapOrInvalid;
-                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    f.write_str("any JSON value")
-                }
-                fn visit_map<A: serde::de::MapAccess<'de>>(
-                    self,
-                    mut map: A,
-                ) -> std::result::Result<Self::Value, A::Error> {
-                    let mut shards = Some(BTreeSet::new());
-                    while let Some((_k, val)) =
-                        map.next_entry::<serde::de::IgnoredAny, StringOrInvalid>()?
-                    {
-                        match (val.0, &mut shards) {
-                            (Some(s), Some(set)) => {
-                                set.insert(s);
-                            }
-                            _ => shards = None,
-                        }
+                    let mut shards = BTreeSet::new();
+                    while let Some((_k, v)) = map.next_entry::<serde::de::IgnoredAny, String>()? {
+                        shards.insert(v);
                     }
-                    Ok(WeightMapOrInvalid(shards))
-                }
-                fn visit_bool<E: serde::de::Error>(
-                    self,
-                    _: bool,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(WeightMapOrInvalid(None))
-                }
-                fn visit_i64<E: serde::de::Error>(
-                    self,
-                    _: i64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(WeightMapOrInvalid(None))
-                }
-                fn visit_u64<E: serde::de::Error>(
-                    self,
-                    _: u64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(WeightMapOrInvalid(None))
-                }
-                fn visit_f64<E: serde::de::Error>(
-                    self,
-                    _: f64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(WeightMapOrInvalid(None))
-                }
-                fn visit_str<E: serde::de::Error>(
-                    self,
-                    _: &str,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(WeightMapOrInvalid(None))
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                    Ok(WeightMapOrInvalid(None))
-                }
-                fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                    Ok(WeightMapOrInvalid(None))
-                }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                    self,
-                    mut seq: A,
-                ) -> std::result::Result<Self::Value, A::Error> {
-                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-                    Ok(WeightMapOrInvalid(None))
+                    Ok(ShardMap(shards))
                 }
             }
-            deserializer.deserialize_any(V)
+            deserializer.deserialize_map(V)
         }
     }
 
-    struct Root(Option<BTreeSet<String>>);
-    impl<'de> Deserialize<'de> for Root {
-        fn deserialize<D: serde::de::Deserializer<'de>>(
-            deserializer: D,
-        ) -> std::result::Result<Self, D::Error> {
-            struct V;
-            impl<'de> serde::de::Visitor<'de> for V {
-                type Value = Root;
-                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    f.write_str("JSON value")
-                }
-                fn visit_map<A: serde::de::MapAccess<'de>>(
-                    self,
-                    mut map: A,
-                ) -> std::result::Result<Self::Value, A::Error> {
-                    let mut result = None;
-                    while let Some(key) = map.next_key::<String>()? {
-                        if key == "weight_map" {
-                            result = map.next_value::<WeightMapOrInvalid>()?.0;
-                        } else {
-                            map.next_value::<serde::de::IgnoredAny>()?;
-                        }
-                    }
-                    Ok(Root(result))
-                }
-                fn visit_bool<E: serde::de::Error>(
-                    self,
-                    _: bool,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(None))
-                }
-                fn visit_i64<E: serde::de::Error>(
-                    self,
-                    _: i64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(None))
-                }
-                fn visit_u64<E: serde::de::Error>(
-                    self,
-                    _: u64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(None))
-                }
-                fn visit_f64<E: serde::de::Error>(
-                    self,
-                    _: f64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(None))
-                }
-                fn visit_str<E: serde::de::Error>(
-                    self,
-                    _: &str,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(None))
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(None))
-                }
-                fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(None))
-                }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                    self,
-                    mut seq: A,
-                ) -> std::result::Result<Self::Value, A::Error> {
-                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-                    Ok(Root(None))
-                }
-            }
-            deserializer.deserialize_any(V)
-        }
+    #[derive(Deserialize)]
+    struct Root {
+        #[serde(default)]
+        weight_map: Option<ShardMap>,
     }
 
-    let root: Root = serde_json::from_slice(bytes)
-        .map_err(|_| Error::new("invalid_layout", "weight index is invalid JSON"))?;
-    Ok(root.0)
+    match serde_json::from_slice::<Root>(bytes) {
+        Ok(root) => Ok(root.weight_map.map(|map| map.0)),
+        Err(error) if error.is_data() => {
+            serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
+                .map_err(|_| Error::new("invalid_layout", "weight index is invalid JSON"))?;
+            Ok(None)
+        }
+        Err(_) => Err(Error::new("invalid_layout", "weight index is invalid JSON")),
+    }
 }
 
 /// Check that `tokenizer.json` parses as a JSON object whose `"model"` value is an object,
 /// skipping all vocabulary arrays without DOM allocation.
 fn tokenizer_json_has_model_object(bytes: &[u8]) -> bool {
-    struct IsObject(bool);
-    impl<'de> Deserialize<'de> for IsObject {
-        fn deserialize<D: serde::de::Deserializer<'de>>(
+    struct ModelObject;
+    impl<'de> Deserialize<'de> for ModelObject {
+        fn deserialize<D: serde::Deserializer<'de>>(
             deserializer: D,
         ) -> std::result::Result<Self, D::Error> {
             struct V;
             impl<'de> serde::de::Visitor<'de> for V {
-                type Value = IsObject;
+                type Value = ModelObject;
                 fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    f.write_str("JSON value")
+                    f.write_str("a JSON object")
                 }
                 fn visit_map<A: serde::de::MapAccess<'de>>(
                     self,
@@ -1020,130 +834,20 @@ fn tokenizer_json_has_model_object(bytes: &[u8]) -> bool {
                         .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
                         .is_some()
                     {}
-                    Ok(IsObject(true))
-                }
-                fn visit_bool<E: serde::de::Error>(
-                    self,
-                    _: bool,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(IsObject(false))
-                }
-                fn visit_i64<E: serde::de::Error>(
-                    self,
-                    _: i64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(IsObject(false))
-                }
-                fn visit_u64<E: serde::de::Error>(
-                    self,
-                    _: u64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(IsObject(false))
-                }
-                fn visit_f64<E: serde::de::Error>(
-                    self,
-                    _: f64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(IsObject(false))
-                }
-                fn visit_str<E: serde::de::Error>(
-                    self,
-                    _: &str,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(IsObject(false))
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                    Ok(IsObject(false))
-                }
-                fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                    Ok(IsObject(false))
-                }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                    self,
-                    mut seq: A,
-                ) -> std::result::Result<Self::Value, A::Error> {
-                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-                    Ok(IsObject(false))
+                    Ok(ModelObject)
                 }
             }
-            deserializer.deserialize_any(V)
+            deserializer.deserialize_map(V)
         }
     }
 
-    struct Root(bool);
-    impl<'de> Deserialize<'de> for Root {
-        fn deserialize<D: serde::de::Deserializer<'de>>(
-            deserializer: D,
-        ) -> std::result::Result<Self, D::Error> {
-            struct V;
-            impl<'de> serde::de::Visitor<'de> for V {
-                type Value = Root;
-                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    f.write_str("JSON value")
-                }
-                fn visit_map<A: serde::de::MapAccess<'de>>(
-                    self,
-                    mut map: A,
-                ) -> std::result::Result<Self::Value, A::Error> {
-                    let mut ok = false;
-                    while let Some(key) = map.next_key::<String>()? {
-                        if key == "model" {
-                            ok = map.next_value::<IsObject>()?.0;
-                        } else {
-                            map.next_value::<serde::de::IgnoredAny>()?;
-                        }
-                    }
-                    Ok(Root(ok))
-                }
-                fn visit_bool<E: serde::de::Error>(
-                    self,
-                    _: bool,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(false))
-                }
-                fn visit_i64<E: serde::de::Error>(
-                    self,
-                    _: i64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(false))
-                }
-                fn visit_u64<E: serde::de::Error>(
-                    self,
-                    _: u64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(false))
-                }
-                fn visit_f64<E: serde::de::Error>(
-                    self,
-                    _: f64,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(false))
-                }
-                fn visit_str<E: serde::de::Error>(
-                    self,
-                    _: &str,
-                ) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(false))
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(false))
-                }
-                fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                    Ok(Root(false))
-                }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                    self,
-                    mut seq: A,
-                ) -> std::result::Result<Self::Value, A::Error> {
-                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-                    Ok(Root(false))
-                }
-            }
-            deserializer.deserialize_any(V)
-        }
+    #[derive(Deserialize)]
+    struct Root {
+        #[serde(rename = "model")]
+        _model: ModelObject,
     }
 
-    serde_json::from_slice::<Root>(bytes).is_ok_and(|root| root.0)
+    serde_json::from_slice::<Root>(bytes).is_ok()
 }
 
 #[cfg(test)]

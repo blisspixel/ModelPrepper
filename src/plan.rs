@@ -1366,4 +1366,34 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn quantization_and_split_parts_classify_gguf_variants() {
+        for (path, expected) in [
+            ("model-UD-Q4_K_XL.gguf", "UD-Q4_K_XL"),
+            ("model-ptq4_0.gguf", "ptq4_0"),
+            ("model-pq2_1.gguf", "pq2_1"),
+            ("model-ptq4x.gguf", "unlabeled"),
+            ("model-bf16.gguf", "bf16"),
+            ("model-fp16.gguf", "fp16"),
+            ("model-fp32.gguf", "fp32"),
+            ("model-f16.gguf", "f16"),
+            ("model-f32.gguf", "f32"),
+            ("model-q4_.gguf", "q4"),
+            ("sub/shard-Q8_0-00001-of-00002.gguf", "Q8_0"),
+            ("shard-q4_k-00000-of-00002.gguf", "q4_k"),
+            ("plain.gguf", "unlabeled"),
+        ] {
+            assert_eq!(quantization_label(path), expected, "path {path}");
+        }
+        let dir_split = split_parts("sub/model-00001-of-00002.gguf").unwrap();
+        assert_eq!(dir_split.prefix, "sub/model");
+        assert_eq!(dir_split.index, 1);
+        assert_eq!(dir_split.count, 2);
+        assert!(split_parts("-00001-of-00002.gguf").is_none());
+        assert!(split_parts("model-00000-of-00002.gguf").is_none());
+        assert!(split_parts("model-00003-of-00002.gguf").is_none());
+        assert!(split_parts("model-abc-of-00002.gguf").is_none());
+        assert!(split_parts("model-00001-of-abc.gguf").is_none());
+    }
 }

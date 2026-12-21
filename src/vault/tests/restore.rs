@@ -2555,6 +2555,172 @@ fn restore_tools_rejects_linked_source_after_preview() {
 }
 
 #[test]
+fn replica_prechecks_bundle_helpers_and_scan_classify_anomalies() {
+    let (dir, config, stage) = setup();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let proposal = seal(&config, &stage);
+    let plan = &proposal.plan_id;
+
+    // Missing plan_id and same-volume replication fail closed before copying.
+    assert_eq!(
+        replica(&config, &"0".repeat(64), "backup")
+            .unwrap_err()
+            .code,
+        "revision_not_sealed"
+    );
+    assert_eq!(
+        replica(&config, plan, "primary").unwrap_err().code,
+        "replica_same_volume"
+    );
+
+    // Mismatched ReplicaExpectation fails with replica_changed.
+    let st = status(&config).unwrap();
+    let p_id = st
+        .volumes
+        .iter()
+        .find(|v| v.label == "primary")
+        .unwrap()
+        .volume_id
+        .as_str();
+    let b_id = st
+        .volumes
+        .iter()
+        .find(|v| v.label == "backup")
+        .unwrap()
+        .volume_id
+        .as_str();
+    assert_eq!(
+        replica_for_with_progress(
+            &config,
+            plan,
+            "backup",
+            ReplicaExpectation {
+                vault_id: "wrong-vault",
+                source_volume_id: p_id,
+                destination_volume_id: b_id,
+            },
+            |_, _| true,
+        )
+        .unwrap_err()
+        .code,
+        "replica_changed"
+    );
+
+    // Stop BeforeCatalog, protect the plan, then run replica again to hit existing-destination verification + sidecar write.
+    assert_eq!(
+        replica_with(
+            &config,
+            plan,
+            "backup",
+            None,
+            Some(ReplicaStop::BeforeCatalog),
+            |_, _| true,
+        )
+        .unwrap_err()
+        .code,
+        "replica_interrupted"
+    );
+    crate::vault::protect::protect_plan(&config, plan, Some("pin")).unwrap();
+    let copied = replica_for_with_progress(
+        &config,
+        plan,
+        "backup",
+        ReplicaExpectation {
+            vault_id: &st.vault_id,
+            source_volume_id: p_id,
+            destination_volume_id: b_id,
+        },
+        |_, _| true,
+    )
+    .unwrap();
+    assert!(
+        Path::new(&copied.path)
+            .join(".modelprepper-protected.json")
+            .is_file()
+    );
+
+    // Tampered existing replica bundle triggers conflict on replica retry, and scan/helper checks work offline.
+    let backup_bundle = sealed_bundle_file(&config.volumes[1].path, REVISION);
+    rewrite_bundle(&backup_bundle, |doc| {
+        doc["bundle_id"] = serde_json::json!("f".repeat(64));
+    });
+    let mut compat_a =
+        serde_json::json!({"files": [{"path": "a", "sha256": "11", "sha512": "22"}]});
+    let compat_b = serde_json::json!({"files": [{"path": "a", "sha256": "11"}]});
+    assert!(super::bundle_bytes_compatible(
+        &serde_json::to_vec(&compat_a).unwrap(),
+        &serde_json::to_vec(&compat_b).unwrap(),
+    ));
+    compat_a["files"] = serde_json::json!([]);
+    assert!(!super::bundle_bytes_compatible(
+        &serde_json::to_vec(&compat_a).unwrap(),
+        &serde_json::to_vec(&compat_b).unwrap(),
+    ));
+    assert!(!super::bundle_bytes_compatible(b"{", b"{}"));
+
+    // sealed_status, directory_exists, load_custody, is_tool_kit, and rebuild anomaly detection.
+    let scratch = root.join("restore-helpers");
+    fs::create_dir_all(&scratch).unwrap();
+    let sample_bytes = b"payload";
+    fs::write(scratch.join("bad.bin"), b"corrupt").unwrap();
+    let mf = |p: &str| super::ManifestFile {
+        path: p.into(),
+        sha256: digest(sample_bytes),
+        size_bytes: sample_bytes.len() as u64,
+    };
+    assert_eq!(
+        super::sealed_status(&scratch, &mf("../bad"), None),
+        "mismatch"
+    );
+    assert_eq!(
+        super::sealed_status(&scratch, &mf("absent.bin"), None),
+        "missing"
+    );
+    assert_eq!(
+        super::sealed_status(&scratch, &mf("bad.bin"), None),
+        "mismatch"
+    );
+    assert!(super::directory_exists(&scratch).unwrap());
+    assert!(!super::directory_exists(&scratch.join("nope")).unwrap());
+    let fpath = scratch.join("file.txt");
+    fs::write(&fpath, b"x").unwrap();
+    assert_eq!(
+        super::directory_exists(&fpath).unwrap_err().code,
+        "unsafe_path"
+    );
+
+    let catalog = crate::vault::open_catalog(&config, false).unwrap();
+    assert!(
+        super::load_custody(&catalog, &"0".repeat(64))
+            .unwrap()
+            .is_none()
+    );
+    let sealed_row = super::load_custody(&catalog, plan).unwrap().unwrap();
+    assert!(!super::is_tool_kit(&sealed_row).unwrap());
+    drop(catalog);
+
+    // Rebuild flags unbundled 40-hex revision directories and non-file modelprepper-bundle.json entries.
+    fs::create_dir_all(
+        config.volumes[1]
+            .path
+            .join("preserved/example/unbundled")
+            .join(REVISION),
+    )
+    .unwrap();
+    fs::create_dir_all(
+        config.volumes[1]
+            .path
+            .join("preserved/example/dir-bundle")
+            .join(REVISION)
+            .join("modelprepper-bundle.json"),
+    )
+    .unwrap();
+    let rebuilt = rebuild(&config).unwrap();
+    assert!(!rebuilt.unbundled_directories.is_empty());
+    assert!(!rebuilt.damaged.is_empty());
+}
+
+#[test]
 fn file_checkpoints_cancel_without_publishing_and_resume_verified_staging() {
     let (_dir, config, stage) = setup();
     let proposal = seal(&config, &stage);
@@ -2599,8 +2765,9 @@ fn file_checkpoints_cancel_without_publishing_and_resume_verified_staging() {
 #[test]
 fn missing_bundle_fails_verify_and_coexisting_legacy_and_selection_rebuild_together() {
     let (dir, config, stage) = setup();
+    let temp_root = fs::canonicalize(dir.path()).unwrap();
     // Publish a legacy baseline bundle under the repo + revision root first.
-    let baseline_src = dir.path().join("legacy-src");
+    let baseline_src = temp_root.join("legacy-src");
     fs::create_dir(&baseline_src).unwrap();
     fs::write(baseline_src.join("legacy.bin"), b"legacy-payload").unwrap();
     let base =
@@ -2644,7 +2811,18 @@ fn missing_bundle_fails_verify_and_coexisting_legacy_and_selection_rebuild_toget
 
 #[test]
 fn sidecar_reservation_blocks_payload_collision() {
-    let err = crate::vault::seal::check_bundle_paths([".modelprepper-protected.json"].into_iter())
-        .unwrap_err();
-    assert_eq!(err.code, "destination_conflict");
+    for reserved in [
+        ".modelprepper-protected.json",
+        ".MODELPREPPER-PROTECTED.JSON",
+        ".modelprepper-protected.tmp-1",
+        "0123456789abcdef/.modelprepper-protected.json",
+        "0123456789ABCDEF/MODELPREPPER-BUNDLE.JSON",
+        "0123456789abcdef/.modelprepper-protected.tmp-abc",
+    ] {
+        let err = crate::vault::seal::check_bundle_paths([reserved].into_iter()).unwrap_err();
+        assert_eq!(err.code, "destination_conflict", "{reserved}");
+    }
+    assert!(
+        crate::vault::seal::check_bundle_paths(["subdir/model.safetensors"].into_iter()).is_ok()
+    );
 }
