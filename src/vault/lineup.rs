@@ -176,7 +176,7 @@ pub(crate) fn preview(
         if model.role == "community" && !community {
             continue;
         }
-        let fits = target.map(|n| n >= model.memory_gb * 1_000_000_000);
+        let fits = target.map(|n| n >= model.memory_gb.saturating_mul(1_000_000_000));
         let recorded = status.preserved.iter().any(|p| {
             p.repo_id.eq_ignore_ascii_case(&model.repo) && p.resolved_revision == model.revision
         });
@@ -184,7 +184,7 @@ pub(crate) fn preview(
             review_args: model.args(),
             plan_id: None,
             blockers: vec![],
-            bytes: model.estimate_mb * 1_000_000,
+            bytes: model.estimate_mb.saturating_mul(1_000_000),
             model,
             disposition: "needs_review",
             included: false,
@@ -212,47 +212,66 @@ pub(crate) fn preview(
         .map_err(db)?;
     let mut rows = statement.query([]).map_err(db)?;
     while let Some(row) = rows.next().map_err(db)? {
-        let repo: String = row.get(1).map_err(db)?;
-        let revision: String = row.get(2).map_err(db)?;
-        let Some(pick) = entries
-            .iter_mut()
-            .find(|e| e.model.repo.eq_ignore_ascii_case(&repo) && e.model.revision == revision)
-        else {
+        let Some(repo) = row.get::<_, Option<String>>(1).map_err(db)? else {
             continue;
         };
-        if matches!(pick.disposition, "revision_recorded" | "declined") {
+        let Some(revision) = row.get::<_, Option<String>>(2).map_err(db)? else {
+            continue;
+        };
+        if !entries.iter().any(|e| {
+            e.model.repo.eq_ignore_ascii_case(&repo)
+                && e.model.revision == revision
+                && !matches!(e.disposition, "revision_recorded" | "declined")
+        }) {
             continue;
         }
         let p = review::load(&catalog, &config, &row.get::<_, String>(0).map_err(db)?)?;
-        if p.review.selection.iter().ne(pick.model.file.iter()) {
-            continue;
-        }
-        if p.decision == Decision::Rejected {
-            pick.disposition = "declined";
-            pick.plan_id = Some(p.plan_id);
+        for pick in entries.iter_mut().filter(|e| {
+            let profile_matches = match (e.model.file.is_some(), p.review.files_profile.as_deref())
+            {
+                (true, Some("selected-gguf-v1")) => true,
+                (true, _) => false,
+                (false, None | Some("publisher-safetensors-v1")) => true,
+                (false, Some(_)) => false,
+            };
+            e.model.repo.eq_ignore_ascii_case(&repo)
+                && e.model.revision == revision
+                && profile_matches
+                && !matches!(e.disposition, "revision_recorded" | "declined")
+                && p.review.selection.iter().eq(e.model.file.iter())
+        }) {
+            if pick.plan_id.is_some() || p.review.volume_label != *label {
+                continue;
+            }
+            if p.decision == Decision::Rejected {
+                pick.disposition = "declined";
+                pick.plan_id = Some(p.plan_id.clone());
+                pick.bytes = p.review.payload_bytes;
+                pick.blockers.clear();
+                continue;
+            }
+            if !p.policy_current {
+                continue;
+            }
+            pick.plan_id = Some(p.plan_id.clone());
             pick.bytes = p.review.payload_bytes;
-            pick.blockers.clear();
-            continue;
+            pick.model.largest_file_bytes =
+                p.review.selected_files.iter().map(|f| f.size_bytes).max();
+            pick.blockers = p
+                .review
+                .blockers
+                .iter()
+                .copied()
+                .filter(|b| *b != Blocker::TransferBackendUnqualified)
+                .collect();
+            pick.disposition = if !pick.blockers.is_empty() {
+                "blocked"
+            } else if p.decision == Decision::Approved {
+                "previously_approved"
+            } else {
+                "review_saved"
+            };
         }
-        if pick.plan_id.is_some() || !p.policy_current || p.review.volume_label != *label {
-            continue;
-        }
-        pick.plan_id = Some(p.plan_id);
-        pick.bytes = p.review.payload_bytes;
-        pick.model.largest_file_bytes = p.review.selected_files.iter().map(|f| f.size_bytes).max();
-        pick.blockers = p
-            .review
-            .blockers
-            .into_iter()
-            .filter(|b| *b != Blocker::TransferBackendUnqualified)
-            .collect();
-        pick.disposition = if !pick.blockers.is_empty() {
-            "blocked"
-        } else if p.decision == Decision::Approved {
-            "previously_approved"
-        } else {
-            "review_saved"
-        };
     }
     for pick in &mut entries {
         if matches!(

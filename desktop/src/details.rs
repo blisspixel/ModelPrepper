@@ -4,7 +4,8 @@ use crate::{
     style::{action, bytes, card, colors, note, row, section, title, warning},
 };
 use eframe::egui::{
-    Button, CollapsingHeader, Color32, Label, RichText, ScrollArea, TextWrapMode, Ui,
+    Button, CollapsingHeader, Color32, Label, RichText, Role, ScrollArea, Stroke, StrokeKind,
+    TextWrapMode, Ui, WidgetInfo,
 };
 use modelprepper::{
     inventory::EvidenceStatus,
@@ -28,11 +29,19 @@ pub(super) fn pages<T>(ui: &mut Ui, name: &str, items: &[T], mut render: impl Fn
         .min(last);
     if last > 0 {
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(page > 0, Button::new("Previous")).clicked() {
+            let prev = ui.add_enabled(page > 0, Button::new("Previous"));
+            prev.widget_info(|| {
+                WidgetInfo::labeled(Role::Button, page > 0, format!("Previous: {name}"))
+            });
+            if prev.clicked() {
                 page -= 1;
             }
             ui.label(format!("Page {} of {}", page + 1, last + 1));
-            if ui.add_enabled(page < last, Button::new("Next")).clicked() {
+            let next = ui.add_enabled(page < last, Button::new("Next"));
+            next.widget_info(|| {
+                WidgetInfo::labeled(Role::Button, page < last, format!("Next: {name}"))
+            });
+            if next.clicked() {
                 page += 1;
             }
         });
@@ -395,12 +404,24 @@ pub fn confirm(ui: &mut Ui, p: &Reviewed, op: Operation) -> bool {
     }
     ui.push_id(("confirm", &p.plan_id, button), |ui| {
         if op == Operation::Reject {
-            ui.add(
+            let response = ui.add(
                 Button::new(RichText::new(button).strong().color(Color32::WHITE))
+                    .wrap()
                     .fill(Color32::from_rgb(151, 44, 44))
                     .corner_radius(7),
-            )
-            .clicked()
+            );
+            if response.gained_focus() {
+                response.scroll_to_me(Some(eframe::egui::Align::Center));
+            }
+            if response.has_focus() || response.hovered() {
+                ui.painter().rect_stroke(
+                    response.rect.expand(2.),
+                    8,
+                    Stroke::new(2., colors(ui).focus),
+                    StrokeKind::Outside,
+                );
+            }
+            response.clicked()
         } else {
             action(ui, button)
         }
@@ -477,6 +498,9 @@ pub(super) fn verified(
                 });
             });
         });
+    }
+    if ui.button("Back to library").clicked() {
+        *submit = Some(Job::Open);
     }
 }
 

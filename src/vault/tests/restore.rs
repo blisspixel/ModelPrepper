@@ -2595,3 +2595,56 @@ fn file_checkpoints_cancel_without_publishing_and_resume_verified_staging() {
     );
     assert_eq!(count(&config, "SELECT COUNT(*) FROM replicas"), 1);
 }
+
+#[test]
+fn missing_bundle_fails_verify_and_coexisting_legacy_and_selection_rebuild_together() {
+    let (dir, config, stage) = setup();
+    // Publish a legacy baseline bundle under the repo + revision root first.
+    let baseline_src = dir.path().join("legacy-src");
+    fs::create_dir(&baseline_src).unwrap();
+    fs::write(baseline_src.join("legacy.bin"), b"legacy-payload").unwrap();
+    let base =
+        import_baseline(&config, &baseline_src, "example/model", REVISION, "primary").unwrap();
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 1);
+
+    // Seal a nested 16-hex selection bundle under the same repo + revision parent directory.
+    let proposal = seal(&config, &stage);
+    let plan = &proposal.plan_id;
+    assert_ne!(base.plan_id, *plan);
+    let verified = verify_sealed(&config, plan).unwrap();
+    let bundle_path = verified
+        .bundle_path
+        .unwrap()
+        .join(crate::vault::seal::BUNDLE_NAME);
+    assert!(bundle_path.is_file());
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 2);
+
+    // Rebuilding discovers BOTH the legacy root bundle AND the nested 16-hex selection bundle.
+    fs::remove_dir_all(&config.catalog_path).unwrap();
+    let rebuilt = rebuild(&config).unwrap();
+    assert_eq!(rebuilt.status, "rebuilt");
+    assert_eq!(rebuilt.custody_count, 2);
+
+    // Deleting modelprepper-bundle.json on a replica causes replica verify_sealed to fail.
+    replica(&config, plan, "backup").unwrap();
+    let rep_verified = verify_sealed_on_volume(&config, plan, Some("backup")).unwrap();
+    fs::remove_file(
+        rep_verified
+            .bundle_path
+            .unwrap()
+            .join(crate::vault::seal::BUNDLE_NAME),
+    )
+    .unwrap();
+    assert!(verify_sealed_on_volume(&config, plan, Some("backup")).is_err());
+
+    // Deleting the primary bundle clears bundle_path and flags unbundled on rebuild.
+    fs::remove_file(&bundle_path).unwrap();
+    assert!(verify_sealed(&config, plan).unwrap().bundle_path.is_none());
+}
+
+#[test]
+fn sidecar_reservation_blocks_payload_collision() {
+    let err = crate::vault::seal::check_bundle_paths([".modelprepper-protected.json"].into_iter())
+        .unwrap_err();
+    assert_eq!(err.code, "destination_conflict");
+}

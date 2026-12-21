@@ -52,7 +52,7 @@ fn request(ui: &mut Ui, plan: &str, volume: &str, bundle: &Path, submit: &mut Op
         ui,
         "Check the file layout and hash embedded chat templates offline. This reads up to 16 GGUF files without running the model.",
     );
-    ui.label("Reference template SHA-256 (optional)");
+    let label = ui.label("Reference template SHA-256 (optional)").id;
     note(
         ui,
         "Use a hash from a template you reviewed separately. Leave this blank to skip comparison.",
@@ -71,6 +71,7 @@ fn request(ui: &mut Ui, plan: &str, volume: &str, bundle: &Path, submit: &mut Op
                 .desired_width(f32::INFINITY)
                 .hint_text("64 hexadecimal characters"),
         )
+        .labelled_by(label)
         .changed()
     {
         ui.ctx().data_mut(|d| d.insert_temp(id, input.clone()));

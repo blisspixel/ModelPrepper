@@ -11,7 +11,7 @@ use crate::validation::normalize_repo;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::fs::OpenOptions;
+use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 use url::Url;
@@ -296,33 +296,147 @@ pub(crate) fn discover_at(
     })
 }
 
-/// Write a discovery snapshot to a new file (refusing to overwrite any existing file).
+/// Write a discovery snapshot to a new file atomically without following symlinks or overwriting.
 pub fn save_snapshot(path: &Path, snapshot: &DiscoverySnapshot) -> Result<()> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| Error::new("snapshot_write_failed", "snapshot path must be valid UTF-8"))?;
+    if raw.chars().any(char::is_control)
+        || raw
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "." | ".."))
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(Error::new(
+            "snapshot_write_failed",
+            "snapshot path cannot contain control characters or dot segments",
+        ));
+    }
+    let full = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| Error::new("snapshot_write_failed", e.to_string()))?
+            .join(path)
+    };
+    let leaf = full
+        .file_name()
+        .ok_or_else(|| Error::new("snapshot_write_failed", "snapshot path must name a file"))?;
+    let parent = full.parent().ok_or_else(|| {
+        Error::new(
+            "snapshot_write_failed",
+            "snapshot path has no parent directory",
+        )
+    })?;
+    for ancestor in parent.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if crate::vault::is_link_or_reparse(&meta) => {
+                return Err(Error::new(
+                    "symlink_rejected",
+                    "snapshot destination directory cannot be or have symlink or reparse-point ancestors",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(Error::new(
+                    "snapshot_write_failed",
+                    format!("cannot access {}: {error}", ancestor.display()),
+                ));
+            }
+        }
+    }
+    let parent_meta = fs::symlink_metadata(parent).map_err(|error| {
+        Error::new(
+            "snapshot_write_failed",
+            format!("cannot access {}: {error}", parent.display()),
+        )
+    })?;
+    if !parent_meta.is_dir() {
+        return Err(Error::new(
+            "snapshot_write_failed",
+            "snapshot destination parent must be a directory",
+        ));
+    }
+    let canonical_parent = parent.canonicalize().map_err(|error| {
+        Error::new(
+            "snapshot_write_failed",
+            format!("cannot resolve {}: {error}", parent.display()),
+        )
+    })?;
+    let target = canonical_parent.join(leaf);
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if crate::vault::is_link_or_reparse(&meta) => {
+            return Err(Error::new(
+                "symlink_rejected",
+                "snapshot destination file cannot be a symlink or reparse point",
+            ));
+        }
+        Ok(_) => {
+            return Err(Error::new(
+                "snapshot_write_failed",
+                format!("{} already exists", path.display()),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(Error::new(
+                "snapshot_write_failed",
+                format!("cannot inspect {}: {error}", path.display()),
+            ));
+        }
+    }
     let encoded = serde_json::to_vec_pretty(snapshot)
         .map_err(|e| Error::new("serialize_failed", e.to_string()))?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| {
-            Error::new(
-                "snapshot_write_failed",
-                format!("cannot create {}: {error}", path.display()),
-            )
-        })?;
-    file.write_all(&encoded)
-        .and_then(|()| file.write_all(b"\n"))
-        .and_then(|()| file.sync_all())
+    let mut temp = tempfile::NamedTempFile::new_in(&canonical_parent).map_err(|error| {
+        Error::new(
+            "snapshot_write_failed",
+            format!("cannot create {}: {error}", path.display()),
+        )
+    })?;
+    temp.write_all(&encoded)
+        .and_then(|()| temp.write_all(b"\n"))
+        .and_then(|()| temp.as_file().sync_all())
         .map_err(|error| {
             Error::new(
                 "snapshot_write_failed",
                 format!("cannot write {}: {error}", path.display()),
             )
-        })
+        })?;
+    temp.persist_noclobber(&target).map_err(|error| {
+        Error::new(
+            "snapshot_write_failed",
+            format!("cannot write {}: {}", path.display(), error.error),
+        )
+    })?;
+    Ok(())
 }
 
 /// Load and validate a previously saved schema-1 discovery snapshot offline.
 pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
+    let meta = fs::symlink_metadata(path).map_err(|error| {
+        Error::new(
+            "snapshot_unreadable",
+            format!("cannot read {}: {error}", path.display()),
+        )
+    })?;
+    if crate::vault::is_link_or_reparse(&meta) {
+        return Err(Error::new(
+            "symlink_rejected",
+            "discovery snapshot cannot be a symlink or reparse point",
+        ));
+    }
+    if !meta.is_file() {
+        return Err(Error::new(
+            "snapshot_unreadable",
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
     let file = std::fs::File::open(path).map_err(|error| {
         Error::new(
             "snapshot_unreadable",
@@ -344,7 +458,14 @@ pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
             format!("discovery snapshot exceeds {MAX_SNAPSHOT_BYTES} byte limit"),
         ));
     }
-    let mut snapshot: DiscoverySnapshot = serde_json::from_slice(&bytes).map_err(|error| {
+    let text = std::str::from_utf8(&bytes).map_err(|_| {
+        Error::new(
+            "invalid_discovery_snapshot",
+            "discovery snapshot must be valid UTF-8",
+        )
+    })?;
+    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut snapshot: DiscoverySnapshot = serde_json::from_str(stripped).map_err(|error| {
         Error::new(
             "invalid_discovery_snapshot",
             format!("cannot parse discovery snapshot: {error}"),
@@ -429,7 +550,7 @@ fn parse_page(bytes: &[u8]) -> Result<Vec<DiscoveryCandidate>> {
             "discovery page must be a JSON array",
         )
     })?;
-    let mut out = Vec::with_capacity(arr.len());
+    let mut out = Vec::with_capacity(arr.len().min(MAX_TOTAL_CANDIDATES));
     for entry in arr {
         let Some(obj) = entry.as_object() else {
             continue;
@@ -1044,5 +1165,37 @@ mod tests {
         assert!(!loaded.publisher_host.contains('\u{202E}'));
         assert!(!loaded.network_contact);
         assert!(!loaded.transfer_authorized);
+
+        // Symlinked destination directory, parent traversal, and BOM snapshot loading.
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let linked = dir.path().join("linked");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&linked)
+                .arg(&outside)
+                .status()
+                .unwrap();
+            assert!(status.success(), "junction creation failed");
+        }
+        assert_eq!(
+            save_snapshot(&linked.join("out.json"), &loaded)
+                .unwrap_err()
+                .code,
+            "symlink_rejected"
+        );
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        assert!(save_snapshot(&dir.path().join("../escape.json"), &loaded).is_err());
+
+        let bom_path = dir.path().join("bom-snapshot.json");
+        let raw = std::fs::read(&path).unwrap();
+        let mut with_bom = b"\xEF\xBB\xBF".to_vec();
+        with_bom.extend_from_slice(&raw);
+        std::fs::write(&bom_path, with_bom).unwrap();
+        assert_eq!(load_snapshot(&bom_path).unwrap().candidates.len(), 1);
     }
 }

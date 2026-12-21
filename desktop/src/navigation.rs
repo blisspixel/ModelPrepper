@@ -19,7 +19,7 @@ impl Desktop {
             match &self.page {
                 Page::Add => Add,
                 Page::Report(r) => match **r {
-                    Report::Settings(_) | Report::Locator(_) => Settings,
+                    Report::Settings(_) | Report::Locator(_) | Report::DesktopUpdate(_) => Settings,
                     Report::Events(_) => Events,
                     Report::Preview(_) | Report::Discovery(_) | Report::NewsInbox(_) => Add,
                     Report::List(_) | Report::Review(_) | Report::Local(_) => Reviews,
@@ -89,6 +89,7 @@ impl Desktop {
                                 revision: "main".into(),
                                 language_override: self.forms.language_override.clone(),
                                 language_unsaved: self.forms.language_unsaved,
+                                update_preview: self.forms.update_preview,
                                 ..Default::default()
                             };
                             self.navigate(Page::Start);
@@ -119,7 +120,7 @@ impl Desktop {
                 );
                 if self.in_vault {
                     ui.label(
-                        RichText::new("Shortcuts: Ctrl/Cmd+1-5, R")
+                        RichText::new("Shortcuts: Ctrl/Cmd+1-5, R, Esc")
                             .size(11.)
                             .color(colors(ui).muted),
                     );
@@ -143,6 +144,9 @@ fn nav_item(ui: &mut Ui, dest: Destination, label: &str, selected: bool) -> bool
     let c = colors(ui);
     if selected || res.hovered() {
         p.rect_filled(rect, 8, if selected { c.selected } else { c.hover });
+    }
+    if res.gained_focus() {
+        res.scroll_to_me(None);
     }
     if res.has_focus() {
         p.rect_stroke(rect, 8, Stroke::new(2., c.focus), StrokeKind::Inside);

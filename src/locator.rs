@@ -104,6 +104,24 @@ impl LocatorDigestKind {
 /// preserving exact on-disk bytes for `manifest_sha256`.
 pub fn read_manifest_file(path: &std::path::Path) -> Result<Vec<u8>> {
     use std::io::Read;
+    let meta = std::fs::symlink_metadata(path).map_err(|error| {
+        Error::new(
+            "manifest_unreadable",
+            format!("cannot read {}: {error}", path.display()),
+        )
+    })?;
+    if crate::vault::is_link_or_reparse(&meta) {
+        return Err(Error::new(
+            "symlink_rejected",
+            "recovery manifest cannot be a symlink or reparse point",
+        ));
+    }
+    if !meta.is_file() {
+        return Err(Error::new(
+            "manifest_unreadable",
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
     let file = std::fs::File::open(path).map_err(|error| {
         Error::new(
             "manifest_unreadable",

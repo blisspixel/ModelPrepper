@@ -80,10 +80,30 @@ for required in vmid cloud_image os_storage data_storage data_size ssh_key; do
 	# shellcheck disable=SC2154 # assigned by eval above
 	[ -n "$value" ] || { usage >&2; die "missing --$(printf %s "$required" | tr _ -)"; }
 done
-for number in "$vmid" "$os_size" "$data_size" "$cores" "$memory" "$cpuunits"; do
+for number in "$vmid" "$os_size" "$data_size" "$cores" "$memory" "$cpuunits" ${balloon:+"$balloon"}; do
 	case "$number" in '' | *[!0-9]*) die "not a whole number: $number" ;; esac
 done
 [ -n "$balloon" ] || balloon=$((memory / 2))
+case "$balloon" in '' | *[!0-9]*) die "not a whole number: $balloon" ;; esac
+valid_ident() {
+	case "$1" in
+	'' | *[!A-Za-z0-9._-]*) return 1 ;;
+	.. | .) return 1 ;;
+	*) return 0 ;;
+	esac
+}
+valid_ident "$name" || die "invalid --name: $name"
+valid_ident "$os_storage" || die "invalid --os-storage: $os_storage"
+valid_ident "$data_storage" || die "invalid --data-storage: $data_storage"
+valid_ident "$bridge" || die "invalid --bridge: $bridge"
+valid_ident "$user" || die "invalid --user: $user"
+[ -z "$data_format" ] || valid_ident "$data_format" || die "invalid --data-format: $data_format"
+[ -z "$backup_job" ] || valid_ident "$backup_job" || die "invalid --exclude-from-backup: $backup_job"
+for no_comma in "$cloud_image" "$ip" "$gateway" "$vendor"; do
+	case "$no_comma" in
+	*,* | *$'\n'* | *$'\r'*) die "argument cannot contain commas or newlines: $no_comma" ;;
+	esac
+done
 [ -z "$ip" ] || [ -n "$gateway" ] || die "--ip needs --gateway"
 [ -f "$cloud_image" ] || die "no cloud image at $cloud_image"
 [ -f "$ssh_key" ] || die "no public key at $ssh_key"
@@ -107,7 +127,8 @@ run() {
 
 [ "$apply" -eq 1 ] || printf '# dry run; pass --apply to execute\n'
 if [ -n "$backup_job" ]; then
-	current=$(pvesh get "/cluster/backup/$backup_job" --output-format json | sed -n 's/.*"exclude":"\([^"]*\)".*/\1/p')
+	raw_job=$(pvesh get "/cluster/backup/$backup_job" --output-format json) || die "failed to read cluster backup job $backup_job"
+	current=$(printf '%s\n' "$raw_job" | sed -n 's/.*"exclude"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 	case ",$current," in
 	*",$vmid,"*) ;;
 	*) run pvesh set "/cluster/backup/$backup_job" --exclude "${current:+$current,}$vmid" ;;

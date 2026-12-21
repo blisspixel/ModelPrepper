@@ -319,8 +319,17 @@ fn measure(config: &Config, required: Option<u64>) -> Result<Measurement> {
             Some(false)
         }
     };
+    let remaining = match signed_diff(max, required) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            if !blockers.iter().any(|b| b == "size_overflow") {
+                blockers.push("size_overflow".into());
+            }
+            None
+        }
+    };
     Ok(Measurement {
-        remaining: Some(signed_diff(max, required)?),
+        remaining,
         shortfall,
         at_ceiling: required == max,
         fits_with_reserve,
@@ -353,8 +362,15 @@ pub(crate) fn assess_inventory(
     let mut sorted = select.to_vec();
     sorted.sort();
     sorted.dedup();
+    let required_bytes = match pinned_bytes(inventory) {
+        Ok(bytes) => Some(bytes),
+        Err(_) => {
+            blockers.push("size_overflow".into());
+            None
+        }
+    };
     Ok(Assessment {
-        required_bytes: Some(pinned_bytes(inventory)?),
+        required_bytes,
         blockers,
         license_id: inventory.license.license_id.clone(),
         license_status: status_name(inventory.license.status),
@@ -813,6 +829,32 @@ mod tests {
                 .any(|blocker| blocker == "conflicting_candidate_size")
         );
         assert!(!report.combined_size_complete);
+
+        // An individual size overflow stays isolated to its row instead of aborting the report.
+        let overflow_small = safetensors("example/ok", 1);
+        let mut overflow_big = safetensors("example/overflow", 0);
+        overflow_big.layout = "unsupported-custom".into();
+        overflow_big.files = vec![
+            file("LICENSE", 11_358, Role::License),
+            file("huge-1.bin", u64::MAX, Role::Weight),
+            file("huge-2.bin", 1, Role::Weight),
+        ];
+        let overflow_report = report_json(
+            &config,
+            &request(serde_json::json!([
+                {"name": "ok", "representation": "original", "inventory": overflow_small},
+                {"name": "overflow", "representation": "original", "inventory": overflow_big},
+            ])),
+        )
+        .unwrap();
+        assert!(overflow_report.rows[0].size_known);
+        assert!(!overflow_report.rows[1].size_known);
+        assert!(
+            overflow_report.rows[1]
+                .blockers
+                .iter()
+                .any(|b| b == "size_overflow")
+        );
     }
 
     #[test]

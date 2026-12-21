@@ -512,16 +512,22 @@ pub(crate) fn reservation_fits(available: u64, payload: u64, reserve: u64) -> Re
 /// A portable bundle needs its root manifest path (and any `<16-hex>/modelprepper-bundle.json`
 /// selection-bundle slot) free on a case-insensitive destination, including child prefixes.
 pub(super) fn check_bundle_paths<'a>(mut paths: impl Iterator<Item = &'a str>) -> Result<()> {
+    fn is_reserved_name(name: &str) -> bool {
+        const SIDECAR_TMP: &str = ".modelprepper-protected.tmp-";
+        name.eq_ignore_ascii_case(BUNDLE_NAME)
+            || name.eq_ignore_ascii_case(super::protect::SIDECAR_NAME)
+            || name
+                .get(..SIDECAR_TMP.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SIDECAR_TMP))
+    }
+    fn is_hex16(part: &str) -> bool {
+        part.len() == 16 && part.bytes().all(|b| b.is_ascii_hexdigit())
+    }
     if paths.any(|path| {
         let mut parts = path.split('/');
         match (parts.next(), parts.next()) {
-            (Some(first), _) if first.eq_ignore_ascii_case(BUNDLE_NAME) => true,
-            (Some(first), Some(second))
-                if crate::validation::validate_hex(first, 16).is_ok()
-                    && second.eq_ignore_ascii_case(BUNDLE_NAME) =>
-            {
-                true
-            }
+            (Some(first), _) if is_reserved_name(first) => true,
+            (Some(first), Some(second)) if is_hex16(first) && is_reserved_name(second) => true,
             _ => false,
         }
     }) {
@@ -754,8 +760,7 @@ fn copy_and_publish(
         return Err(Error::new("seal_interrupted", "stopped before publication"));
     }
     if let Some(parent) = prepared.published.parent() {
-        fs::create_dir_all(parent).map_err(super::io)?;
-        adoption::sync_dir(parent)?;
+        super::create_dir_all_synced(&prepared.volume_path, parent)?;
     }
     // Rename publishes the whole directory, including leftovers from earlier attempts.
     let mut expected: Vec<_> = prepared
@@ -774,7 +779,12 @@ fn copy_and_publish(
         ));
     }
     check_disk(&prepared)?;
+    // Recheck the grant right before moving the sealed directory into preserved/.
+    grant::current_grant_locked(&catalog, config, plan_id, kernel)?;
     fs::rename(&prepared.copy_root, &prepared.published).map_err(super::io)?;
+    if let Some(parent) = prepared.copy_root.parent() {
+        adoption::sync_dir(parent)?;
+    }
     if let Some(parent) = prepared.published.parent() {
         adoption::sync_dir(parent)?;
     }
@@ -787,8 +797,6 @@ fn copy_and_publish(
             "stopped before the catalog record",
         ));
     }
-    // The grant can expire while bytes are in flight. Recheck before the catalog write.
-    grant::current_grant_locked(&catalog, config, plan_id, kernel)?;
     finish_catalog(
         &catalog,
         &prepared,
@@ -1026,8 +1034,18 @@ fn copy_verified(from: &Path, to: &Path, file: &SourceFile) -> Result<(String, S
     if let Some(digests) = adoption::matched_digests(to, file)? {
         return Ok(digests);
     }
-    if to.exists() {
-        fs::remove_file(to).map_err(super::io)?;
+    match fs::symlink_metadata(to) {
+        Ok(meta) => {
+            if super::is_link_or_reparse(&meta) || !meta.is_file() {
+                return Err(Error::new(
+                    "unsafe_vault_path",
+                    "staging file cannot replace a link or directory",
+                ));
+            }
+            fs::remove_file(to).map_err(super::io)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(super::io(error)),
     }
     let meta = fs::symlink_metadata(from).map_err(super::io)?;
     if super::is_link_or_reparse(&meta) || !meta.is_file() || meta.len() != file.size_bytes {

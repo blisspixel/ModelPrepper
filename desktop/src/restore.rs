@@ -8,16 +8,33 @@ pub(super) struct Input {
     parent: String,
 }
 
+#[cfg(test)]
+impl Input {
+    pub(super) fn for_test(repo: &str, plan: &str) -> Self {
+        Self {
+            repo: repo.into(),
+            plan: plan.into(),
+            parent: String::new(),
+        }
+    }
+}
+
 pub(super) fn is_tool(repo: &str, provenance: &str) -> bool {
     provenance == vault::PROVENANCE_LOCAL_BASELINE && repo.starts_with("local-tools/")
 }
 
 pub(super) fn offer(ui: &mut Ui, repo: &str, plan: &str, go: &mut Option<Proceed>) {
-    if ui
+    let response = ui
         .button("Restore tools")
-        .on_hover_text(format!("Copy {repo} into a new folder outside the vault"))
-        .clicked()
-    {
+        .on_hover_text(format!("Copy {repo} into a new folder outside the vault"));
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Button,
+            ui.is_enabled(),
+            format!("Restore tools: {repo}"),
+        )
+    });
+    if response.clicked() {
         *go = Some(Proceed::Restore(Input {
             repo: repo.into(),
             plan: plan.into(),
@@ -42,8 +59,9 @@ pub(super) fn form(ui: &mut Ui, input: &mut Input, submit: &mut Option<Job>) {
             "Choose an existing folder",
             Pick::Folder,
         );
-        let parent = Path::new(&input.parent);
-        if !input.parent.is_empty() && !parent.is_absolute() {
+        let trimmed_parent = input.parent.trim();
+        let parent = Path::new(trimmed_parent);
+        if !trimmed_parent.is_empty() && !parent.is_absolute() {
             warning(ui, "Enter the full path or choose Browse.");
         }
         note(

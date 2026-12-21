@@ -177,6 +177,10 @@ pub fn read_feed_files(
 }
 
 fn read_bounded_feed(path: &Path) -> std::result::Result<Vec<u8>, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "feed file unavailable".to_owned())?;
+    if crate::vault::is_link_or_reparse(&meta) || !meta.is_file() {
+        return Err("feed file must be a regular local file".to_owned());
+    }
     let file = std::fs::File::open(path).map_err(|_| "feed file unavailable".to_owned())?;
     let mut bytes = Vec::new();
     file.take(MAX_FEED_BYTES as u64 + 1)

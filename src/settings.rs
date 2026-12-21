@@ -48,9 +48,9 @@ pub fn parse_size(input: &str, allow_unlimited: bool) -> Result<u64> {
             format!("{input:?} is not a size; write for example 400GB, 1.5TB or 20 GB"),
         )
     };
-    let text = input.trim().replace('_', "");
-    let lower = text.to_ascii_lowercase();
-    if matches!(lower.as_str(), "unlimited" | "none" | "no limit") {
+    let trimmed = input.trim();
+    let lower_raw = trimmed.to_ascii_lowercase();
+    if matches!(lower_raw.as_str(), "unlimited" | "none" | "no limit") {
         return if allow_unlimited {
             Ok(UNLIMITED)
         } else {
@@ -60,11 +60,13 @@ pub fn parse_size(input: &str, allow_unlimited: bool) -> Result<u64> {
             ))
         };
     }
-    let split = lower
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(lower.len());
-    let (number, unit) = lower.split_at(split);
-    let unit = unit.trim();
+    let split = trimmed
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '_'))
+        .unwrap_or(trimmed.len());
+    let (raw_number, raw_unit) = trimmed.split_at(split);
+    let number = raw_number.replace('_', "");
+    let unit = raw_unit.trim().to_ascii_lowercase();
+    let unit = unit.as_str();
     let multiplier: u64 = match unit {
         "" | "b" | "bytes" => 1,
         "k" | "kb" => 1_000,
@@ -82,7 +84,7 @@ pub fn parse_size(input: &str, allow_unlimited: bool) -> Result<u64> {
     if number.is_empty() || number.matches('.').count() > 1 {
         return Err(invalid());
     }
-    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let (whole, fraction) = number.split_once('.').unwrap_or((&number, ""));
     if whole.is_empty() && fraction.is_empty() {
         return Err(invalid());
     }
@@ -604,10 +606,11 @@ fn apply_setting(
             )
         }
         Kind::DownloadWindow => {
-            crate::download_window::validate(raw)?;
+            let trimmed = raw.trim();
+            crate::download_window::validate(trimmed)?;
             (
-                toml::Value::String(raw.to_owned()).to_string(),
-                raw.to_owned(),
+                toml::Value::String(trimmed.to_owned()).to_string(),
+                trimmed.to_owned(),
             )
         }
         Kind::Folder => {
@@ -724,13 +727,77 @@ fn apply_setting(
 pub(crate) fn set_in_toml(text: &str, table: &str, field: &str, value: &str) -> Result<String> {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let header = |line: &str| {
-        let line = strip_comment(line).trim();
-        line.starts_with('[').then(|| line.to_owned())
+    // Track multi-line strings so bracketed lines inside """...""" or '''...''' are not headers.
+    let mut multiline_delim: Option<&'static str> = None;
+    let mut top_level_mask = Vec::with_capacity(lines.len());
+    for line in &lines {
+        let in_ml = multiline_delim.is_some();
+        let mut idx = 0usize;
+        let bytes = line.as_bytes();
+        while idx < bytes.len() {
+            if let Some(delim) = multiline_delim {
+                if line[idx..].starts_with(delim) {
+                    if delim == "\"\"\"" && idx > 0 && bytes[idx - 1] == b'\\' {
+                        idx += 1;
+                        continue;
+                    }
+                    multiline_delim = None;
+                    idx += 3;
+                    continue;
+                }
+                idx += 1;
+                continue;
+            }
+            if line[idx..].starts_with('#') {
+                break;
+            }
+            if line[idx..].starts_with("\"\"\"") {
+                multiline_delim = Some("\"\"\"");
+                idx += 3;
+            } else if line[idx..].starts_with("'''") {
+                multiline_delim = Some("'''");
+                idx += 3;
+            } else if bytes[idx] == b'"' {
+                idx += 1;
+                let mut esc = false;
+                while idx < bytes.len() {
+                    if esc {
+                        esc = false;
+                    } else if bytes[idx] == b'\\' {
+                        esc = true;
+                    } else if bytes[idx] == b'"' {
+                        idx += 1;
+                        break;
+                    }
+                    idx += 1;
+                }
+            } else if bytes[idx] == b'\'' {
+                idx += 1;
+                while idx < bytes.len() {
+                    if bytes[idx] == b'\'' {
+                        idx += 1;
+                        break;
+                    }
+                    idx += 1;
+                }
+            } else {
+                idx += 1;
+            }
+        }
+        top_level_mask.push(in_ml);
+    }
+    let header_name = |index: usize| -> Option<String> {
+        if *top_level_mask.get(index)? {
+            return None;
+        }
+        let clean = strip_comment(&lines[index]).trim();
+        let inner = clean.strip_prefix('[')?.strip_suffix(']')?;
+        if inner.starts_with('[') || inner.ends_with(']') {
+            return Some(clean.to_owned());
+        }
+        Some(inner.trim().to_owned())
     };
-    let start = lines
-        .iter()
-        .position(|line| header(line).as_deref() == Some(&format!("[{table}]")));
+    let start = (0..lines.len()).position(|i| header_name(i).as_deref() == Some(table));
     let Some(start) = start else {
         while lines.last().is_some_and(|line| line.trim().is_empty()) {
             lines.pop();
@@ -740,11 +807,14 @@ pub(crate) fn set_in_toml(text: &str, table: &str, field: &str, value: &str) -> 
         lines.push(format!("{field} = {value}"));
         return Ok(lines.join(newline) + newline);
     };
-    let end = lines[start + 1..]
-        .iter()
-        .position(|line| header(line).is_some())
-        .map_or(lines.len(), |offset| start + 1 + offset);
-    for line in &mut lines[start + 1..end] {
+    let end = (start + 1..lines.len())
+        .find(|&i| header_name(i).is_some())
+        .unwrap_or(lines.len());
+    for i in start + 1..end {
+        if top_level_mask[i] {
+            continue;
+        }
+        let line = &mut lines[i];
         let trimmed = line.trim_start();
         let Some(rest) = trimmed.strip_prefix(field) else {
             continue;
@@ -752,6 +822,13 @@ pub(crate) fn set_in_toml(text: &str, table: &str, field: &str, value: &str) -> 
         let Some(after_eq) = rest.trim_start().strip_prefix('=') else {
             continue;
         };
+        let rhs_trim = after_eq.trim_start();
+        if rhs_trim.starts_with("\"\"\"") || rhs_trim.starts_with("'''") {
+            return Err(Error::new(
+                "config_write_failed",
+                "multi-line string setting must be edited directly in config.toml",
+            ));
+        }
         let indent = &line[..line.len() - trimmed.len()];
         let comment = trailing_comment(after_eq);
         *line = format!("{indent}{field} = {value}{comment}");
@@ -822,6 +899,12 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes).map_err(failed)?;
     file.as_file().sync_all().map_err(failed)?;
     file.persist(path).map_err(|error| failed(error.error))?;
+    crate::vault::sync_directory(dir).map_err(|error| {
+        Error::new(
+            "config_write_failed",
+            format!("{}: {error}", path.display()),
+        )
+    })?;
     Ok(())
 }
 
@@ -846,10 +929,13 @@ mod tests {
             "5 parsecs",
             "1e9",
             "unlimited",
+            "un_limited",
+            "400 G_B",
             "99999999 PB",
         ] {
             assert!(parse_size(bad, false).is_err(), "{bad}");
         }
+        assert!(parse_size("un_limited", true).is_err());
         assert!(parse_size("1.5", false).is_err(), "bytes have no fraction");
         assert_eq!(strip_comment("a = '/x#y' # c"), "a = '/x#y' ");
         assert_eq!(strip_comment("a = 'q\"r' # c"), "a = 'q\"r' ");
@@ -937,6 +1023,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(crlf, "[storage]\r\nmin_free_bytes = 2\r\n");
+
+        // Ignores [table] lookalikes inside multi-line strings and normalizes bracket spacing.
+        let tricky = "[ storage ]\nnote = \"\"\"\n[transfer]\n\"\"\"\nmin_free_bytes = 1\n";
+        let fixed = set_in_toml(tricky, "storage", "min_free_bytes", "9").unwrap();
+        assert!(fixed.contains("min_free_bytes = 9\n"), "{fixed}");
+        assert!(fixed.contains("\"\"\"\n[transfer]\n\"\"\""), "{fixed}");
     }
 
     #[test]

@@ -131,6 +131,9 @@ fn inspect_manifest(manifest: &str) -> (Option<u64>, bool) {
     let Some(files) = parsed.as_array() else {
         return (None, false);
     };
+    if files.is_empty() {
+        return (None, false);
+    }
     let mut total = 0u64;
     let mut is_gguf = false;
     for entry in files {
@@ -245,10 +248,11 @@ pub fn retention_preview(
             .map_err(db)?
         {
             let (repo_id, cleared_at) = row.map_err(db)?;
+            let repo_key = repo_id.to_ascii_lowercase();
             if cleared_at.is_none() {
-                open_upstream_repos.insert(repo_id);
+                open_upstream_repos.insert(repo_key);
             } else {
-                closed_upstream_repos.insert(repo_id);
+                closed_upstream_repos.insert(repo_key);
             }
         }
     }
@@ -259,7 +263,7 @@ pub fn retention_preview(
             .prepare("SELECT repo_id FROM recovery_history_gaps")
             .map_err(db)?;
         for repo in s.query_map([], |r| r.get::<_, String>(0)).map_err(db)? {
-            gap_repos.insert(repo.map_err(db)?);
+            gap_repos.insert(repo.map_err(db)?.to_ascii_lowercase());
         }
     }
 
@@ -281,20 +285,21 @@ pub fn retention_preview(
             .map_err(db)?
         {
             let (repo_id, revision, base_repo, base_revision) = row.map_err(db)?;
-            collection_members.insert((repo_id, revision));
+            collection_members.insert((repo_id.to_ascii_lowercase(), revision));
             if let Some(base_repo) = base_repo {
-                dependent_bases.insert((base_repo, base_revision));
+                dependent_bases.insert((base_repo.to_ascii_lowercase(), base_revision));
             }
         }
     }
 
-    // Group custody rows by (repo_id, representation bucket) so a GGUF derivative never
-    // supersedes a publisher-original safetensors copy of the same repository, and rank
-    // by distinct resolved_revision so multiple selections of the same commit share rank.
-    let mut by_track: BTreeMap<(&str, bool), Vec<&CustodyRow>> = BTreeMap::new();
+    // Group custody rows by (repo_id ASCII-lowercase, representation bucket) so a GGUF
+    // derivative never supersedes a publisher-original safetensors copy of the same
+    // repository, and rank by distinct resolved_revision so multiple selections of the
+    // same commit share rank.
+    let mut by_track: BTreeMap<(String, bool), Vec<&CustodyRow>> = BTreeMap::new();
     for row in &custody_rows {
         by_track
-            .entry((row.repo_id.as_str(), row.is_gguf))
+            .entry((row.repo_id.to_ascii_lowercase(), row.is_gguf))
             .or_default()
             .push(row);
     }
@@ -315,6 +320,13 @@ pub fn retention_preview(
                 .then_with(|| b.plan_id.cmp(&a.plan_id))
         });
         let mut rev_order: Vec<&str> = Vec::new();
+        for row in group.iter().filter(|row| {
+            row.measured_bytes.is_some() && is_redownloadable_provenance(&row.provenance)
+        }) {
+            if !rev_order.contains(&row.resolved_revision.as_str()) {
+                rev_order.push(row.resolved_revision.as_str());
+            }
+        }
         for row in group.iter() {
             if !rev_order.contains(&row.resolved_revision.as_str()) {
                 rev_order.push(row.resolved_revision.as_str());
@@ -329,19 +341,20 @@ pub fn retention_preview(
             let replica_count = replica_counts.get(&row.plan_id).copied().unwrap_or(0);
             let mut keep_reasons: Vec<&'static str> = Vec::new();
             let mut in_stash = false;
+            let repo_key = row.repo_id.to_ascii_lowercase();
 
             if protected_ids.contains(&row.plan_id) {
                 keep_reasons.push("explicitly_protected");
                 in_stash = true;
             }
-            if open_upstream_repos.contains(&row.repo_id) {
+            if open_upstream_repos.contains(&repo_key) {
                 keep_reasons.push("upstream_unavailable");
                 in_stash = true;
-            } else if closed_upstream_repos.contains(&row.repo_id) {
+            } else if closed_upstream_repos.contains(&repo_key) {
                 keep_reasons.push("upstream_was_unavailable");
                 in_stash = true;
             }
-            if gap_repos.contains(&row.repo_id) {
+            if gap_repos.contains(&repo_key) {
                 keep_reasons.push("upstream_history_unknown");
                 in_stash = true;
             }
@@ -363,11 +376,11 @@ pub fn retention_preview(
             if linked_plan_ids.contains(&row.plan_id) {
                 keep_reasons.push("linked_to_tools");
             }
-            if collection_members.contains(&(row.repo_id.clone(), row.resolved_revision.clone())) {
+            if collection_members.contains(&(repo_key.clone(), row.resolved_revision.clone())) {
                 keep_reasons.push("in_stored_collection");
             }
-            if dependent_bases.contains(&(row.repo_id.clone(), Some(row.resolved_revision.clone())))
-                || dependent_bases.contains(&(row.repo_id.clone(), None))
+            if dependent_bases.contains(&(repo_key.clone(), Some(row.resolved_revision.clone())))
+                || dependent_bases.contains(&(repo_key, None))
             {
                 keep_reasons.push("declared_base_dependent");
             }
@@ -839,5 +852,141 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn retention_preview_matches_repo_ids_case_insensitively() {
+        let (_dir, config) = test_vault();
+        let r1 = "1".repeat(40);
+        let r2 = "2".repeat(40);
+        let p_dark = "11".repeat(32);
+        let p_gap = "22".repeat(32);
+        let p_member = "33".repeat(32);
+        let p_base = "44".repeat(32);
+        let p_new = "55".repeat(32);
+
+        for (plan, repo, rev) in [
+            (&p_dark, "Qwen/Dark-Model", &r1),
+            (&p_gap, "Qwen/Gap-Model", &r1),
+            (&p_member, "Qwen/Member-Model", &r1),
+            (&p_base, "Qwen/Base-Model", &r1),
+            (&p_new, "qwen/base-model", &r2),
+        ] {
+            insert_custody_file(
+                &config,
+                plan,
+                repo,
+                rev,
+                "upstream-verified (ranged https)",
+                "model.safetensors",
+                100,
+            );
+        }
+
+        let catalog = open_catalog(&config, false).unwrap();
+        catalog
+            .db
+            .execute(
+                "INSERT INTO upstream_events (repo_id, requested_revision, kind, first_seen, last_seen, observations, cleared_at, detail)
+                 VALUES ('qwen/dark-model', 'main', 'repository_unavailable', 1, 1, 1, NULL, '404')",
+                [],
+            )
+            .unwrap();
+        catalog
+            .db
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS recovery_history_gaps (repo_id TEXT PRIMARY KEY CHECK(length(repo_id)>0)) STRICT;
+                 INSERT INTO recovery_history_gaps(repo_id) VALUES ('QWEN/GAP-MODEL');",
+            )
+            .unwrap();
+        catalog
+            .db
+            .execute(
+                "INSERT INTO collections (name, replica) VALUES ('c', NULL)",
+                [],
+            )
+            .unwrap();
+        catalog
+            .db
+            .execute(
+                "INSERT INTO collection_entries (name, position, repo_id, revision, note, base_repo, base_revision)
+                 VALUES ('c', 0, 'qwen/member-model', ?1, '', 'QWEN/BASE-MODEL', ?1)",
+                params![r1],
+            )
+            .unwrap();
+        drop(catalog);
+
+        let report = retention_preview(
+            &config,
+            RetentionPolicy {
+                mode: RetentionMode::MakeRoom,
+                keep_revisions: 1,
+                stash_cap_bytes: 1_000,
+            },
+        )
+        .unwrap();
+        let entry = |id: &str| report.entries.iter().find(|e| e.plan_id == id).unwrap();
+        assert_eq!(entry(&p_dark).pool, "stash");
+        assert!(
+            entry(&p_dark)
+                .keep_reasons
+                .contains(&"upstream_unavailable")
+        );
+        assert_eq!(entry(&p_gap).pool, "stash");
+        assert!(
+            entry(&p_gap)
+                .keep_reasons
+                .contains(&"upstream_history_unknown")
+        );
+        assert!(!entry(&p_member).candidate_for_removal);
+        assert!(
+            entry(&p_member)
+                .keep_reasons
+                .contains(&"in_stored_collection")
+        );
+        assert!(!entry(&p_base).candidate_for_removal);
+        assert!(
+            entry(&p_base)
+                .keep_reasons
+                .contains(&"declared_base_dependent")
+        );
+
+        // Empty manifest is treated as unmeasured, and local-baseline cannot displace newest upstream revision.
+        assert_eq!(inspect_manifest("[]"), (None, false));
+        let rev_new = "f".repeat(40);
+        let p_upstream_old = "8".repeat(64);
+        let p_baseline_new = "9".repeat(64);
+        let catalog = open_catalog(&config, false).unwrap();
+        let m_ok = serde_json::json!([{"path": "weights.safetensors", "sha256": "1".repeat(64), "size_bytes": 100}]).to_string();
+        for (id, prov, rev) in [
+            (&p_upstream_old, "upstream-verified (ranged https)", &r1),
+            (&p_baseline_new, "local-baseline", &rev_new),
+        ] {
+            catalog
+                .db
+                .execute(
+                    "INSERT INTO custody (plan_id, repo_id, resolved_revision, provenance, volume_label, relative_dir, manifest)
+                     VALUES (?1, 'example/mixed-track', ?2, ?3, 'primary', ?4, ?5)",
+                    params![id, rev, prov, format!("preserved/example/mixed-track/{rev}"), m_ok],
+                )
+                .unwrap();
+        }
+        drop(catalog);
+        let mixed_report = retention_preview(
+            &config,
+            RetentionPolicy {
+                mode: RetentionMode::MakeRoom,
+                keep_revisions: 1,
+                stash_cap_bytes: 1_000,
+            },
+        )
+        .unwrap();
+        let old_up = mixed_report
+            .entries
+            .iter()
+            .find(|e| e.plan_id == p_upstream_old)
+            .unwrap();
+        assert!(old_up.keep_reasons.contains(&"newest_revision"));
+        assert!(!old_up.candidate_for_removal);
     }
 }

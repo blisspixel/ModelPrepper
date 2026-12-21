@@ -15,6 +15,8 @@ if ($env:PROCESSOR_ARCHITEW6432) { $architecture = $env:PROCESSOR_ARCHITEW6432 }
 if ($architecture -ne 'AMD64') { throw 'This installer supports native Windows x64. Other architectures are not qualified.' }
 if ([string]::IsNullOrWhiteSpace($InstallDir)) { throw 'InstallDir cannot be empty.' }
 if ($InstallDir.Contains(';')) { throw 'InstallDir cannot contain semicolons.' }
+if (@($InstallDir.ToCharArray() | Where-Object { [char]::IsControl($_) }).Count -gt 0) { throw 'InstallDir cannot contain control characters.' }
+if ($InstallDir -match '(?:^|[\\/])\.\.(?:[\\/]|$)') { throw 'InstallDir cannot contain parent directory segments.' }
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 $work = Join-Path ([IO.Path]::GetTempPath()) ('modelprepper-install-' + [guid]::NewGuid())
 $candidate = $null
@@ -34,6 +36,7 @@ function Invoke-SafeDownload {
     $allowedHosts = @('api.github.com', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com')
     $handler = New-Object System.Net.Http.HttpClientHandler
     $handler.AllowAutoRedirect = $false
+    $handler.UseCookies = $false
     $client = New-Object System.Net.Http.HttpClient($handler)
     $client.Timeout = [TimeSpan]::FromSeconds(120)
     try {
@@ -112,14 +115,19 @@ try {
         $manifest = Join-Path $work 'SHA256SUMS'
         Invoke-SafeDownload -Uri "$base/SHA256SUMS" -OutFile $manifest -MaxBytes 262144 -Accept ''
         $matchesFound = @(Get-Content -LiteralPath $manifest | Where-Object {
-            $fields = $_ -split '\s+'
+            $fields = @($_ -split '\s+')
             $fields.Count -eq 2 -and $fields[1] -ceq $asset
         })
         if ($matchesFound.Count -ne 1 -or $matchesFound[0] -cnotmatch ('^[0-9a-f]{64}  ' + [regex]::Escape($asset) + '$')) { throw 'Release checksum entry is missing, invalid, or duplicated.' }
         $Sha256 = $matchesFound[0].Substring(0, 64)
         Invoke-SafeDownload -Uri "$base/$asset" -OutFile $stagedArchive -MaxBytes 134217728 -Accept ''
     } else {
-        Copy-Item -LiteralPath ([IO.Path]::GetFullPath($ArchivePath)) -Destination $stagedArchive
+        $resolvedArchive = [IO.Path]::GetFullPath($ArchivePath)
+        if (![IO.File]::Exists($resolvedArchive)) { throw 'Archive does not exist.' }
+        $archiveItem = Get-Item -Force -LiteralPath $resolvedArchive
+        if ($archiveItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Archive cannot be a symlink or reparse point.' }
+        if ($archiveItem.Length -gt 134217728) { throw 'Archive exceeds the 128 MiB installer limit.' }
+        Copy-Item -LiteralPath $resolvedArchive -Destination $stagedArchive
     }
     if ($Sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Sha256 must be 64 lowercase hexadecimal characters.' }
     $hashStream = [IO.File]::OpenRead($stagedArchive)
@@ -157,21 +165,22 @@ try {
         }
     } finally { $zip.Dispose() }
     $actualVersion = & $executable --version
-    if ($LASTEXITCODE -ne 0 -or $actualVersion -cne "modelprepper $($Version.Substring(1))") { throw 'Binary version does not match release tag.' }
+    if ($LASTEXITCODE -ne 0 -or !($actualVersion -is [string]) -or $actualVersion -cne "modelprepper $($Version.Substring(1))") { throw 'Binary version does not match release tag.' }
     $walk = $InstallDir
     while ($walk) {
-        if (Test-Path -LiteralPath $walk) {
-            if ((Get-Item -Force -LiteralPath $walk).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Install directory cannot have symlink or reparse-point ancestors.' }
-        }
+        $walkItem = Get-Item -Force -LiteralPath $walk -ErrorAction SilentlyContinue
+        if ($walkItem -and ($walkItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Install directory cannot have symlink or reparse-point ancestors.' }
         $parent = [IO.Directory]::GetParent($walk)
         if (!$parent) { break }
         $walk = $parent.FullName
     }
     $destination = Join-Path $InstallDir 'modelprepper.exe'
-    if ((Test-Path -LiteralPath $destination) -and ((Get-Item -Force -LiteralPath $destination).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Existing executable cannot be a symlink or reparse point.' }
+    $destItem = Get-Item -Force -LiteralPath $destination -ErrorAction SilentlyContinue
+    if ($destItem -and (($destItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $destItem.PSIsContainer)) { throw 'Existing executable cannot be a symlink, reparse point, or directory.' }
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     $licenseDestination = Join-Path $InstallDir 'modelprepper.LICENSE'
-    if ((Test-Path -LiteralPath $licenseDestination) -and ((Get-Item -Force -LiteralPath $licenseDestination).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Existing license cannot be a symlink or reparse point.' }
+    $licenseItem = Get-Item -Force -LiteralPath $licenseDestination -ErrorAction SilentlyContinue
+    if ($licenseItem -and (($licenseItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $licenseItem.PSIsContainer)) { throw 'Existing license cannot be a symlink, reparse point, or directory.' }
     $licenseCandidate = Join-Path $InstallDir ('.modelprepper-license-' + [guid]::NewGuid())
     Copy-Item -LiteralPath (Join-Path $work 'LICENSE') -Destination $licenseCandidate
     $candidate = Join-Path $InstallDir ('.modelprepper-' + [guid]::NewGuid() + '.exe')

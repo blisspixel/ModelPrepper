@@ -235,12 +235,31 @@ pub(super) fn list_locked(catalog: &Catalog) -> Result<Vec<ProtectedPlan>> {
     Ok(rows)
 }
 
+fn ensure_sidecar_unreserved(row: &restore::CustodyRow) -> Result<()> {
+    let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&row.manifest) else {
+        return Ok(());
+    };
+    if entries.iter().any(|entry| {
+        entry
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|path| path.eq_ignore_ascii_case(SIDECAR_NAME))
+    }) {
+        return Err(Error::new(
+            "unsafe_vault_path",
+            "protection sidecar path is already used by a manifest entry",
+        ));
+    }
+    Ok(())
+}
+
 fn sync_sidecars(
     catalog: &Catalog,
     config: &Config,
     row: &restore::CustodyRow,
     sidecar: Option<&Sidecar>,
 ) -> Result<bool> {
+    ensure_sidecar_unreserved(row)?;
     let owner = identities(catalog, config)?;
     let mut locations: Vec<(String, String)> =
         vec![(row.volume_label.clone(), row.relative.clone())];
@@ -324,8 +343,9 @@ pub fn protect_plan(config: &Config, plan_id: &str, reason: Option<&str>) -> Res
     }
     let sidecar = load_sidecar_for(&tx, plan_id)?
         .ok_or_else(|| Error::new("invalid_catalog", "protected plan row missing"))?;
-    let sidecar_synced = sync_sidecars(&catalog, config, &row, Some(&sidecar))?;
+    ensure_sidecar_unreserved(&row)?;
     tx.commit().map_err(db)?;
+    let sidecar_synced = sync_sidecars(&catalog, config, &row, Some(&sidecar))?;
     Ok(ProtectChange {
         schema_version: 1,
         action: "protected",
@@ -351,14 +371,15 @@ pub fn unprotect_plan(config: &Config, plan_id: &str) -> Result<ProtectChange> {
             "That plan is not explicitly protected.",
         ));
     };
+    ensure_sidecar_unreserved(&row)?;
     let tx = catalog.db.unchecked_transaction().map_err(db)?;
     tx.execute(
         "DELETE FROM protected_plans WHERE plan_id=?1",
         params![plan_id],
     )
     .map_err(db)?;
-    let sidecar_synced = sync_sidecars(&catalog, config, &row, None)?;
     tx.commit().map_err(db)?;
+    let sidecar_synced = sync_sidecars(&catalog, config, &row, None)?;
     Ok(ProtectChange {
         schema_version: 1,
         action: "unprotected",

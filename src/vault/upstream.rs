@@ -77,7 +77,7 @@ pub(super) fn record(
     let local: i64 = catalog
         .db
         .query_row(
-            "SELECT COUNT(*) FROM custody WHERE repo_id = ?1",
+            "SELECT COUNT(*) FROM custody WHERE LOWER(repo_id) = LOWER(?1)",
             [repo_id],
             |row| row.get(0),
         )
@@ -93,7 +93,7 @@ pub(super) fn clear(catalog: &Catalog, repo_id: &str, revision: &str, now: u64) 
         .db
         .execute(
             "UPDATE upstream_events SET cleared_at = MAX(?3, last_seen)
-             WHERE repo_id = ?1 AND requested_revision = ?2 AND cleared_at IS NULL",
+             WHERE LOWER(repo_id) = LOWER(?1) AND requested_revision = ?2 AND cleared_at IS NULL",
             params![repo_id, revision, now],
         )
         .map_err(db)?;
@@ -110,16 +110,16 @@ pub(super) fn events(catalog: &Catalog) -> Result<Vec<UpstreamEvent>> {
 // must see the same counts, even if one original has several replicas.
 const EVENTS: &str = "
     WITH copies AS (
-        SELECT c.repo_id, COUNT(DISTINCT c.plan_id) AS originals,
+        SELECT LOWER(c.repo_id) AS repo_key, COUNT(DISTINCT c.plan_id) AS originals,
                COUNT(r.plan_id) AS backups, SUM(r.plan_id IS NULL) AS unreplicated
         FROM custody c LEFT JOIN replicas r ON r.plan_id = c.plan_id
-        WHERE c.repo_id IN (SELECT repo_id FROM upstream_events)
-        GROUP BY c.repo_id
+        WHERE LOWER(c.repo_id) IN (SELECT LOWER(repo_id) FROM upstream_events)
+        GROUP BY LOWER(c.repo_id)
     )
     SELECT e.repo_id, e.requested_revision, e.kind, e.first_seen, e.last_seen,
            e.observations, e.cleared_at, e.detail, COALESCE(c.originals, 0),
            COALESCE(c.backups, 0), COALESCE(c.unreplicated, 0)
-    FROM upstream_events e LEFT JOIN copies c ON c.repo_id = e.repo_id
+    FROM upstream_events e LEFT JOIN copies c ON c.repo_key = LOWER(e.repo_id)
     ORDER BY e.cleared_at IS NOT NULL, e.repo_id, e.requested_revision, e.kind";
 
 fn read_events(query: &mut rusqlite::Statement<'_>) -> Result<Vec<UpstreamEvent>> {
@@ -197,7 +197,7 @@ pub(super) fn state(db_handle: &Connection, repo_id: &str) -> Result<Option<bool
     let (records, open): (i64, i64) = db_handle
         .query_row(
             "SELECT COUNT(*), COALESCE(SUM(cleared_at IS NULL), 0)
-             FROM upstream_events WHERE repo_id = ?1",
+             FROM upstream_events WHERE LOWER(repo_id) = LOWER(?1)",
             [repo_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -267,5 +267,15 @@ mod tests {
                 expected
             );
         }
+
+        // Case-insensitive repo_id matching connects differing case custody and event rows.
+        conn.execute("INSERT INTO custody VALUES ('mix1','One')", [])
+            .unwrap();
+        let mut mixed_stmt = conn.prepare(EVENTS).unwrap();
+        let mixed_events = read_events(&mut mixed_stmt).unwrap();
+        let one_ev = mixed_events.iter().find(|e| e.repo_id == "one").unwrap();
+        assert_eq!(one_ev.local_copies, 3);
+        assert_eq!(one_ev.unreplicated_copies, 2);
+        assert_eq!(state(&conn, "ONE").unwrap(), Some(true));
     }
 }

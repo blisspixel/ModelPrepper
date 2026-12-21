@@ -1,6 +1,6 @@
 //! Edit one library preference at a time. Disk and catalog work stays on the worker.
 use super::{Job, Pick, action, card, note, path_input, row, section, title, warning};
-use eframe::egui::{TextEdit, Ui, vec2};
+use eframe::egui::{Button, Label, Popup, RichText, ScrollArea, TextEdit, Ui, vec2};
 use modelprepper::{
     Config, Error, Result, cli,
     plan::digest,
@@ -10,6 +10,7 @@ use modelprepper::{
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -215,19 +216,20 @@ fn schedule_panel(ui: &mut Ui, panel: &mut SchedulePreview, submit: &mut Option<
             panel.report = None;
             panel.status = None;
         }
-        let binary = Path::new(&panel.binary);
-        if panel.binary.is_empty() {
+        let trimmed_binary = panel.binary.trim();
+        let binary = Path::new(trimmed_binary);
+        if trimmed_binary.is_empty() {
             note(
                 ui,
                 "Choose the separately installed CLI to preview a schedule or check a timer. The desktop archive does not include it.",
             );
         }
-        if !panel.binary.is_empty() && !binary.is_absolute() {
+        if !trimmed_binary.is_empty() && !binary.is_absolute() {
             warning(ui, "Choose the CLI executable or enter its full path.");
         }
         ui.add_enabled_ui(binary.is_absolute(), |ui| {
             if ui.button("Remember CLI path").clicked() {
-                panel.remembered = Some(crate::appearance::remember_cli(&panel.binary));
+                panel.remembered = Some(crate::appearance::remember_cli(trimmed_binary));
             }
             match panel.remembered {
                 Some(true) => note(ui, "CLI path saved on this computer."),
@@ -278,13 +280,17 @@ fn schedule_panel(ui: &mut Ui, panel: &mut SchedulePreview, submit: &mut Option<
         row(ui, "Watches", &report.watch_count.to_string());
         row(ui, "Preview digest", &report.preview);
         note(ui, &report.window_advice);
-        note(
-            ui,
-            &format!(
-                "Install from CLI: modelprepper schedule install --config \"{}\" --preview {}",
-                report.config, report.preview
-            ),
+        let install_cmd = format!(
+            "modelprepper schedule install --config \"{}\" --preview {}",
+            report.config, report.preview
         );
+        note(ui, "Run this command to install the schedule:");
+        ui.horizontal_wrapped(|ui| {
+            ui.add(Label::new(RichText::new(&install_cmd).monospace()).selectable(true));
+            if ui.button("Copy install command").clicked() {
+                ui.ctx().copy_text(install_cmd);
+            }
+        });
         ui.collapsing("Paths and proposed files", |ui| {
             if let Some(cli) = report.command.first() {
                 row(ui, "CLI", cli);
@@ -412,7 +418,10 @@ pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
     });
     note(ui, &settings.snapshot.path.display().to_string());
     let mut editing = settings.edit.borrow_mut();
-    if ui.is_enabled() && ui.input(|i| i.key_pressed(eframe::egui::Key::Escape)) {
+    if ui.is_enabled()
+        && !Popup::is_any_open(ui.ctx())
+        && ui.input(|i| !i.modifiers.any() && i.key_pressed(eframe::egui::Key::Escape))
+    {
         *editing = None;
     }
     let Some(edit) = editing.as_mut() else {
@@ -425,7 +434,7 @@ pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
                 card(ui, |ui| {
                     let mut edit_button = |ui: &mut Ui| {
                         if ui
-                            .button(format!("Edit {}", field.title.to_lowercase()))
+                            .add(Button::new(format!("Edit {}", field.title.to_lowercase())).wrap())
                             .clicked()
                         {
                             *editing = Some(Edit {
@@ -507,7 +516,6 @@ pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
                             key: field.key,
                             value,
                         })));
-                        close = true;
                     }
                 });
             }
@@ -544,6 +552,7 @@ pub(crate) fn language_section(
             ),
         );
         let mut changed = false;
+        let lang_label = ui.label("Catalog notice language").id;
         let current_label = format!("{} ({})", report.active.native_name, report.active.tag);
         eframe::egui::ComboBox::from_id_salt("offline_language_picker")
             .width(ui.available_width().min(240.))
@@ -559,7 +568,9 @@ pub(crate) fn language_section(
                         changed = true;
                     }
                 }
-            });
+            })
+            .response
+            .labelled_by(lang_label);
         ui.horizontal_wrapped(|ui| {
             if selected_lang.is_some() && ui.button("Follow system locale").clicked() {
                 *selected_lang = None;
@@ -652,6 +663,7 @@ pub(crate) fn guide_section(ui: &mut Ui, preview: &mut bool, submit: &mut Option
                 ("Ctrl/Cmd+4", "Source events"),
                 ("Ctrl/Cmd+5", "Settings"),
                 ("Ctrl/Cmd+R", "Refresh current local view"),
+                ("Esc", "Leave a confirmation, preview, or open edit"),
             ] {
                 row(ui, keys, dest);
             }
@@ -723,22 +735,30 @@ pub(crate) fn update_result(
             "Choose an empty folder",
             Pick::Folder,
         );
+        let trimmed_folder = folder.trim();
+        let folder_abs =
+            !trimmed_folder.is_empty() && std::path::Path::new(trimmed_folder).is_absolute();
+        if !trimmed_folder.is_empty() && !folder_abs {
+            warning(
+                ui,
+                "Choose an empty destination folder using its full path.",
+            );
+        }
         note(
             ui,
             "The download is checked against SHA-256 and SHA-512 before it is saved. The current install is not replaced.",
         );
-        if action(ui, "Download verified archive") {
-            let destination = PathBuf::from(folder.as_str());
-            if destination.is_absolute()
+        ui.add_enabled_ui(folder_abs && report.target_tag.is_some(), |ui| {
+            if action(ui, "Download verified archive")
                 && let Some(tag) = report.target_tag.clone()
             {
                 *submit = Some(Job::SaveDesktopUpdate {
                     preview,
                     tag,
-                    destination,
+                    destination: PathBuf::from(trimmed_folder),
                 });
             }
-        }
+        });
     }
     if ui.button("Back to settings").clicked() {
         *submit = Some(Job::Settings);
@@ -777,13 +797,12 @@ fn update_sentence(status: &str) -> &'static str {
     }
 }
 
-fn bundled_notices(ui: &mut Ui) {
+fn load_bundled_notices() -> Vec<(&'static str, String)> {
     let Some(exe) = std::env::current_exe().ok() else {
-        note(ui, "License and notices ship inside the desktop archive.");
-        return;
+        return Vec::new();
     };
     let dir = resource_dir(&exe);
-    let mut shown = false;
+    let mut loaded = Vec::new();
     for name in ["LICENSE", "THIRD-PARTY-NOTICES.txt", "START-HERE.txt"] {
         let path = dir.join(name);
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
@@ -795,16 +814,27 @@ fn bundled_notices(ui: &mut Ui) {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        shown = true;
-        ui.collapsing(name, |ui| {
-            ui.label(text);
-        });
+        loaded.push((name, text));
     }
-    if !shown {
+    loaded
+}
+
+fn bundled_notices(ui: &mut Ui) {
+    static NOTICES: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+    let entries = NOTICES.get_or_init(load_bundled_notices);
+    if entries.is_empty() {
         note(
             ui,
             "License and notices ship inside the desktop archive. A source build keeps them in the repository.",
         );
+        return;
+    }
+    for (name, text) in entries {
+        ui.collapsing(*name, |ui| {
+            ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                ui.add(Label::new(text).wrap().selectable(true));
+            });
+        });
     }
 }
 

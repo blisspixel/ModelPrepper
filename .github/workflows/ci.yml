@@ -14,8 +14,9 @@ jobs:
     name: Native (${{ matrix.os }})
     strategy:
       fail-fast: false
+      # Keep Linux builds on Ubuntu 24.04 LTS so binaries stay within GLIBC 2.39 for Debian 13 and Ubuntu 24.04.
       matrix:
-        os: [ubuntu-latest, ubuntu-26.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -42,6 +43,9 @@ jobs:
       - name: Verify system service syntax without installing it
         if: runner.os == 'Linux'
         run: cargo xtask check-units --binary target/release/modelprepper
+      - name: Verify Linux glibc compatibility ceiling
+        if: runner.os == 'Linux'
+        run: cargo xtask check-elf --binary target/release/modelprepper --max-glibc 2.39
       - name: Check provisioning helper scripts
         if: runner.os == 'Linux'
         run: |
@@ -79,8 +83,9 @@ jobs:
     name: Desktop (${{ matrix.os }})
     strategy:
       fail-fast: false
+      # Keep Linux builds on Ubuntu 24.04 LTS so binaries stay within GLIBC 2.39 for Debian 13 and Ubuntu 24.04.
       matrix:
-        os: [ubuntu-latest, ubuntu-26.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -109,6 +114,10 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
           MODELPREPPER_CONFIG: ${{ runner.temp }}/desktop-smoke/config.toml
         run: timeout 60s xvfb-run -a target/debug/modelprepper-desktop --smoke-test
+      - name: Verify Linux desktop glibc compatibility ceiling
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: cargo xtask check-elf --binary desktop/target/debug/modelprepper-desktop --max-glibc 2.39
 
       - name: Launch and close the Windows desktop application
         if: runner.os == 'Windows'

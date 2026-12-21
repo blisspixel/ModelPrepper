@@ -6,19 +6,19 @@ Read [first steps](start.md) in your language. Open `START-HERE.txt` next to the
 
 ## Download the preview
 
-Choose a desktop archive from [v0.21.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.21.0). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.22.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.22.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.21.0/modelprepper-v0.21.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.21.0/modelprepper-v0.21.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.21.0/modelprepper-v0.21.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.21.0/modelprepper-v0.21.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.22.0/modelprepper-v0.22.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.22.0/modelprepper-v0.22.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.22.0/modelprepper-v0.22.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.22.0/modelprepper-v0.22.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
-These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and [build from source](#run-from-a-checkout) if needed. Linux requires a graphical session and OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
+These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and [build from source](#run-from-a-checkout) if needed. Linux archives target `glibc 2.39+` (built on Ubuntu 24.04 LTS for x64 and ARM64 and checked against a `max-glibc 2.39` ELF symbol ceiling for Debian 13, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, and newer hosts) and require a graphical session with OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.21.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.22.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -54,7 +54,7 @@ These Linux examples use small local files. Choose an image for a larger view.
 
 ## Shortcuts and notices
 
-With a vault open and no text field active, press Ctrl (Cmd on macOS) plus 1 for Library, 2 for Add model, 3 for Saved reviews, 4 for Source events or 5 for Settings. Ctrl/Cmd+R refreshes supported local views. Escape backs out of a review decision or local folder confirmation. Settings includes a glossary and commands you can copy.
+With a vault open, no text field focused, and no dropdown popup open, press Ctrl (Cmd on macOS) plus 1 for Library, 2 for Add model, 3 for Saved reviews, 4 for Source events, or 5 for Settings. Ctrl/Cmd+R refreshes supported local views (Library, Saved reviews, Source events, Settings, Retention preview, Linked tools, and open Reviews). When no popup menu is open, plain Escape backs out of confirmations, offline previews, sub-forms, local-folder prompts, Settings edits, close prompts, and inspection/verification/retention/tool-links reports without committing changes. Tab and Shift+Tab walk controls with visible 2 px focus outlines, automatic scroll-to-focus inside the main scroll view, and contextual AccessKit labels on repeated buttons and dropdowns. Settings includes a glossary and CLI companion commands you can copy.
 
 **Language (offline catalog)** remembers a choice among 50 languages for two notices, on Add model and **Verify offline recovery locator**. Controls stay in English. The locator check reads local JSON without contacting a mirror or granting approval. **About ModelPrepper** shows the desktop version. [Check for a desktop update](#check-for-a-desktop-update) only after you press the button.
 

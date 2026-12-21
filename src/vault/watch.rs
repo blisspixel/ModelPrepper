@@ -440,14 +440,22 @@ fn period_total(config: &Config, period_start: &str) -> Result<u64> {
 }
 
 pub(super) fn ledger_total(db: &rusqlite::Connection, period_start: &str) -> Result<u64> {
-    let total: i64 = db
-        .query_row(
-            "SELECT COALESCE(SUM(payload_bytes), 0) FROM period_charges WHERE period_start=?1",
-            [period_start],
-            |row| row.get(0),
-        )
+    let mut stmt = db
+        .prepare("SELECT payload_bytes FROM period_charges WHERE period_start=?1")
         .map_err(super::db)?;
-    u64::try_from(total).map_err(|_| Error::new("size_overflow", "period charges exceed u64"))
+    let rows = stmt
+        .query_map([period_start], |row| row.get::<_, i64>(0))
+        .map_err(super::db)?;
+    let mut total = 0_u64;
+    for row in rows {
+        let value = row.map_err(super::db)?;
+        let bytes = u64::try_from(value)
+            .map_err(|_| Error::new("size_overflow", "period charges exceed u64"))?;
+        total = total
+            .checked_add(bytes)
+            .ok_or_else(|| Error::new("size_overflow", "period charges exceed u64"))?;
+    }
+    Ok(total)
 }
 
 #[cfg(test)]

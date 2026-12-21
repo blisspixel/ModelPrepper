@@ -138,8 +138,9 @@ pub fn install(ctx: &Context) {
         s.visuals.window_stroke = Stroke::new(1., c.edge);
         s.visuals.extreme_bg_color = c.canvas;
         s.visuals.faint_bg_color = c.hover;
+        s.visuals.collapsing_header_frame = true;
         s.visuals.selection.bg_fill = c.selected;
-        s.visuals.selection.stroke = Stroke::new(1.5, c.ink);
+        s.visuals.selection.stroke = Stroke::new(2., c.focus);
         s.visuals.hyperlink_color = c.focus;
         s.visuals.widgets.inactive.bg_fill = c.panel;
         s.visuals.widgets.inactive.weak_bg_fill = c.panel;
@@ -163,7 +164,7 @@ pub fn install(ctx: &Context) {
         s.visuals.widgets.inactive.bg_stroke = Stroke::new(1., c.edge);
         s.visuals.widgets.hovered.bg_fill = c.hover;
         s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.5, c.focus);
-        s.visuals.widgets.active.bg_stroke = Stroke::new(1.5, c.focus);
+        s.visuals.widgets.active.bg_stroke = Stroke::new(2., c.focus);
         for t in [TextStyle::Body, TextStyle::Button] {
             s.text_styles.insert(t, FontId::proportional(14.));
         }
@@ -243,14 +244,14 @@ pub fn warning(ui: &mut Ui, text: &str) {
 pub fn row(ui: &mut Ui, key: &str, value: &str) {
     if ui.available_width() < 420. {
         ui.label(RichText::new(key).size(14.).color(colors(ui).muted));
-        ui.add(egui::Label::new(value).wrap());
+        ui.add(egui::Label::new(value).wrap().selectable(true));
     } else {
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(156., 0.), Layout::top_down(Align::Min), |ui| {
                 ui.set_min_width(156.);
                 note(ui, key);
             });
-            ui.add(egui::Label::new(value).wrap());
+            ui.add(egui::Label::new(value).wrap().selectable(true));
         });
     }
 }
@@ -275,6 +276,7 @@ pub fn action(ui: &mut Ui, text: &str) -> bool {
                 .strong()
                 .color(colors(ui).canvas),
         )
+        .wrap()
         .fill(colors(ui).ink)
         .stroke(Stroke::NONE)
         .corner_radius(7),
@@ -355,43 +357,65 @@ pub enum Pick {
 
 pub fn path_input(ui: &mut Ui, label: &str, value: &mut String, hint: &str, kind: Pick) {
     let id = ui.label(RichText::new(label).strong()).id;
-    ui.horizontal(|ui| {
-        let width = (ui.available_width() - 102.).max(80.);
+    let mut browse_clicked = false;
+    let stacked = ui.available_width() < 260.;
+    if stacked {
         ui.add(
             TextEdit::singleline(value)
                 .margin(vec2(10., 9.))
-                .desired_width(width - 20.)
+                .desired_width(f32::INFINITY)
                 .hint_text(hint),
         )
         .labelled_by(id);
-        if ui
+        let browse = ui
             .button("Browse...")
-            .on_hover_text(format!("Choose {label}"))
-            .clicked()
-        {
-            let dialog = rfd::FileDialog::new().set_title(label);
-            let picked = match kind {
-                Pick::Folder => dialog.pick_folder(),
-                Pick::Binary => dialog.pick_file(),
-                Pick::Config => dialog.add_filter("Configuration", &["toml"]).pick_file(),
-                Pick::SaveConfig => dialog.set_file_name("config.toml").save_file(),
-                Pick::Snapshot => dialog.set_file_name("catalog-backup.sqlite3").save_file(),
-                Pick::Feed => dialog
-                    .add_filter("Feed files", &["json", "xml", "rss", "atom"])
-                    .pick_file(),
-                Pick::LocatorManifest => dialog.add_filter("JSON manifest", &["json"]).pick_file(),
-            };
-            if let Some(path) = picked {
-                if let Some(s) = path.to_str() {
-                    *value = s.to_owned();
-                    ui.data_mut(|d| d.remove::<bool>(id));
-                } else {
-                    value.clear();
-                    ui.data_mut(|d| d.insert_temp(id, true));
-                }
+            .on_hover_text(format!("Choose {label}"));
+        browse.widget_info(|| {
+            WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("Browse...: {label}"))
+        });
+        browse_clicked = browse.clicked();
+    } else {
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 118.).max(80.);
+            ui.add(
+                TextEdit::singleline(value)
+                    .margin(vec2(10., 9.))
+                    .desired_width((width - 20.).max(40.))
+                    .hint_text(hint),
+            )
+            .labelled_by(id);
+            let browse = ui
+                .button("Browse...")
+                .on_hover_text(format!("Choose {label}"));
+            browse.widget_info(|| {
+                WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("Browse...: {label}"))
+            });
+            browse_clicked = browse.clicked();
+        });
+    }
+    if browse_clicked {
+        let dialog = rfd::FileDialog::new().set_title(label);
+        let picked = match kind {
+            Pick::Folder => dialog.pick_folder(),
+            Pick::Binary => dialog.pick_file(),
+            Pick::Config => dialog.add_filter("Configuration", &["toml"]).pick_file(),
+            Pick::SaveConfig => dialog.set_file_name("config.toml").save_file(),
+            Pick::Snapshot => dialog.set_file_name("catalog-backup.sqlite3").save_file(),
+            Pick::Feed => dialog
+                .add_filter("Feed files", &["json", "xml", "rss", "atom"])
+                .pick_file(),
+            Pick::LocatorManifest => dialog.add_filter("JSON manifest", &["json"]).pick_file(),
+        };
+        if let Some(path) = picked {
+            if let Some(s) = path.to_str() {
+                *value = s.to_owned();
+                ui.data_mut(|d| d.remove::<bool>(id));
+            } else {
+                value.clear();
+                ui.data_mut(|d| d.insert_temp(id, true));
             }
         }
-    });
+    }
     if ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
         warning(
             ui,

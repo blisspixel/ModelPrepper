@@ -16,18 +16,18 @@ Keep the returned checksum, original config and previous binary. [Restore instru
 
 For the native window, use the [desktop archives](desktop.md#download-the-preview). The commands below install or update only the CLI.
 
-Install a CLI preview by naming the version. Replace `v0.21.0` with the preview you want from the [releases page](https://github.com/blisspixel/ModelPrepper/releases).
+Install a CLI preview by naming the version. Replace `v0.22.0` with the preview you want from the [releases page](https://github.com/blisspixel/ModelPrepper/releases).
 
 Windows PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.21.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.22.0
 ```
 
 Linux and macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.21.0
+curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.22.0
 ```
 
 The installer verifies the archive against the release `SHA256SUMS` and checks the executable version before installing. Later, `modelprepper update --version <tag>` moves to another preview.
@@ -60,20 +60,20 @@ The bootstrap and checksums come from project-controlled GitHub hosting. Checksu
 
 The macOS installer selects the native ARM64 archive even when the terminal runs under Rosetta. The historical v0.2.0 preview also included an Intel Mac archive. Future builds target Apple silicon only.
 
-This table identifies archive formats, not qualified production releases. Linux glibc baseline, supported OS versions, and each architecture need actual release testing. Musl, Windows ARM64, and arbitrary NAS appliances are not implied support. Unsupported architectures fail with an explanation.
+This table identifies archive formats, not qualified clean-machine production releases. Linux CLI and desktop archives target `glibc 2.39+` (built on Ubuntu 24.04 LTS for x64 and ARM64 and gated by `max-glibc 2.39`, compatible with Debian 13, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, and newer hosts); broader distro and clean-machine tests remain open. Musl, Windows ARM64, and arbitrary NAS appliances are not implied support. Unsupported architectures fail with an explanation.
 
 Windows updates current-process and user PATH unless -NoPath is supplied. Open a new terminal for other processes to see the change. Linux/macOS print an instruction if the directory is outside PATH and do not edit shell startup files. Installers do not request administrator privileges, create a vault, download a model, schedule jobs, or change collections.
 
 ## Pin a version or directory
 
-Download and review the script before passing options. These examples assume a published v0.1.0 and reviewed local scripts:
+Download and review the script before passing options. These examples target a published preview tag (`v0.22.0`) with reviewed local scripts:
 
 ```powershell
-.\install.ps1 -Version v0.1.0 -InstallDir C:\Tools\ModelPrepper -NoPath
+.\install.ps1 -Version v0.22.0 -InstallDir C:\Tools\ModelPrepper -NoPath
 ```
 
 ```sh
-sh install.sh --version v0.1.0 --install-dir "$HOME/tools/modelprepper"
+sh install.sh --version v0.22.0 --install-dir "$HOME/tools/modelprepper"
 ```
 
 Prerelease tags can be selected explicitly. The default latest endpoint selects stable releases. There is no source-build fallback or background upgrade. Rerun with a chosen version to upgrade or downgrade. Model data remains separate from the executable.
@@ -85,7 +85,7 @@ Installed native binaries provide an explicit `update` command that contacts Git
 ```text
 modelprepper update --check
 modelprepper update
-modelprepper update --version v0.21.0 --yes
+modelprepper update --version v0.22.0 --yes
 ```
 
 `update --check` reports the current version, the latest stable release version, and the release notes URL without downloading an archive. `update` prompts for confirmation (or requires `--yes` when non-interactive), downloads `SHA256SUMS` (and `SHA512SUMS` when published) plus the platform archive, verifies the exact SHA-256 and SHA-512 digests, checks archive entries and `--version`, and replaces the executable only after all checks pass. Any failure or cancellation leaves the current binary untouched.
@@ -103,11 +103,11 @@ Linked installation ancestors or executable destinations are rejected. Checksum 
 Keep the reviewed installer, platform archive, trusted `SHA256SUMS` (and `SHA512SUMS` for independent archival verification), license, dependency notices, and provenance on independent media. Pass the archive's exact trusted SHA-256 digest:
 
 ```powershell
-.\install.ps1 -Version v0.1.0 -ArchivePath .\modelprepper-v0.1.0-x86_64-pc-windows-msvc.zip -Sha256 YOUR_DIGEST -NoPath
+.\install.ps1 -Version v0.22.0 -ArchivePath .\modelprepper-v0.22.0-x86_64-pc-windows-msvc.zip -Sha256 YOUR_DIGEST -NoPath
 ```
 
 ```sh
-sh install.sh --version v0.1.0 --archive ./modelprepper-v0.1.0-x86_64-unknown-linux-gnu.tar.gz --sha256 YOUR_DIGEST
+sh install.sh --version v0.22.0 --archive ./modelprepper-v0.22.0-x86_64-unknown-linux-gnu.tar.gz --sha256 YOUR_DIGEST
 ```
 
 Replace YOUR_DIGEST with 64 lowercase hexadecimal characters. Offline installation makes no network requests and still checks archive contents and executable version. A trusted local binary can also be copied and run directly.
@@ -118,7 +118,7 @@ Replace YOUR_DIGEST with 64 lowercase hexadecimal characters. Offline installati
 
 ```text
 cargo build --locked --release
-cargo xtask package --binary target/release/modelprepper.exe --version v0.1.0 --output-dir target/release-assets
+cargo xtask package --binary target/release/modelprepper.exe --version v0.22.0 --output-dir target/release-assets
 cargo xtask test-installers --binary target/release/modelprepper.exe
 ```
 

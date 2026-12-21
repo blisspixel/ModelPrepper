@@ -1045,7 +1045,7 @@ pub(crate) fn execute_with(
             starter,
         }) => {
             if starter {
-                let located = if config.is_file() {
+                let located = if config.exists() {
                     Some(located_config(&config)?)
                 } else {
                     None

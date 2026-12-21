@@ -358,10 +358,12 @@ fn replica_with(
     }
     disks.check()?;
     if let Some(parent) = published.parent() {
-        fs::create_dir_all(parent).map_err(super::io)?;
-        adoption::sync_dir(parent)?;
+        super::create_dir_all_synced(&dest_root, parent)?;
     }
     fs::rename(&staging, &published).map_err(super::io)?;
+    if let Some(parent) = staging.parent() {
+        adoption::sync_dir(parent)?;
+    }
     if let Some(parent) = published.parent() {
         adoption::sync_dir(parent)?;
     }
@@ -668,6 +670,7 @@ fn scan_bundles(
                 || item.revision != group[0].revision
                 || item.provenance != group[0].provenance
                 || item.manifest != group[0].manifest
+                || item.relative != group[0].relative
         }) {
             conflicts.push(group[0].bundle_id.clone());
         } else if let Err(error) = record_found(&catalog, &config.storage.default_volume, group) {
@@ -1073,11 +1076,14 @@ fn publish_baseline(
         checkpoint,
     )?;
     volume.require_identity(&vault_id)?;
+    let volume_root = fs::canonicalize(&volume.path).map_err(super::io)?;
     if let Some(parent) = published.parent() {
-        fs::create_dir_all(parent).map_err(super::io)?;
-        adoption::sync_dir(parent)?;
+        super::create_dir_all_synced(&volume_root, parent)?;
     }
     fs::rename(&staging, &published).map_err(super::io)?;
+    if let Some(parent) = staging.parent() {
+        adoption::sync_dir(parent)?;
+    }
     if let Some(parent) = published.parent() {
         adoption::sync_dir(parent)?;
     }
@@ -1332,8 +1338,10 @@ pub fn verify_sealed_with_progress(
     {
         return Err(conflict());
     }
+    if !safe_relative(&row.relative) {
+        return Err(conflict());
+    }
     let expected_relative = if adoption::valid_relative_dir(&row.repo, &row.revision, &row.relative)
-        && safe_relative(&row.relative)
     {
         row.relative.clone()
     } else {
@@ -1727,13 +1735,16 @@ fn find_bundles(
                 continue;
             }
             let bundle_name = path.file_name().and_then(|name| name.to_str()) == Some(BUNDLE_NAME);
-            let is_selection_child = revision_root
-                && !has_direct_bundle
+            let is_hex16_dir = revision_root
                 && meta.is_dir()
                 && path
                     .file_name()
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| crate::validation::validate_hex(name, 16).is_ok());
+            let is_selection_child = is_hex16_dir
+                && (!has_direct_bundle
+                    || fs::symlink_metadata(path.join(BUNDLE_NAME))
+                        .is_ok_and(|bundle_meta| !linked(&bundle_meta) && bundle_meta.is_file()));
             // Revision roots and per-selection roots reserve `modelprepper-bundle.json`.
             if meta.is_dir() && !((revision_root || selection_root) && bundle_name) {
                 let child_inside_payload =
@@ -1937,7 +1948,7 @@ fn stage_payload_files(
     admit(needed)?;
     if let Some(parent) = staging.parent() {
         fs::create_dir_all(parent).map_err(super::io)?;
-        adoption::sync_dir(parent)?;
+        super::create_dir_all_synced(parent, staging)?;
     }
     for file in pending.into_values() {
         admit(file.size_bytes)?;
@@ -1970,43 +1981,70 @@ fn copy_hashed(from_root: &Path, to_root: &Path, file: &ManifestFile) -> Result<
     let to = crate::verify::local_path(to_root, &file.path);
     let from = crate::verify::local_path(from_root, &file.path);
     if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).map_err(super::io)?;
-        adoption::sync_dir(parent)?;
+        super::create_dir_all_synced(to_root, parent)?;
+    }
+    let partial = adoption::partial_path(&to);
+    check_path(&partial)?;
+    match fs::symlink_metadata(&partial) {
+        Ok(meta) => {
+            if super::is_link_or_reparse(&meta) || !meta.is_file() {
+                return Err(conflict());
+            }
+            fs::remove_file(&partial).map_err(super::io)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(super::io(error)),
     }
     let mut input = File::open(&from).map_err(super::io)?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&to)
+        .open(&partial)
         .map_err(super::io)?;
     let mut buffer = [0_u8; 64 * 1024];
     let mut count = 0_u64;
     loop {
-        let length = input.read(&mut buffer).map_err(super::io)?;
+        let length = match input.read(&mut buffer) {
+            Ok(length) => length,
+            Err(error) => {
+                drop(output);
+                let _ = fs::remove_file(&partial);
+                return Err(super::io(error));
+            }
+        };
         if length == 0 {
             break;
         }
         count = count.saturating_add(length as u64);
         if count > file.size_bytes {
             drop(output);
-            let _ = fs::remove_file(&to);
+            let _ = fs::remove_file(&partial);
             return Err(Error::new(
                 "size_mismatch",
                 format!("{} size_mismatch", file.path),
             ));
         }
-        output.write_all(&buffer[..length]).map_err(super::io)?;
+        if let Err(error) = output.write_all(&buffer[..length]) {
+            drop(output);
+            let _ = fs::remove_file(&partial);
+            return Err(super::io(error));
+        }
     }
     if count != file.size_bytes {
         drop(output);
-        let _ = fs::remove_file(&to);
+        let _ = fs::remove_file(&partial);
         return Err(Error::new(
             "size_mismatch",
             format!("{} size_mismatch", file.path),
         ));
     }
-    output.sync_all().map_err(super::io)?;
+    if let Err(error) = output.sync_all() {
+        drop(output);
+        let _ = fs::remove_file(&partial);
+        return Err(super::io(error));
+    }
     drop(output);
+    fs::rename(&partial, &to).map_err(super::io)?;
     if let Some(parent) = to.parent() {
         adoption::sync_dir(parent)?;
     }

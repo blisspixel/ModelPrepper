@@ -1,37 +1,37 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-20T20:22:08+00:00",
-  "platform": "Linux",
-  "version": "modelprepper 0.21.0",
-  "source_digest": "1aca4d231e13272bfc6714533e01e08146311a6c46708b56f04a88707cdccb74",
+  "captured_at": "2026-12-21T21:33:57+00:00",
+  "platform": "Windows",
+  "version": "modelprepper 0.22.0",
+  "source_digest": "2b066f0ca0171ce3bd67f8eb78de9fafa60557536bf4f8dbda3e2687576ce3be",
   "captures": [
     {
       "command": "modelprepper --help",
       "output": "cli-help.txt",
       "image": "cli-help.png",
-      "output_sha256": "eccac1b8c72b26947cb4ee96e730eae02d95430ce697b19c874eb58ef05b1be4",
-      "image_sha256": "c0236a0ee2f65c8631f6c24204d08524d9a17ac8f2a3b4a712cf113e8eedc955"
+      "output_sha256": "66545f850af433bf599826c696142c73a4361b6e1725a2316e84027b8745cedb",
+      "image_sha256": "9cbb7691120a2cd69d5e6c49bc25e353064be2ec31fc03fffde3722db3086625"
     },
     {
       "command": "modelprepper setup --root vault --config config.toml --reserve 1GB --budget 1GB",
       "output": "cli-setup.txt",
       "image": "cli-setup.png",
-      "output_sha256": "ff7fa246489db6c52565faf3ae2370076470c7c9e7914207d3e9f6e97d9ae431",
-      "image_sha256": "d313e38911d7a1a7341a756e3f9df9a9b5175b907e68d3b41968424d3349162f"
+      "output_sha256": "28783b100592cf7d7a8fcffb60e09431f0f191d4f59c867723fa988390047982",
+      "image_sha256": "59d514a4dad4f4224e8b717faa76da6a7b42734a76cffe5bc62f2615344035ee"
     },
     {
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "71cfffaec1d593b46fb7f03ee76c019e3c7a6517b71cda034013ebe1b3c661b2",
-      "image_sha256": "0fd9eb59e06d5d09333e25e7ba79760ff99fee2532631ca97913b6ee0f90dc95"
+      "output_sha256": "b14427dac7b8edf3939c207957e5a4afdcd1576d7b4cd93a433547a156159d87",
+      "image_sha256": "8ddffd409d6fb6d95e3de701a1afe55f56b65b2a3df2a795aa167b8fe2e73766"
     },
     {
       "command": "modelprepper add Qwen/Qwen2.5-0.5B-Instruct --config config.toml",
       "output": "cli-add.txt",
       "image": "cli-add.png",
-      "output_sha256": "15fcf555d8fdfa48f0b1d7b826a1e25574e6a85653a176b855bff30fe186b0c1",
-      "image_sha256": "a1dd75e1db1a76b5f420af6c1a702f109947cbe471a57c6f09ae8ca27eb70c9c"
+      "output_sha256": "59c76cb87f574269209ea08e114a720945da6e03106dae55d89c79b42532873b",
+      "image_sha256": "809962c83159d3cc56cafde3425a671f3f417ad1af1c60f6bf651af7bf68f759"
     }
   ]
 }

@@ -1,11 +1,11 @@
-ready  vault 31c27021
+ready  vault ffa80ec3
   catalog  0 originals, 0 backups, 0 without a backup
   quota  primary  0 B of 1 GB
   checks  daily configured, 0 watched, timer not checked
   downloads  any time
   source alerts  0 open
   network route  direct
-  primary  mounted  btrfs  1.2 TB (1.1 TiB) free
-  path  /home/pueo/.cache/tmp/modelprepper-demo-vcFzYb/vault/models
+  primary  mounted  ntfs  513.1 GB (477.8 GiB) free
+  path  D:\temp-mp\modelprepper-demo-NJ1jhr\vault\models
   preserved  none yet
 next: modelprepper add <org/model>

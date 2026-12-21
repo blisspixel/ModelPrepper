@@ -1,106 +1,100 @@
 # Interfaces
 
-The executable implements config init/check, init with an existing config, offline status, resolve for public models, plan against an untrusted local inventory, `fetch` for one granted revision, `watch` for one pass over configured watches, `schedule` preview/install/remove for one timer at the configured check frequency, `settings` and `settings set`, and offline `replica`, `rebuild`, and `import`. Resolve fetches bounded metadata and license evidence. `fetch` downloads one granted plan. `watch` can download a newly resolved revision, and only when that plan already has a current grant and the UTC-week byte ceiling still has room. `decide --decision approve` records that grant. See [contracts.md](contracts.md). The table below describes the target interface; commands that are not implemented, and broader behavior, remain proposed. The implemented watch command is `watch --config --stage`. `watch add`, `watch list`, and `watch remove` are not implemented. The implemented schedule commands are `schedule preview`, `schedule install --preview`, and `schedule remove`. The implemented collection commands are `collection preview --file`, `collection store --config --file`, `collection list --config`, `collection show --config --name`, `collection remove --config --name`, `collection custody --config --name`, `collection export --config --name --output`, and `collection diff --config --file`. They do not resolve or download entries. `discover --file` searches the reviewed source catalog and does not rank, download, or approve. `collection select --config --name --file` keeps stored entries by exact text and does not rank them. `verify-sealed --config --plan` hashes one custody plan and does not download it. A directory symlink is not followed. Watches are entries in the config file.
+ModelPrepper exposes one shared Rust vault library across the CLI, read-only TUI (`modelprepper tui`), read-only stdio MCP server (`modelprepper mcp`), and the separate `desktop/` GUI workspace. Every interface enforces the same review, approval, disk-identity, and integrity contracts in [contracts.md](contracts.md).
 
-The [headless Linux deployment profile](headless-linux.md) uses the existing CLI. A persistent worker, policy admission and recommendation providers remain future interfaces.
+Progress lines go to stderr when stderr is a terminal so stdout stays parseable for `--json` or `--pretty`. Scheduled and non-interactive commands never prompt; undecided reviews remain `pending`. Commands return explicit exit codes (0 for success or expected no-work, 1 for application failures, 2 for argument errors).
 
-## CLI
+## Implemented CLI commands
 
-| Command | Behavior | Source network? |
+### Setup and vault inspection
+
+| Command | Behavior | Source network |
 | --- | --- | --- |
-| init | Create validated config, local catalog, and adopt volume. | No |
-| doctor | Check local paths, permissions, schemas, filesystem support. | Only explicit source check |
-| watch add/list/remove | Manage preservation targets; removal retains copies. | No, resolution happens in plan |
-| plan | Resolve watches and produce immutable plans. | Yes |
-| decide | Approve or reject an existing plan id. | No |
-| pull | Run approved queued transfers or resume jobs. | Yes |
-| status | Inventory, jobs, space, replicas, readiness. | Only explicit source check |
-| verify | Quick metadata or full payload check. | No |
-| repair | Plan recovery from replicas or pinned source. | Only explicit source recovery |
-| replica | Copy, rehash, and record a second volume copy. | No hub access |
-| export/import | Portable bundles and inspected adoption. | No |
-| catalog backup/recover | Consistent snapshot or new catalog from manifests. | No |
-| volume add/list | Adopt storage and show availability. | No |
-| schedule preview/install/remove | Manage requested native OS jobs. | No |
-| mcp | Optional local adapter to application commands. | Only delegated source operations |
+| `setup` | Preview or create a validated config, catalog, and empty primary disk (`--yes` required to write). Never approves downloads or starts timers. | No |
+| `config init` / `config check` | Write an exclusive config file or validate paths, quotas, and policy limits offline. | No |
+| `init` | Initialize the SQLite catalog and adopt configured storage directories. | No |
+| `add-volume` | Preview and register an existing empty backup folder on another disk (`--confirm DIGEST` required). | No |
+| `status` | Report catalog overview, disk states, preserved copies, replicas, protected pins, and saved events. | No |
+| `brief` | Print a path-free, model-free summary of disk state, pending reviews, and open alerts. | No |
+| `explain` | Preview or send (`--send-local`) counts and disk readiness to a trusted loopback Ollama server only. | No hub access |
+| `alerts` | Read unresolved publisher access changes from the local catalog (`--fail-on-open` exits nonzero on open alerts). | No |
+| `settings` / `settings set` | Show or atomically update `quota`, `keep-free`, `weekly-cap`, `downloads-folder`, `check-frequency`, and `download-window`. | No |
+| `catalog-backup` / `catalog-restore` | Export a standalone SQLite snapshot with SHA-256 or restore one into a missing catalog directory. | No |
+| `update` | Explicitly check GitHub Releases or download and verify an archive against `SHA256SUMS` / `SHA512SUMS` (`update --check` or `--yes`). | GitHub Releases |
+| `languages` | Inspect the compiled offline notice catalog across 50 languages. | No |
+| `tui` | Keyboard-first read-only interactive terminal view (opens an existing catalog read-only without running migrations). | No |
+| `mcp` | Read-only MCP JSON-RPC 2.0 stdio server exposing library, status, review, alert, schedule, retention, and locator inspection tools. | No |
 
-Every mutating operation supports an inspectable plan where meaningful. JSON output is a versioned contract. Progress goes to stderr so stdout remains parseable. No interactive prompts occur in scheduled/noninteractive commands; ambiguous decisions stay pending.
+### Source reviews and approvals
 
-Document stable reason codes and exit semantics in M0. Expected no-work conditions are successful outcomes with reason codes; damaged files and invalid configuration are nonzero failures.
+| Command | Behavior | Source network |
+| --- | --- | --- |
+| `lineup` | Compare candidate hardware memory/storage fit against a starter lineup offline. | No |
+| `add` | Offline destination preview (`add <repo>` or `add --starter`), or online metadata and license capture with `--review`. | With `--review` |
+| `resolve` | Resolve a public Hugging Face branch/tag/commit to an immutable commit hash and inspect license evidence. | Yes |
+| `propose` | Save an immutable `SourceReview` and `Proposal` in the catalog (pending your explicit decision). | Yes |
+| `proposals list` / `proposals show` | Page through saved reviews or inspect one 64-hex `plan_id` offline. | No |
+| `decide` | Record `--decision approve` (binding selection, bounds, disk, and policy) or `reject` on a saved plan. | No |
+| `discover-hub` | Bounded manual Hugging Face model query (up to 20 results per page) with optional offline snapshot export; never ranks or approves. | Yes |
+| `scout` | Offline URL preview or opt-in `--check` / `--replay` for one exact pinned weight file. | With `--check` |
+| `news-check` | Bounded offline reader for local JSON Feed 1.1, RSS 2.0, and Atom files (1 MiB / 200-item cap; DTD/XXE refused). | No |
 
-## Configuration sketch
+### Local copies, custody, recovery, and readiness
 
-Illustrative future configuration. The current validator accepts only the subset in [examples/config.toml](../examples/config.toml). The implemented file profiles are `publisher-safetensors-v1` and `selected-gguf-v1`, and `include_gguf` stays false. A `[[watches]]` entry may also name its own `profile` and `select` list; see the commented watch in that example. The `[discovery]` and `[worries]` sections below are not implemented. `discover` reads a separate constraint file and does not read this config:
+| Command | Behavior | Source network |
+| --- | --- | --- |
+| `verify-local` | Verify an existing local folder against a saved `--plan` offline, or against `--repo` online. | With `--repo` only |
+| `adopt` | Copy or move a matched local folder into custody as `upstream-verified (local source)` without granting download rights. | No |
+| `fetch` | Download and verify one approved plan in resumable ranged segments and seal it into custody. | Yes |
+| `verify-sealed` | Hash every file of a sealed custody copy or `--volume` replica and compare against bundle manifests (ignores directory symlinks). | No |
+| `inspect-gguf` | Bounded offline GGUF v3 header and tensor-range inspector with optional `--template-sha256` comparison. | No |
+| `replica` | Copy and rehash one verified custody revision onto another mounted vault disk. | No |
+| `rebuild` | Reconstruct custody and replica rows offline from `modelprepper-bundle.json` manifests into a missing catalog. | No |
+| `import` | Copy an unverified local folder as `local-baseline` without upstream provenance claims. | No |
+| `local list` | Inspect local Ollama manifest stores offline and match digests against recorded custody rows when `--config` is passed. | No |
+| `keep-tools` / `restore-tools` / `tool-guide` | Save curated local runtime folders as data with explicit confirmation previews, or inspect offline starter tool guides. | No |
+| `link-tools` / `tool-links` | Save or verify explicit links between a preserved model plan and a saved tool set without running anything. | No |
+| `protect` / `protected` / `retention-preview` | Pin or unpin exact revisions in the protected stash, list protected copies, or dry-run retention pools (never deletes files). | No |
+| `verify-locator` | Validate a bounded local schema-1 recovery locator JSON manifest against a saved review offline. | No |
 
-```toml
-schema_version = 1
-catalog_path = "C:/ModelVault/catalog"
+### Offline planning, collections, watches, and scheduling
 
-[licenses]
-allow = ["mit", "apache-2.0"]
+| Command | Behavior | Source network |
+| --- | --- | --- |
+| `plan` / `budget` / `kit` | Preview a synthetic or saved inventory, check deduplicated physical totals against ceilings, and inspect declared kit slots offline. | No |
+| `collection` | `preview`, `store`, `list`, `show`, `remove`, `custody`, `select`, `export`, and `diff` for operator TOML lists; never resolves, ranks, downloads, or retires copies. | No |
+| `discover` | Search the embedded reviewed source catalog by explicit `role`, `status`, or `id` in catalog order (no ranking). | No |
+| `watch` | Run one bounded pass across configured `[[watches]]` entries, recording access alerts and fetching only inside valid grants and weekly caps. | Yes |
+| `schedule` | `preview`, `install --preview DIGEST`, `remove`, `status`, `pause`, `resume`, and `system-health` for host timers (systemd, launchd, Task Scheduler). | No |
 
-[storage]
-default_volume = "home-disk"
-max_stored_bytes = "500 GB"
-min_free_bytes = "20 GB"
+## Configuration
 
-[transfer]
-max_transfer_bytes_per_period = "5 TB"
-period = "utc-week"
-max_parallel_files = 2
+The current validator accepts the documented fields in [examples/config.toml](../examples/config.toml). Implemented file profiles are `publisher-safetensors-v1` and `selected-gguf-v1`, with `include_repo_code = false` and `include_gguf = false` by default. Individual `[[watches]]` entries can also name their own `profile` and `select` list.
 
-[approval]
-mode = "manual"
+Tokens come only from explicitly selected environment or OS credential sources when needed, never from config files, command-line arguments, or manifests. Volumes identify themselves by their persisted marker UUID rather than OS mount point alone.
 
-[files]
-profile = "publisher-safetensors-v1"
-include_repo_code = false
-include_gguf = false
+Planned future CLI commands (`watch add/list/remove`, automated `doctor` / `repair`, and policy-driven retention retirement) are not implemented and remain tracked in [roadmap.md](roadmap.md).
 
-[[volumes]]
-label = "home-disk"
-path = "E:/Models"
+## Collections and discovery
 
-[[watches]]
-source = "huggingface"
-repo_type = "model"
-repo_id = "HuggingFaceTB/SmolLM2-1.7B-Instruct"
-revision = "main"
-update_policy = "propose"
+`collection preview` validates and lists explicit schema-1 TOML entries without contacting publishers, resolving revisions, or mutating the catalog. `collection store`, `show`, `list`, `remove`, `export`, and `diff` manage named lists in the catalog. Removing a list leaves archived revisions untouched.
 
-[discovery]
-enabled = false
-
-[worries]
-order = ["category_pressure", "publisher_gone", "host_dependency"]
-narrative = "Keep useful published models that may become harder to obtain."
-
-[worries.signals.category_pressure]
-card_terms = []
-```
-
-Replace paths for your OS. Tokens come from explicitly selected environment or OS credential sources, not config, command-line arguments, or manifests.
-
-The volume label is user-facing. volume.json UUID is the identity. Automatic rules require a separate explicit rule with source, license, profile, and size bounds; a size threshold alone is insufficient.
+`collection custody` matches stored entries against custody rows by exact `repo_id` and revision text (labeling 40-hex lowercase commits `commit` and other strings `name`), sums `measured_bytes` only when manifests agree, charges a category ceiling only when every entry naming that category has `measured_bytes`, counts replica rows and declared base dependents, and explains why retirement remains blocked. `discover` searches only the embedded reviewed source catalog in catalog order without ranking. `discover-hub` queries Hugging Face explicitly without ranking or granting transfers.
 
 ## Scheduling
 
-`collection preview` lists explicit entries from a local TOML file. An entry may name a representation, kit slots, and a declared base, and the file may name a category ceiling. The preview records them and an evaluation attribution. It does not apply the name, charge the ceiling, rank by the attribution, check an evidence statement, or verify a provenance statement. It does not preserve the base. A repeated declared base is listed and not merged. It does not resolve revisions or start a download. `collection store` writes the parsed list into the catalog and `collection show` reads it back. `collection list` pages the stored names in name order and does not rank them. `collection remove` deletes that stored name and does not delete archived revisions. `collection custody` counts catalog rows with the same repository and revision text and does not hash or download them. A 40-character lowercase hex revision is labeled `commit`. Any other accepted revision is labeled `name`. The label is not a resolution. When every matching manifest records `size_bytes` and those totals agree, the report shows that sum. A missing manifest or disagreeing totals stay unmeasured. `collection custody` charges a written category ceiling only when every entry that names it has `measured_bytes`. The same measured total can count toward each category that entry names. An unmeasured entry is left out, a partial sum is not reported, and no size is invented. Preview, store, and show still leave `applied` false. `discover` searches the reviewed source catalog for an explicit role, status, or source id. Matches stay in catalog order. It does not rank them, contact a network, or approve a transfer. The `[discovery] enabled = false` sketch is not a command. `collection select` keeps stored entries whose category, representation, or evaluation text matches exactly. Stored order is kept. `evaluation_value` is not a score, and `ranked` stays false. `verify-sealed` hashes one custody plan with the existing file hash. A directory symlink is not followed. Other plans are not read. `collection custody` does not become a rehash. Nothing is downloaded. `collection export` writes that stored list to a new schema 1 file and does not change the catalog. `collection diff` compares one schema 1 file with the stored list and does not change either. Storing does not apply those fields. Ranking is not implemented. `collection custody` lists the matching plan ids in plan id order. A replica row is not listed. Nothing is dropped or merged. Each listed plan names its stored volume and its own manifest total when that manifest parses. Disagreeing plans stay listed. Nothing is retired. Each listed plan counts replica rows with that plan id. Other entries in the same stored list that name this repository and revision as a declared base are counted as dependents. A replica row is not a custody plan. Counting them does not retire a copy. Each entry names why it is not retired. No sealed copy, the last sealed copy, and declared dependents are named when they apply. Retirement is not approved, and nothing is retired.
+`schedule preview` renders the exact command, absolute config and stage paths, working directory, timezone, and removal command for one `watch` pass without modifying host files. `schedule install` writes and enables the host timer only when `--preview` matches that digest. `schedule remove` removes only the ModelPrepper timer.
 
-`schedule preview` shows the command, absolute config path, absolute stage path, working directory, timezone, and removal command. It changes nothing. `schedule install` writes the unit and enables that timer only when `--preview` is the digest of that text. `schedule remove` disables and deletes only the ModelPrepper timer. The timer runs `watch` once and exits. It does not call `decide`. systemd and Task Scheduler use Monday 00:05 UTC. launchd converts Monday 02:05 UTC to the host's local weekday, hour, and minute at preview/install time so the trigger lands inside Monday UTC across +-1 hour DST transitions. The byte ceiling stays the configured UTC-week cap. CI injects the host runner and does not enable a live timer.
+systemd and Task Scheduler target Monday 00:05 UTC. launchd converts Monday 02:05 UTC to the host's local weekday, hour, and minute so triggers stay inside Monday UTC across daylight saving transitions. Transfer caps stay bound to the configured UTC week. Automated CI exercises injected host runners and does not enable live timers.
 
 ## MCP
 
-Implement only after the CLI and recovery contracts pass. stdio is the first transport. Confirm the supported [MCP specification](https://modelcontextprotocol.io/specification/latest) and [Rust SDK](https://github.com/modelcontextprotocol/rust-sdk) at that milestone.
+`modelprepper mcp` implements a bounded, read-only JSON-RPC 2.0 server over stdio with 10 inspection tools (`vault_status`, `vault_brief`, `vault_proposals`, `vault_proposal`, `vault_events`, `vault_settings`, `vault_protected`, `vault_retention_preview`, `vault_tool_links`, and `starter_fit`).
 
-Read tools expose status, plans, volumes, and jobs. Mutation tools decide an existing plan or queue approved work. An agent cannot invent download URLs or bypass the planner. It may add a watch only through the same validation as CLI, when authorized.
-
-MCP queues persistent work; the CLI worker or OS scheduler owns transfers. Disconnecting a client does not delete queued jobs or mark unfinished work complete. Do not spawn untracked background children to simulate durability.
-
-Remote HTTP access is deferred until an explicit authentication/TLS/origin design exists. Localhost binding is not a remote-access solution.
+- Clients cannot approve plans, download files, mutate config, install timers, or spawn untracked child processes.
+- Malformed requests, invalid IDs, unknown params, and invalid inputs (including zero-revision retention requests) fail cleanly with JSON-RPC errors.
+- Write-capable MCP tools and authenticated remote HTTP transports remain deferred in [roadmap.md](roadmap.md#m9-optional-interfaces).
 
 ## Agent package
 
-An optional package may provide instructions and MCP configuration following the [Agent Plugins specification](https://agent-plugins.org/specification). Validate the exact supported format when implemented.
-
-Instructions require reading status and the concrete plan before decisions. Prior user authorization may establish approval scope; do not repeatedly request permission already granted. Vault data is user-owned storage, never disposable plugin state.
+[plugins/modelprepper](../plugins/modelprepper/plugin.json) packages workspace skills and usage instructions for external hosts. See [agent skills](agent-skills.md) for current scope and safety rules.

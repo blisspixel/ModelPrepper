@@ -1445,4 +1445,42 @@ fn lineup_uses_review_decisions_and_never_replaces_a_decline() {
         assert_eq!(coder["disposition"], "declined");
         assert_eq!(coder["included"], false);
     }
+
+    // Null metadata on an unrelated proposal row does not break lineup.
+    let catalog = open_catalog(&config, false).unwrap();
+    catalog
+        .db
+        .execute(
+            "INSERT INTO proposals (id, created_at, decision, observed_available_bytes, document) VALUES (?1, 1, 'pending', '100', '{}')",
+            rusqlite::params!["e".repeat(64)],
+        )
+        .unwrap();
+    drop(catalog);
+    let rows_after_null = read(&config);
+    assert_eq!(
+        rows_after_null["Qwen/Qwen4-35B-A3B"]["disposition"],
+        "previously_approved"
+    );
+
+    // An older rejected proposal never overrides a newer approved proposal for the same selection.
+    let newer = grant_inventory(
+        &changed,
+        pinned(
+            "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+            "2e1fd397ee46e1388853d2af2c993145b0f1098a",
+        ),
+    );
+    assert_ne!(newer.plan_id, saved.plan_id);
+    let catalog = open_catalog(&changed, false).unwrap();
+    catalog
+        .db
+        .execute(
+            "UPDATE proposals SET created_at = created_at + 100 WHERE id = ?1",
+            rusqlite::params![newer.plan_id],
+        )
+        .unwrap();
+    drop(catalog);
+    let coder_after = &read(&changed)["Qwen/Qwen2.5-Coder-1.5B-Instruct"];
+    assert_eq!(coder_after["disposition"], "previously_approved");
+    assert_eq!(coder_after["plan_id"], newer.plan_id);
 }

@@ -2,100 +2,122 @@
 
 [![CI](https://github.com/blisspixel/ModelPrepper/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blisspixel/ModelPrepper/actions/workflows/ci.yml)
 
-**Keep the models you care about on disks you control.**
+**Keep verified copies of open-weight AI models on disks you own.**
 
-> The knowledge of millions of writers, scientists, and programmers is now compressed into open AI models, and it can be gated, licensed away, or deleted quietly. ModelPrepper is a library for the age of AI: find, verify, and keep the models that carry human knowledge, on disks you own.
+[Install](docs/installation.md) | [Desktop Preview](docs/desktop.md) | [Quick Start](#quick-start) | [Interfaces](docs/interfaces.md) | [Contracts](docs/contracts.md) | [Roadmap](docs/roadmap.md)
 
-ModelPrepper provides a native Rust desktop app and command-line tool for keeping verified copies of open-weight AI models on your own disks, just in case access changes. You can verify a saved copy and rebuild your catalog offline. To know a model will work when you need it, [test it offline with the runtime you plan to use](docs/validation-drills.md#offline-task-and-restore). ModelPrepper needs no account, sends no telemetry, and runs without Python, Docker, a GPU, or a server.
+ModelPrepper is a native Rust command-line utility and desktop application for personal preservation of open-weight AI models on storage you control. It pins public Hugging Face commits, verifies license evidence and file digests, downloads in resumable segments after your explicit approval, seals self-contained folders, keeps verified replicas across separate disks, and rebuilds its SQLite catalog offline from on-disk bundles.
 
-[Agent skills](docs/agent-skills.md) can help you check backup gaps offline or research which models to keep using public sources. You choose what to save.
+There are no user accounts, no telemetry, and no required Python, Docker, GPU, or background server.
 
-Run `modelprepper brief` for an offline check. The CLI can also [ask a trusted Ollama model to explain a snapshot](docs/getting-started.md#optional-ollama-explanation). Preview the counts before sending anything. The model cannot approve transfers or change the vault.
+## Trust boundary and flow
 
-[First steps in 58 language and script variants](docs/start.md) are available offline in each desktop archive. Translations are drafts. Settings offers 50 languages for two notices on Add model and recovery locator verification. Controls remain in English.
+Every step stays separate on purpose:
+
+```text
+  preview (offline) ---> review (metadata + terms) ---> decide --decision approve ---> fetch / watch ---> verify-sealed / replica
+```
+
+What ModelPrepper never does:
+
+- Never auto-approves or starts downloads from a preview, a metadata review, or closing a window.
+- Never deletes saved model copies when upstream access changes, a review is rejected, or disk space fills.
+- Never follows directory symlinks when sealing, hashing, verifying, importing, or replicating files.
+- Never ranks models by popularity or evaluation scores, syncs shared collections online, or exposes write access over MCP.
+- Never treats file hash verification alone as proof a model runs offline; test each preserved copy with its runtime via a [validation drill](docs/validation-drills.md#offline-task-and-restore).
+
+## Interfaces at a glance
+
+| Surface | Mode | Entrypoint |
+| --- | --- | --- |
+| CLI & JSON | Full setup, source reviews, approvals, fetch, watch, verification, rebuild, offline tools | `modelprepper <command>` |
+| Terminal view | Keyboard-first read-only inspector (no catalog migrations) | `modelprepper tui` |
+| Desktop app | Native Rust GUI (`eframe` + AccessKit) for Linux, macOS Apple silicon, Windows x64 | [Desktop archives](docs/desktop.md) |
+| Agent integration | Read-only MCP stdio JSON-RPC server (10 read-only tools) and workspace skill | `modelprepper mcp` |
 
 ## Why
 
-This project holds that publishing and keeping code, mathematics, and model weights is free expression, and that people anywhere should be able to keep the tools they rely on without permission or surveillance. Access to knowledge has been cut off before, and pressure on open models is growing. Read the full stance, its history, and where things are headed in [why ModelPrepper exists](docs/why.md).
+> The knowledge of millions of writers, scientists, and programmers is now compressed into open AI models, and it can be gated, licensed away, or deleted quietly. ModelPrepper is a library for the age of AI: find, verify, and keep the models that carry human knowledge, on disks you own.
 
-You are responsible for what you download, keep, run, and share, and for the laws that apply to you. This is not legal advice; see [responsibilities and limits](docs/notice.md).
+Access to code, weights, and documentation can disappear without notice. ModelPrepper prioritizes durability, inspectability, and offline recovery on hardware you own. Read [why ModelPrepper exists](docs/why.md) and [responsibilities and limits](docs/notice.md) before relying on an archive.
 
-## What it does
+## Capabilities
 
-- **Plan for your hardware.** [Compare a lineup](docs/getting-started.md#choose-a-lineup-for-your-hardware) against a small laptop allowance or an archive budget. Choose the memory target of the computer that will run each model.
-- **Verify and keep.** Pin a model to an exact commit, check its license evidence, approve it, and ModelPrepper downloads it in resumable segments, checks every file against the publisher's hashes, and seals it as an ordinary self-contained folder.
-- **Watch.** Check for new commits on demand or set up a schedule. If a repository becomes unavailable, a revision goes missing, or access is restricted, ModelPrepper records the event and shows which copies it protects.
-- **Check a headless vault.** [Inspect the Linux data mount and watch history](docs/headless-linux.md#check-a-system-watch-when-the-disk-is-missing) even when a disconnected disk prevents a scheduled check.
-- **Check an access claim.** [Compare two dated checks of one pinned weight file](docs/getting-started.md#check-access-to-one-weight-file) without downloading it.
-- **Keep what makes it usable.** [Save local runtime installers, dependencies and instructions](docs/getting-started.md#keep-tools-offline) alongside your models. Verify the files and try a real task offline.
-- **Recover.** Saved models stay on disk when a publisher disappears or storage fills up. ModelPrepper does not automatically delete them. You can rebuild the catalog offline or keep an optional second copy elsewhere.
-- **Stay in control.** `modelprepper settings` shows the quota, free-space reserve, weekly download cap, downloads folder, and check frequency in plain words, and `settings set quota 400GB` changes one. Model payload transfers need approval. Source reviews retrieve metadata and supporting evidence. There is no sharing service.
-
-You can [install a preview](docs/installation.md#install-a-preview) on Linux, macOS (M1 or newer) or Windows. There is no stable binary release yet. [Implementation status](docs/implementation-status.md) lists exactly what works today and the [roadmap](docs/roadmap.md) what comes next.
+- **Plan for your hardware.** Compare a candidate lineup against RAM, storage quota, and reserve limits offline (`add --starter`, `lineup`, `budget`, `kit`), plus bounded opt-in Hugging Face search (`discover-hub`).
+- **Verify and keep.** Pin a public repository revision to its exact commit, inspect saved license and policy evidence, record manual approval, download in resumable ranged segments, verify SHA-256 and SHA-512 digests, and seal an ordinary folder you can read without ModelPrepper.
+- **Watch and preserve history.** Run bounded passes over configured `[[watches]]` or generate host scheduler units (`schedule preview` / `install` / `remove`). Open publisher access changes are recorded locally (`alerts`) without removing saved copies.
+- **Check offline readiness and local runtimes.** Save curated runtime installers and task notes as data (`keep-tools` / `restore-tools`), link models to saved tool sets (`link-tools`), inspect GGUF headers and template digests offline (`inspect-gguf`), inspect local Ollama stores (`local list`), and check retained files (`readiness`).
+- **Recover and isolate failures.** Adopt verified local copies (`verify-local`, `adopt`), replicate across separate physical disks (`add-volume`, `replica`), snapshot or restore the catalog SQLite database (`catalog-backup`, `catalog-restore`), and rebuild from volume manifests offline (`rebuild`).
+- **Check a headless server or weight link.** Inspect [headless Linux data mounts and watch events](docs/headless-linux.md) even when a disk is offline, run path-free local summaries (`brief`) or explicit loopback Ollama explanations (`explain`), check single weight availability (`scout`), and inspect local RSS/Atom/JSON feeds (`news-check`) or recovery locators (`verify-locator`).
 
 ## Desktop preview
 
-[Download the native desktop preview](docs/desktop.md#download-the-preview) for Linux, Apple silicon Macs or Windows. Set up a vault, preview a model offline and inspect the publisher review. Approve the exact selection, then download, pause or resume it. Already have the files? Check a local folder against a saved review and copy matching files offline. In Settings, **Check for updates** contacts GitHub only after you press it and can save a verified archive. It does not replace the running program, and opening the window does not check. The desktop packages have no publisher signature. Use the CLI with the same vault for scheduling.
+The native desktop app wraps the same Rust library as the CLI for Linux x64/ARM64 (`glibc 2.39+`, tested on Ubuntu 24.04 LTS / Debian 13+), Apple silicon macOS, and Windows x64, with full keyboard navigation (`Ctrl/Cmd+1-5`, `Ctrl/Cmd+R`, popup-safe `Esc`, `Tab` scroll-to-focus) and 50 offline notice languages ([first steps](docs/start.md)). See [desktop guide and screenshots](docs/desktop.md).
 
-Choose **System**, **Light** or **Dark**. [Compare storage layouts](docs/storage-layouts.md) for a small removable drive, a laptop, a NAS or a large archive.
+## Install and build
 
-**Library** shows what you have saved, what you watch, publisher alerts and space used on the default disk. Filter by model, disk, revision or plan. These examples use small local test files on Linux.
+Current `v0.x` previews publish checksummed artifacts and GitHub build attestations as prereleases (`v0.22.0`). Clean-machine multi-OS and physical media drills remain tracked in [roadmap](docs/roadmap.md). See [installation](docs/installation.md) for checksum verification, offline archive flags, and catalog backup instructions before upgrading.
 
-[![Library showing saved models, tools and storage](docs/assets/desktop-library.png)](docs/assets/desktop-library.png)
+- **Windows PowerShell (CLI):**
 
-[See setup, tool preservation and verification screenshots](docs/desktop.md#screenshots).
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.22.0
+```
 
-[Create a vault](docs/desktop.md#first-run) or open the configuration you already use with the CLI. [Settings](docs/desktop.md#settings-and-scheduled-checks) lets you review a change before saving. Set [download hours](docs/getting-started.md#download-hours) to keep payload transfers out of the day. **Source events** and [CLI alerts](docs/getting-started.md#publisher-alerts) report saved access changes without contacting publishers.
+- **Linux / macOS Apple silicon (CLI):**
 
-[What would you need for six months with unreliable internet?](docs/offline-tools.md) Open [Keep tools offline](docs/desktop.md#keep-tools-offline) or run `modelprepper tool-guide agent` for a local checklist. Save the installers, dependencies and instructions you need. **Restore tools** checks and copies them into a fresh folder without running anything.
+```sh
+curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.22.0
+```
 
-For an optional extra copy, choose a second disk during setup or [add one later](docs/desktop.md#add-a-backup-disk) to [keep a verified replica](docs/desktop.md#keep-a-second-model-copy). [Back up the catalog](docs/desktop.md#back-up-the-catalog) separately to keep your reviews and decisions. If the database is lost, [rebuild offline](docs/desktop.md#recover-a-missing-catalog) from your disks.
+- **Build from source** with the [pinned Rust toolchain](rust-toolchain.toml):
 
-On a server or a small device, run [`modelprepper brief`](docs/getting-started.md#local-briefing) for a local summary of disk space, saved access alerts and decisions waiting for review. No AI service is required.
-
-[Compare workflows across the desktop, CLI and JSON](docs/workflows.md). See the [background check guide](docs/getting-started.md#check-timer) for unattended use.
+```sh
+cargo build --locked --release
+cargo run --locked --manifest-path desktop/Cargo.toml
+```
 
 ## Quick start
 
-You can [choose a network route](docs/getting-started.md#choose-a-network-route) before contacting a publisher. [Privacy on disk](docs/storage.md#privacy-on-disk) explains what the vault records locally.
+> Already have a vault? [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.16.0 use catalog schema 9; versions 0.17.0 and later upgrade the catalog to schema 11.
 
-**Already have a vault?** [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.16.0 use catalog schema 9. Versions 0.17.0 and later open and upgrade the catalog to schema 11. Keep the backup if you need to return to an older version.
+1. Preview and initialize an empty vault (never starts downloads or timers):
 
-For a new vault, install the preview and run `modelprepper setup`. On first launch in an interactive terminal, `modelprepper` alone also opens the preview. You can see where files would go and how much space is free before anything is written. To use a different disk, include `--root` with an empty folder on that disk.
+```sh
+modelprepper setup
+modelprepper setup --budget 400GB --reserve 20GB --yes
+modelprepper status
+```
 
-Choose your own storage limit. This example creates an empty vault under your home folder and keeps 20 GB free on a disk with enough room. Use the same folder and reserve options you previewed.
+1. Preview a public model offline, then inspect metadata and license evidence explicitly:
 
-    modelprepper setup --budget 400GB --reserve 20GB --yes
-    modelprepper status
+```sh
+modelprepper add Qwen/Qwen2.5-0.5B-Instruct
+modelprepper add Qwen/Qwen2.5-0.5B-Instruct --review
+```
 
-Paste a public Hugging Face model page or type its name. Check the disk, storage limit and network route offline. The model name is an example. Its availability and size are still unknown.
+1. Open the read-only terminal view or agent adapter:
 
-    modelprepper add Qwen/Qwen2.5-0.5B-Instruct
+```sh
+modelprepper tui
+modelprepper mcp
+```
 
-To contact Hugging Face and save a [source review](docs/source-reviews.md), repeat with `--review`. Check the pinned commit, license, selected files, size and any blockers. Downloading weights requires separate approval.
-
-    modelprepper add Qwen/Qwen2.5-0.5B-Instruct --review
-
-A verified copy tells you the selected files match. A [readiness check](docs/getting-started.md#check-offline-readiness) inspects a local recipe. Only an offline task run tests a particular model and runtime together. The current recipe checker accepts publisher safetensors text models. You can also [inspect GGUF structure and template digests](docs/getting-started.md#inspect-a-saved-gguf) without running the model. A preserved GGUF still needs its own offline test.
-
-[Getting started](docs/getting-started.md) covers adopting a folder you already have, replicas, offline rebuild, watches, and the timer. [Installation](docs/installation.md) covers the native installers.
-
-CLI examples include [setup](docs/assets/cli-setup.png), [adding a model](docs/assets/cli-add.png), [vault status](docs/assets/cli-status.png) and [all commands](docs/assets/cli-help.png).
+See [getting started](docs/getting-started.md) for local folder adoption, GGUF inspection, replicas, catalog recovery, watches, and timers, or view captured CLI examples: [setup](docs/assets/cli-setup.png), [adding a model](docs/assets/cli-add.png), [vault status](docs/assets/cli-status.png), and [all commands](docs/assets/cli-help.png).
 
 ## Documentation
 
-| Use it | Understand it |
-| --- | --- |
-| [Getting started](docs/getting-started.md) | [Why ModelPrepper exists](docs/why.md) |
-| [Installation](docs/installation.md) | [Project principles](intent.md) |
-| [Implementation status](docs/implementation-status.md) | [Architecture](docs/architecture.md) |
-| [Archival policies](docs/archive-policy.md) | [Contracts and reason codes](docs/contracts.md) |
-| [Storage and recovery](docs/storage.md) | [Integrity and post-quantum readiness](docs/integrity.md) |
-| [Headless Linux host](docs/headless-linux.md) | [Roadmap](docs/roadmap.md) |
-| [Responsibilities and limits](docs/notice.md) | [Contributing](CONTRIBUTING.md) |
+| Use and Deploy | Interfaces and Policy | Architecture and Specs |
+| --- | --- | --- |
+| [Installation](docs/installation.md) | [Interfaces (CLI, TUI, MCP)](docs/interfaces.md) | [Architecture](docs/architecture.md) |
+| [Getting started](docs/getting-started.md) | [Workflow comparison](docs/workflows.md) | [Contracts and reason codes](docs/contracts.md) |
+| [Desktop guide](docs/desktop.md) | [Source reviews](docs/source-reviews.md) | [Integrity and hashes](docs/integrity.md) |
+| [Headless Linux host](docs/headless-linux.md) | [Archival policies](docs/archive-policy.md) | [Implementation status](docs/implementation-status.md) |
+| [Offline tools](docs/offline-tools.md) | [Storage and recovery](docs/storage.md) | [Roadmap](docs/roadmap.md) |
+| [Validation drills](docs/validation-drills.md) | [Agent skills](docs/agent-skills.md) | [Why ModelPrepper exists](docs/why.md) |
 
-More: [product plan](docs/product.md), [user experience](docs/user-experience.md), [source reviews](docs/source-reviews.md), [preservation and offline readiness](docs/preservation.md), [quality and CI gates](docs/quality.md), [release gates](docs/release.md), [dependencies](docs/stack.md), [validation drills](docs/validation-drills.md), [model sources](docs/model-sources.md), [related projects](docs/related-projects.md), [CLI captures](docs/screenshots.md), and the optional [Omarchy bar chip](plugins/omarchy-presence/README.md).
+See [Model source catalog](docs/model-sources.md), [Responsibilities and limits](docs/notice.md), [Project principles](intent.md), and [Contributing](CONTRIBUTING.md).
 
 ## License
 
-Code and documentation are [MIT licensed](LICENSE). Preserved models keep their own licenses. The software is provided as is, without warranty; a checksum does not make a model safe or runnable. Read the [full responsibilities and limits](docs/notice.md) before relying on it.
+MIT. See [LICENSE](LICENSE) and [responsibilities and limits](docs/notice.md).
