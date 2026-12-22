@@ -133,7 +133,9 @@ jobs:
             cargo xtask package --binary target/release/modelprepper.exe --version "$RELEASE_TAG" --output-dir release-assets
           else
             sh -n install.sh
-            cargo xtask check-elf --binary target/release/modelprepper --max-glibc 2.39
+            if [[ "$RUNNER_OS" == "Linux" ]]; then
+              cargo xtask check-elf --binary target/release/modelprepper --max-glibc 2.39
+            fi
             cargo xtask test-installers --binary target/release/modelprepper
             cargo xtask package --binary target/release/modelprepper --version "$RELEASE_TAG" --output-dir release-assets
           fi
