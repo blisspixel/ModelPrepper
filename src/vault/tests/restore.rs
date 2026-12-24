@@ -144,6 +144,8 @@ fn granted(config: &crate::Config, requested: &str) -> crate::vault::Proposal {
             mode: "resolved_inventory",
             transfer_authorized: false,
             terms_not_captured: Vec::new(),
+            hub_repo_id: None,
+            hub_created_at: None,
             inventory,
             evidence: vec![CapturedEvidence {
                 path: "LICENSE".into(),

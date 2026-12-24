@@ -465,7 +465,7 @@ fn invalid_range_headers_never_append_to_existing_data() {
             response(206, "Content-Range: bytes 3-5/6\r\n", b"de"),
             "invalid_range",
         ),
-        (response(416, "", b""), "range_not_honored"),
+        (response(416, "", b""), "range_rejected"),
     ] {
         let mut file = tempfile::tempfile().unwrap();
         let model = expected(b"abcdef");

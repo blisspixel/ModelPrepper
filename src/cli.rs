@@ -641,6 +641,60 @@ pub enum LocalCopiesCommand {
         #[arg(long)]
         template_sha256: Option<String>,
     },
+    /// Inspect Safetensors headers and chat templates in a saved bundle offline.
+    InspectSafetensors {
+        /// Directory containing modelprepper-bundle.json.
+        #[arg(long)]
+        bundle: PathBuf,
+    },
+    /// Verify oldest or unverified custody and replica bundles offline within an optional byte budget.
+    Scrub {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Stop before exceeding this total verified byte limit (e.g. 20GB).
+        #[arg(long)]
+        max_bytes: Option<String>,
+        /// Check previously unverified and oldest-verified copies first.
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        oldest_first: bool,
+    },
+    /// Repair a damaged custody copy from a verified replica, or heal a replica from custody.
+    Repair {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Custody plan id to repair.
+        #[arg(long)]
+        plan: String,
+        /// Verified donor replica volume label (heals primary custody).
+        #[arg(long, conflicts_with = "to_replica")]
+        from_replica: Option<String>,
+        /// Damaged target replica volume label (heals replica from primary custody).
+        #[arg(long, conflicts_with = "from_replica")]
+        to_replica: Option<String>,
+    },
+    /// Export one verified sealed bundle as an RFC 8493 BagIt v1.0 directory.
+    ExportBagit {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Custody plan id to export.
+        #[arg(long)]
+        plan: String,
+        /// New absolute directory path outside the catalog and vault volumes.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Compare two saved status snapshots offline.
+    VaultDiff {
+        /// Path to the first saved status snapshot file.
+        #[arg(long)]
+        left: PathBuf,
+        /// Path to the second saved status snapshot file.
+        #[arg(long)]
+        right: PathBuf,
+    },
     /// Hash one preserved plan on its custody volume or a named replica.
     VerifySealed {
         /// Compare verified payload with a target disk allowance such as 20GB.
@@ -1520,6 +1574,58 @@ pub(crate) fn execute_with(
             let report = crate::vault::inspect_gguf(&bundle, template_sha256.as_deref())?;
             show(&view, &report, report.status == "inspected", |report| {
                 crate::present::render_inspection(report, view.columns)
+            })
+        }
+        Command::LocalCopies(LocalCopiesCommand::InspectSafetensors { bundle }) => {
+            let report = crate::vault::inspect_safetensors(&bundle)?;
+            show(&view, &report, report.status == "inspected", |report| {
+                crate::present::render_safetensors_inspection(report, view.columns)
+            })
+        }
+        Command::LocalCopies(LocalCopiesCommand::Scrub {
+            config,
+            max_bytes,
+            oldest_first,
+        }) => {
+            let limit = max_bytes
+                .as_deref()
+                .map(|raw| crate::settings::parse_size(raw, false))
+                .transpose()?;
+            let report = crate::vault::scrub(&located_config(&config)?, limit, oldest_first)?;
+            show(&view, &report, report.ok, |report| {
+                crate::present::render_scrub(report, view.columns)
+            })
+        }
+        Command::LocalCopies(LocalCopiesCommand::Repair {
+            config,
+            plan,
+            from_replica,
+            to_replica,
+        }) => {
+            let report = crate::vault::repair(
+                &located_config(&config)?,
+                &plan,
+                from_replica.as_deref(),
+                to_replica.as_deref(),
+            )?;
+            show(&view, &report, true, |report| {
+                crate::present::render_repair(report, view.columns)
+            })
+        }
+        Command::LocalCopies(LocalCopiesCommand::ExportBagit {
+            config,
+            plan,
+            output,
+        }) => {
+            let report = crate::vault::export_bagit(&located_config(&config)?, &plan, &output)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_bagit_export(report, view.columns)
+            })
+        }
+        Command::LocalCopies(LocalCopiesCommand::VaultDiff { left, right }) => {
+            let report = crate::vault::vault_diff(&left, &right)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_vault_diff(report, view.columns)
             })
         }
         Command::LocalCopies(LocalCopiesCommand::VerifySealed {

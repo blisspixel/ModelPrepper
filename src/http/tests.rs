@@ -316,3 +316,22 @@ fn nested_blob_urls_are_rejected_without_recursive_origin_evaluation() {
     }
     validate_url(&Url::parse("https://huggingface.co/model").unwrap(), None).unwrap();
 }
+
+#[test]
+fn parses_ratelimit_and_retry_after_headers_with_cap() {
+    use ureq::http::{HeaderMap, HeaderValue};
+    let mut headers = HeaderMap::new();
+    assert_eq!(parse_retry_after_seconds(&headers), None);
+    headers.insert("ratelimit", HeaderValue::from_static("\"api\";r=0;t=42"));
+    assert_eq!(parse_retry_after_seconds(&headers), Some(42));
+    headers.insert("ratelimit", HeaderValue::from_static("\"api\";r=0;t=99999"));
+    assert_eq!(
+        parse_retry_after_seconds(&headers),
+        Some(MAX_RETRY_AFTER_SECONDS)
+    );
+    headers.clear();
+    headers.insert("retry-after", HeaderValue::from_static("17"));
+    assert_eq!(parse_retry_after_seconds(&headers), Some(17));
+    headers.insert("retry-after", HeaderValue::from_static("not-a-number"));
+    assert_eq!(parse_retry_after_seconds(&headers), None);
+}

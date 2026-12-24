@@ -40,6 +40,8 @@ fn save(config: &crate::Config, inventory: Inventory) -> crate::vault::Proposal 
             mode: "resolved_inventory",
             transfer_authorized: false,
             terms_not_captured: Vec::new(),
+            hub_repo_id: None,
+            hub_created_at: None,
             inventory,
             evidence: vec![CapturedEvidence {
                 path: "LICENSE".into(),
@@ -84,7 +86,7 @@ fn a_grant_names_the_review_bounds_volume_and_policy_and_drops_when_they_change(
         .db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
 
     let granted = record_grant(&config, &proposal.plan_id).unwrap();
     let current = current_grant(&config, &proposal.plan_id).unwrap();

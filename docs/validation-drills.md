@@ -158,3 +158,43 @@ The guests shared a hypervisor. Physical unplug, loss of that host, other tasks 
 A v0.18.0 Linux x64 candidate used a disposable empty vault with one disconnected volume. Preview attempted no requests. With no listener, explicit sending failed after one attempt and retained the local report. A temporary SSH reverse forward on IPv4 loopback then connected the guest to a laptop running Ollama with a local 27B model.
 
 The command completed the tag lookup and one chat in 119 seconds. The model identified the unavailable disk. A separate offline `brief` completed during inference. The chat body matched the preview, the catalog and configuration checksums stayed unchanged and the report granted no transfer. This measures one setup. A cold model can take minutes, and a generated explanation can misinterpret even an accurate snapshot. In an earlier manual API probe, the model confused GB and GiB. The CLI keeps capacities out of the prompt and renders them locally.
+
+## VM qualification runbook (Waves 77 and 78)
+
+Use this checklist on a disposable Ubuntu 24.04 or 26.04 VM with the published `v0.23.0` archives to collect the remaining release-gate evidence for [#29](https://github.com/blisspixel/ModelPrepper/issues/29), [#80](https://github.com/blisspixel/ModelPrepper/issues/80), [#107](https://github.com/blisspixel/ModelPrepper/issues/107), [#112](https://github.com/blisspixel/ModelPrepper/issues/112), [#136](https://github.com/blisspixel/ModelPrepper/issues/136), [#137](https://github.com/blisspixel/ModelPrepper/issues/137), [#150](https://github.com/blisspixel/ModelPrepper/issues/150), and [#224](https://github.com/blisspixel/ModelPrepper/issues/224).
+
+### 1. Clean install, provenance, and proxy fail-closed (#112, #136, #137)
+
+1. Verify `SHA256SUMS`, `SHA512SUMS`, and GitHub build provenance before extracting:
+
+   ```sh
+   gh attestation verify modelprepper-v0.23.0-x86_64-unknown-linux-gnu.tar.gz \
+     -R blisspixel/ModelPrepper \
+     --source-ref refs/tags/v0.23.0 \
+     --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml
+   ```
+
+2. Run `modelprepper setup --budget 40GB --reserve 5GB --yes` on a clean account and time the walkthrough to a reviewed `add <repo> --review` (target under 10 minutes, zero unapproved payload transfers).
+3. Configure an unreachable `socks5h://127.0.0.1:9` proxy and confirm `add <repo> --review` fails closed with no direct fallback and no credential or path leakage.
+
+### 2. Headless timer and missing or replaced data disk (#80)
+
+1. Configure `/srv/model-data` by UUID using [headless Linux setup](headless-linux.md) and confirm one successful scheduled `watch` pass.
+2. Reboot the VM with the data disk detached, then again with a disposable wrong-UUID disk mounted at `/srv/model-data`.
+3. Confirm zero `watch` starts, zero fallback writes on the OS disk, and that `modelprepper schedule system-health --data-uuid "$EXPECTED_UUID" --json` reports `missing` or `wrong_uuid` while keeping `last_trigger`, `last_attempt_utc`, and `last_success_utc` distinct.
+4. Reattach the real disk and confirm recovery on the next tick.
+
+### 3. Peak workspace and cold-storage scrub drill (#107, #238)
+
+1. Record `df -B1` before staging, at peak staging, before publication rename, and after cleanup for both single-file and sharded transfers on shared and separate mounts. Keep `workspace_bytes` null until cross-OS bounds are verified.
+2. Run `modelprepper scrub --max-bytes 1GB --oldest-first --json`, verify bit-rot detection on a disposable copy without deleting the damaged file, and heal with `modelprepper repair --plan "$PLAN" --from-replica "$BACKUP"`.
+
+### 4. Linux desktop accessibility and narrow layout (#150, #224)
+
+1. Launch `modelprepper-desktop` from the `v0.23.0` portable archive on Ubuntu 24.04/26.04.
+2. Verify keyboard-only navigation (`Tab`, `Ctrl+1` through `Ctrl+5`, `Ctrl+R`, popup-safe `Escape`, scroll-to-focus), 200% scale, 360 px narrow window wrapping, Arabic bidi notice rendering, and Orca screen-reader labels. Record macOS Apple silicon and Windows x64 separately before cutting `v1.0.0`.
+
+### 5. Offline GGUF runtime task and independent media (#29)
+
+1. Restore a sealed small GGUF bundle (or RFC 8493 bag from `modelprepper export-bagit`) and a pinned CPU `llama.cpp` build from separate physical media onto a guest with no network adapter and empty caches.
+2. Run `modelprepper readiness --recipe "$RECIPE" --path "$RESTORED" --full-hash --json`, `modelprepper inspect-gguf --bundle "$RESTORED"`, and one asserted prompt. Remove a runtime-only file to confirm failure diagnosis, restore it, and record hashes and elapsed time here.

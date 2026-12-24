@@ -1313,3 +1313,53 @@ fn weight_index_and_tokenizer_streaming_checks_cover_valid_and_malformed_shapes(
         assert!(!super::tokenizer_json_has_model_object(bad));
     }
 }
+
+#[test]
+fn metadata_captures_hub_identity_and_refuses_sha256_object_format() {
+    let server = Server::new(vec![response(
+        429,
+        "RateLimit: \"api\";r=0;t=5\r\n",
+        b"rate limited",
+    )]);
+    let err = resolve_with(
+        &Http::fixture(&server.origin),
+        &server.origin,
+        "owner/model",
+        "main",
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "source_rate_limited");
+    assert_eq!(err.retry_after_seconds, Some(5));
+    assert_eq!(err.retry_class(), "transient");
+
+    let (mut meta, config) = document();
+    meta["hashAlgorithm"] = json!("sha256");
+    let sha256_server = Server::new(vec![response(
+        200,
+        "",
+        serde_json::to_string(&meta).unwrap().as_bytes(),
+    )]);
+    let err = resolve_with(
+        &Http::fixture(&sha256_server.origin),
+        &sha256_server.origin,
+        "owner/model",
+        "main",
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "unsupported_object_format");
+    let _ = sha256_server.finish();
+
+    let (mut meta, _config) = document();
+    meta["_id"] = json!("65f0a1b2c3d4e5f60718293a");
+    meta["createdAt"] = json!("2024-03-12T10:20:30.000Z");
+    meta["hashAlgorithm"] = json!("sha1");
+    let resolved = inspect(&meta, vec![licenses::MIT.as_bytes().to_vec(), config]).unwrap();
+    assert_eq!(
+        resolved.hub_repo_id.as_deref(),
+        Some("65f0a1b2c3d4e5f60718293a")
+    );
+    assert_eq!(
+        resolved.hub_created_at.as_deref(),
+        Some("2024-03-12T10:20:30.000Z")
+    );
+}

@@ -33,6 +33,13 @@ pub struct Resolution {
     /// selected set with its upstream identity. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub terms_not_captured: Vec<UncapturedTerms>,
+    /// Immutable Hub repository object id (`_id`), when provided. Kept outside
+    /// `inventory.source` so existing plan ids and bundles remain stable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_repo_id: Option<String>,
+    /// Hub repository creation timestamp (`createdAt`), when provided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_created_at: Option<String>,
 }
 
 /// A `policy` file whose text was not captured, and why: `not_utf8`,
@@ -56,6 +63,12 @@ pub struct CapturedEvidence {
 #[derive(Deserialize)]
 struct Metadata {
     id: String,
+    #[serde(rename = "_id", default)]
+    hub_repo_id: Option<String>,
+    #[serde(rename = "createdAt", default)]
+    created_at: Option<String>,
+    #[serde(rename = "hashAlgorithm", default)]
+    hash_algorithm: Option<String>,
     sha: String,
     private: bool,
     gated: Value,
@@ -119,7 +132,10 @@ fn metadata(http: &Http, base: &str, repo: &str, revision: &str) -> Result<Metad
         .map_err(crate::http::source_status_for_rejected)?;
     let status = response.status().as_u16();
     if status != 200 {
-        return Err(metadata_status(status));
+        return Err(metadata_status(
+            status,
+            crate::http::parse_retry_after_seconds(response.headers()),
+        ));
     }
     let value: Metadata =
         serde_json::from_slice(&crate::http::read_body(&mut response, METADATA_LIMIT)?).map_err(
@@ -130,6 +146,32 @@ fn metadata(http: &Http, base: &str, repo: &str, revision: &str) -> Result<Metad
                 )
             },
         )?;
+    if let Some(alg) = value.hash_algorithm.as_deref()
+        && !alg.eq_ignore_ascii_case("sha1")
+    {
+        return Err(Error::new(
+            "unsupported_object_format",
+            format!(
+                "repository uses unsupported git hash algorithm '{alg}'; only sha1 is supported"
+            ),
+        ));
+    }
+    if let Some(hub_id) = value.hub_repo_id.as_deref() {
+        validate_hex(hub_id, 24).map_err(|_| {
+            Error::new(
+                "invalid_source_metadata",
+                "repository _id must be 24 lowercase hex characters",
+            )
+        })?;
+    }
+    if let Some(created) = value.created_at.as_deref()
+        && (created.is_empty() || created.len() > 64 || created.chars().any(char::is_control))
+    {
+        return Err(Error::new(
+            "invalid_source_metadata",
+            "repository createdAt metadata is malformed",
+        ));
+    }
     validate_hex(&value.sha, 40)?;
     if value.id != repo {
         return Err(Error::new(
@@ -369,6 +411,8 @@ pub(crate) fn resolve_with(
         inventory,
         evidence,
         terms_not_captured,
+        hub_repo_id: pinned.hub_repo_id,
+        hub_created_at: pinned.created_at,
     })
 }
 
@@ -655,7 +699,7 @@ fn gguf_only(inventory: &Inventory) -> bool {
     gguf
 }
 
-fn metadata_status(status: u16) -> Error {
+fn metadata_status(status: u16, retry_after_seconds: Option<u64>) -> Error {
     match status {
         401 => Error::new(
             "repository_not_found_or_private",
@@ -664,6 +708,16 @@ fn metadata_status(status: u16) -> Error {
         404 => Error::new(
             "revision_not_found",
             "revision was not found; check the branch, tag, or commit",
+        ),
+        429 => Error::with_retry_after(
+            "source_rate_limited",
+            "publisher rate limit reached; retry after the reset window",
+            retry_after_seconds,
+        ),
+        408 | 500 | 502 | 503 | 504 => Error::with_retry_after(
+            "source_server_error",
+            format!("source returned transient HTTP {status}"),
+            retry_after_seconds,
         ),
         _ => Error::new("source_status", format!("source returned HTTP {status}")),
     }

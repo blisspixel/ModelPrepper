@@ -207,6 +207,9 @@ mod tests {
             default_disk: "unavailable",
             default_free_bytes: Some(1337123456),
             reserve_bytes: 987654321,
+            originals_without_backup: 0,
+            unverified_copies: 0,
+            damaged_copies: 0,
             next: "private-next",
         }
     }

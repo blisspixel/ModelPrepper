@@ -34,6 +34,14 @@ pub enum SealStop {
     BeforeCatalog,
 }
 
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 /// One published revision of an approved review. `workspace_bytes` stays null.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Seal {
@@ -49,6 +57,10 @@ pub struct Seal {
     pub license_id: String,
     pub transfer_authorized: bool,
     pub workspace_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub seeded_files: usize,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub seeded_bytes: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -241,8 +253,8 @@ fn fetch_with_clock(
     mut clock: impl FnMut() -> Result<u64>,
 ) -> Result<Seal> {
     let window = &config.schedule.download_window_utc;
-    let mut check_window = || {
-        if crate::download_window::allows(window, clock()?)? {
+    let mut check_window = |offset_secs: u64| {
+        if crate::download_window::allows(window, clock()?.saturating_add(offset_secs))? {
             return Ok(());
         }
         Err(Error::new(
@@ -286,66 +298,61 @@ fn fetch_with_clock(
     let stage_available = available_space_for(&stage_root)?;
     let same_device = crate::filesystem::same_filesystem(&stage_root, &prepared.volume_path)?;
     let period = watch::week_start(i64::try_from(now).unwrap_or(i64::MAX));
-    let mut session = if plan_stage.exists() {
-        let session = RevisionStage::open(&plan_stage, &prepared.source, &files)?;
-        let remaining_bytes = session.remaining_bytes()?;
-        if remaining_bytes > 0 {
-            check_window()?;
-            workspace_admission_fits(
-                same_device,
-                stage_available,
-                prepared.available,
-                remaining_bytes,
-                remaining_copy,
-                overhead,
-                prepared.min_free_bytes,
-            )?;
-            if !watch::reserve_remaining_charge(
-                config,
-                &period,
-                plan_id,
-                remaining_bytes,
-                config.transfer.max_transfer_bytes_per_period,
-            )? {
-                return Err(Error::new(
-                    "period_budget_exhausted",
-                    "the utc-week transfer ceiling leaves no room for this revision",
-                ));
-            }
-        }
-        session
+    let created_stage = !plan_stage.exists();
+    let mut session = if !created_stage {
+        RevisionStage::open(&plan_stage, &prepared.source, &files)?
     } else {
-        if prepared.payload_bytes > 0 {
-            check_window()?;
-        }
+        // Reserve stage directory only when we might seed or download.
+        // Window gating runs right after custody seeding when bytes remain.
+        let initial_need = prepared.payload_bytes;
+        // Check if custody seeding can eliminate part of the download before
+        // enforcing the weekly transfer ceiling; stage space still holds the set.
         workspace_admission_fits(
             same_device,
             stage_available,
             prepared.available,
-            prepared.payload_bytes,
+            initial_need,
             remaining_copy,
             overhead,
             prepared.min_free_bytes,
         )?;
-        if prepared.payload_bytes > 0
-            && !watch::reserve_remaining_charge(
-                config,
-                &period,
-                plan_id,
-                prepared.payload_bytes,
-                config.transfer.max_transfer_bytes_per_period,
-            )?
-        {
-            return Err(Error::new(
-                "period_budget_exhausted",
-                "the utc-week transfer ceiling leaves no room for this revision",
-            ));
-        }
         if !stage_root.exists() {
             fs::create_dir_all(&stage_root).map_err(super::io)?;
         }
         RevisionStage::create(&plan_stage, &prepared.source, &files)?
     };
+    let (seeded_files, seeded_bytes) = seed_unstaged_from_custody(config, &mut session, &files)?;
+    let remaining_bytes = session.remaining_bytes()?;
+    if remaining_bytes > 0 {
+        if let Err(error) = check_window(0) {
+            if created_stage && seeded_files == 0 {
+                drop(session);
+                let _ = remove_dir_if_present(&plan_stage);
+            }
+            return Err(error);
+        }
+        workspace_admission_fits(
+            same_device,
+            stage_available,
+            prepared.available,
+            remaining_bytes,
+            remaining_copy,
+            overhead,
+            prepared.min_free_bytes,
+        )?;
+        if !watch::reserve_remaining_charge(
+            config,
+            &period,
+            plan_id,
+            remaining_bytes,
+            config.transfer.max_transfer_bytes_per_period,
+        )? {
+            return Err(Error::new(
+                "period_budget_exhausted",
+                "the utc-week transfer ceiling leaves no room for this revision",
+            ));
+        }
+    }
     let ceiling = segment_bytes.max(1);
     // Start small so even the first checkpoint can fit a slow connection.
     // Keep the request bound finite even on a persistently slow route.
@@ -385,7 +392,7 @@ fn fetch_with_clock(
         if remaining == 0 {
             break;
         }
-        check_window()?;
+        check_window(0)?;
         steps += 1;
         super::measurement::begin(config, &period, plan_id)?;
         #[cfg(test)]
@@ -413,13 +420,29 @@ fn fetch_with_clock(
                 }
                 if !retry_backoff.is_zero() {
                     let shift = u32::try_from(consecutive_retries - 1).unwrap_or(4).min(4);
-                    std::thread::sleep(retry_backoff.saturating_mul(1u32 << shift));
+                    let wait = match error.retry_after_seconds {
+                        Some(secs) => std::time::Duration::from_secs(
+                            secs.min(crate::http::MAX_RETRY_AFTER_SECONDS),
+                        ),
+                        None => retry_backoff.saturating_mul(1u32 << shift),
+                    };
+                    if check_window(wait.as_secs()).is_err() {
+                        return Err(Error::new(
+                            "download_window_closed",
+                            format!(
+                                "Downloads paused outside {window} UTC while waiting to retry. Retry this plan during the window to reuse staged bytes."
+                            ),
+                        ));
+                    }
+                    std::thread::sleep(wait);
                 }
             }
             Err(error) => return Err(error),
         }
     }
-    let seal = copy_and_publish(config, plan_id, kernel, &session, stop)?;
+    let mut seal = copy_and_publish(config, plan_id, kernel, &session, stop)?;
+    seal.seeded_files = seeded_files;
+    seal.seeded_bytes = seeded_bytes;
     drop(session);
     remove_dir_if_present(&plan_stage)?;
     Ok(seal)
@@ -677,15 +700,10 @@ fn recover(prepared: &Prepared, catalog: &super::Catalog) -> Result<Option<Seal>
                 "a renamed directory is not a seal",
             ));
         }
-        let hashes = hash_selected(&prepared.published, &prepared.selected)?;
+        let (manifest, hashes) =
+            verify_and_manifest_selected(&prepared.published, &prepared.selected)?;
         bundle_agrees(&bundle_path, prepared, &hashes)?;
-        finish_catalog(
-            catalog,
-            prepared,
-            &prepared.published,
-            &prepared.relative,
-            &hashes,
-        )?;
+        finish_catalog_with(catalog, prepared, &manifest, &hashes, &prepared.relative)?;
         return Ok(Some(view(prepared, prepared.published.clone())));
     }
     if directory_exists(&prepared.legacy_published)? {
@@ -693,16 +711,11 @@ fn recover(prepared: &Prepared, catalog: &super::Catalog) -> Result<Option<Seal>
         if let Some(document) = read_bundle(&legacy_bundle)?
             && document.bundle_id == prepared.plan_id
         {
-            let hashes = hash_selected(&prepared.legacy_published, &prepared.selected)?;
+            let (manifest, hashes) =
+                verify_and_manifest_selected(&prepared.legacy_published, &prepared.selected)?;
             bundle_agrees(&legacy_bundle, prepared, &hashes)?;
             let legacy_relative = adoption::relative_dir(&prepared.repo, &prepared.revision);
-            finish_catalog(
-                catalog,
-                prepared,
-                &prepared.legacy_published,
-                &legacy_relative,
-                &hashes,
-            )?;
+            finish_catalog_with(catalog, prepared, &manifest, &hashes, &legacy_relative)?;
             return Ok(Some(view(prepared, prepared.legacy_published.clone())));
         }
     }
@@ -814,11 +827,20 @@ fn finish_catalog(
     relative: &str,
     hashes: &[(String, u64, String, String)],
 ) -> Result<()> {
-    let manifest = adoption::manifest_from_tree(published, &prepared.selected)?;
-    let fresh = hash_selected(published, &prepared.selected)?;
+    let (manifest, fresh) = verify_and_manifest_selected(published, &prepared.selected)?;
     if fresh != hashes {
         return Err(conflict());
     }
+    finish_catalog_with(catalog, prepared, &manifest, hashes, relative)
+}
+
+fn finish_catalog_with(
+    catalog: &super::Catalog,
+    prepared: &Prepared,
+    manifest: &str,
+    _hashes: &[(String, u64, String, String)],
+    relative: &str,
+) -> Result<()> {
     check_disk(prepared)?;
     match adoption::recorded_manifest(catalog, &prepared.plan_id)? {
         Some(stored) if stored != manifest => return Err(conflict()),
@@ -833,7 +855,7 @@ fn finish_catalog(
                     provenance: PROVENANCE_RANGED_HTTPS,
                     volume_label: &prepared.volume_label,
                     relative,
-                    manifest: &manifest,
+                    manifest,
                 },
             )?;
         }
@@ -843,6 +865,87 @@ fn finish_catalog(
         adoption::sync_dir(parent)?;
     }
     Ok(())
+}
+
+/// Seed unstaged files whose exact size and SHA-256 already exist in verified
+/// custody bundles on mounted vault volumes. Any mismatch falls back to HTTPS.
+fn seed_unstaged_from_custody(
+    config: &Config,
+    session: &mut RevisionStage,
+    files: &[SourceFile],
+) -> Result<(usize, u64)> {
+    use std::collections::BTreeMap;
+    let Ok(catalog) = open_catalog(config, false) else {
+        return Ok((0, 0));
+    };
+    let Ok(status) = super::report(&catalog, config) else {
+        return Ok((0, 0));
+    };
+    let mut stmt = match catalog
+        .db
+        .prepare("SELECT volume_label, relative_dir, manifest FROM custody ORDER BY plan_id")
+    {
+        Ok(s) => s,
+        Err(_) => return Ok((0, 0)),
+    };
+    let rows: Vec<(String, String, String)> =
+        match stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))) {
+            Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
+            Err(_) => return Ok((0, 0)),
+        };
+    drop(stmt);
+    drop(catalog);
+    if rows.is_empty() {
+        return Ok((0, 0));
+    }
+    let mut by_digest: BTreeMap<(u64, String), Vec<PathBuf>> = BTreeMap::new();
+    for (volume_label, relative_dir, manifest) in rows {
+        let Some(vol) = status
+            .volumes
+            .iter()
+            .find(|v| v.label == volume_label && v.state == "mounted")
+        else {
+            continue;
+        };
+        let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&manifest) else {
+            continue;
+        };
+        let base = vol.path.join(&relative_dir);
+        for entry in entries {
+            let (Some(path), Some(size), Some(sha256)) = (
+                entry.get("path").and_then(serde_json::Value::as_str),
+                entry.get("size_bytes").and_then(serde_json::Value::as_u64),
+                entry.get("sha256").and_then(serde_json::Value::as_str),
+            ) else {
+                continue;
+            };
+            by_digest
+                .entry((size, sha256.to_owned()))
+                .or_default()
+                .push(crate::verify::local_path(&base, path));
+        }
+    }
+    let mut seeded_files = 0usize;
+    let mut seeded_bytes = 0u64;
+    for (index, file) in files.iter().enumerate() {
+        let Some(expected) = file.upstream_hash.as_ref() else {
+            continue;
+        };
+        if expected.algorithm != crate::inventory::HashAlgorithm::Sha256 {
+            continue;
+        }
+        let Some(candidates) = by_digest.get(&(file.size_bytes, expected.value.clone())) else {
+            continue;
+        };
+        for candidate in candidates {
+            if session.seed_member_from_path(index, candidate)? {
+                seeded_files += 1;
+                seeded_bytes = seeded_bytes.saturating_add(file.size_bytes);
+                break;
+            }
+        }
+    }
+    Ok((seeded_files, seeded_bytes))
 }
 
 fn view(prepared: &Prepared, path: PathBuf) -> Seal {
@@ -859,6 +962,8 @@ fn view(prepared: &Prepared, path: PathBuf) -> Seal {
         license_id: prepared.license_id.clone(),
         transfer_authorized: true,
         workspace_bytes: None,
+        seeded_files: 0,
+        seeded_bytes: 0,
     }
 }
 
@@ -1113,7 +1218,13 @@ fn copy_verified(from: &Path, to: &Path, file: &SourceFile) -> Result<(String, S
     })
 }
 
-fn hash_selected(root: &Path, files: &[SourceFile]) -> Result<Vec<(String, u64, String, String)>> {
+type FileDigest = (String, u64, String, String);
+
+fn verify_and_manifest_selected(
+    root: &Path,
+    files: &[SourceFile],
+) -> Result<(String, Vec<FileDigest>)> {
+    let mut entries = Vec::with_capacity(files.len());
     let mut hashes = Vec::with_capacity(files.len());
     for file in files {
         crate::verify::metadata_nofollow(root, &file.path)?;
@@ -1121,9 +1232,16 @@ fn hash_selected(root: &Path, files: &[SourceFile]) -> Result<Vec<(String, u64, 
         let Some((sha256, sha512)) = adoption::matched_digests(&path, file)? else {
             return Err(conflict());
         };
+        entries.push(serde_json::json!({
+            "path": file.path,
+            "sha256": sha256,
+            "size_bytes": file.size_bytes,
+        }));
         hashes.push((file.path.clone(), file.size_bytes, sha256, sha512));
     }
-    Ok(hashes)
+    let manifest = serde_json::to_string(&entries)
+        .map_err(|error| Error::new("output_failed", error.to_string()))?;
+    Ok((manifest, hashes))
 }
 
 fn bundle_agrees(
@@ -1432,7 +1550,11 @@ fn smaller_range(current: u64, received: u64, floor: u64) -> u64 {
 fn is_retryable_segment_error(error: &Error) -> bool {
     matches!(
         error.code,
-        "source_read_failed" | "size_mismatch" | "source_unavailable"
+        "source_read_failed"
+            | "size_mismatch"
+            | "source_unavailable"
+            | "source_rate_limited"
+            | "source_server_error"
     )
 }
 

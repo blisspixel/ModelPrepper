@@ -317,7 +317,7 @@ pub fn restore_catalog_snapshot_with_progress(
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db)?;
-    if !matches!(version, 1..=11) {
+    if !matches!(version, 1..=12) {
         return Err(Error::new(
             "unsupported_catalog_schema",
             "catalog schema is not supported",
@@ -439,7 +439,7 @@ fn stage_and_validate_snapshot(
                 "snapshot is not a valid SQLite database",
             )
         })?;
-    if !matches!(version, 1..=11) {
+    if !matches!(version, 1..=12) {
         return Err(Error::new(
             "unsupported_catalog_schema",
             "snapshot catalog schema is not supported",

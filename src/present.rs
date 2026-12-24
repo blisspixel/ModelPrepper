@@ -529,6 +529,158 @@ fn next_for(error: &Error) -> String {
     }
 }
 
+pub(crate) fn render_safetensors_inspection(
+    r: &crate::vault::SafetensorsInspection,
+    columns: usize,
+) -> String {
+    let mut lines = vec![
+        verdict(
+            false,
+            columns,
+            CYAN,
+            r.status,
+            "  Static offline inspection only (no hashes, no execution)",
+        ),
+        field(columns, "bundle", &r.bundle_id[..r.bundle_id.len().min(12)]),
+        field(columns, "selected", &r.selected.to_string()),
+        field(columns, "skipped", &r.skipped.to_string()),
+        field(columns, "reason", r.reason),
+    ];
+    for file in &r.files {
+        lines.push(format!(
+            "  {}  {} ({}, tensors={})",
+            file.status, file.path, file.reason, file.tensor_count
+        ));
+    }
+    for finding in &r.template_findings {
+        lines.push(format!(
+            "  [{}] {} {}: {}",
+            finding.severity, finding.path, finding.code, finding.detail
+        ));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn render_scrub(r: &crate::vault::ScrubReport, columns: usize) -> String {
+    let mut lines = vec![
+        verdict(
+            false,
+            columns,
+            if r.ok { GREEN } else { YELLOW },
+            r.status,
+            "  Offline fixity check (damaged files are kept)",
+        ),
+        field(columns, "checked", &r.checked_copies.to_string()),
+        field(columns, "verified", &r.verified_copies.to_string()),
+        field(columns, "damaged", &r.damaged_copies.to_string()),
+        field(columns, "skipped offline", &r.skipped_offline.to_string()),
+        field(columns, "bytes verified", &human_pair(r.bytes_verified)),
+        field(
+            columns,
+            "budget reached",
+            if r.budget_reached { "yes" } else { "no" },
+        ),
+    ];
+    for entry in &r.entries {
+        lines.push(format!(
+            "  {}  {} {} {} ({})",
+            entry.status,
+            entry.copy_kind,
+            entry.volume_label,
+            &entry.plan_id[..entry.plan_id.len().min(12)],
+            entry.detail
+        ));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn render_repair(r: &crate::vault::RepairReport, columns: usize) -> String {
+    let mut lines = vec![
+        verdict(false, columns, GREEN, r.status, "  Offline bundle repair"),
+        field(columns, "plan", &r.plan_id[..r.plan_id.len().min(12)]),
+        field(columns, "direction", r.direction),
+        field(
+            columns,
+            "route",
+            &format!("{} -> {}", r.source_volume, r.target_volume),
+        ),
+        field(
+            columns,
+            "repaired files",
+            &r.repaired_files.len().to_string(),
+        ),
+        field(columns, "verified bytes", &human_pair(r.verified_bytes)),
+    ];
+    for name in &r.repaired_files {
+        lines.push(format!("  repaired  {name}"));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn render_bagit_export(r: &crate::vault::BagItExport, columns: usize) -> String {
+    [
+        verdict(
+            false,
+            columns,
+            GREEN,
+            r.status,
+            "  RFC 8493 BagIt v1.0 export (vault unchanged)",
+        ),
+        field(columns, "plan", &r.plan_id[..r.plan_id.len().min(12)]),
+        field(columns, "repo", &r.repo_id),
+        field(columns, "revision", &r.resolved_revision),
+        field(columns, "output", &r.output_dir.display().to_string()),
+        field(columns, "files", &r.payload_files.to_string()),
+        field(columns, "payload", &human_pair(r.payload_bytes)),
+    ]
+    .join("\n")
+}
+
+pub(crate) fn render_vault_diff(r: &crate::vault::VaultDiff, columns: usize) -> String {
+    let mut lines = vec![
+        verdict(
+            false,
+            columns,
+            CYAN,
+            r.status,
+            "  Offline snapshot comparison",
+        ),
+        field(columns, "in both", &r.in_both.to_string()),
+        field(columns, "only left", &r.only_in_left.len().to_string()),
+        field(columns, "only right", &r.only_in_right.len().to_string()),
+        field(
+            columns,
+            "provenance diffs",
+            &r.provenance_differences.len().to_string(),
+        ),
+    ];
+    for item in &r.only_in_left {
+        lines.push(format!(
+            "  - {} {} ({})",
+            item.repo_id,
+            &item.resolved_revision[..item.resolved_revision.len().min(12)],
+            item.volume_label
+        ));
+    }
+    for item in &r.only_in_right {
+        lines.push(format!(
+            "  + {} {} ({})",
+            item.repo_id,
+            &item.resolved_revision[..item.resolved_revision.len().min(12)],
+            item.volume_label
+        ));
+    }
+    for diff in &r.provenance_differences {
+        lines.push(format!(
+            "  ~ {} left={} right={}",
+            &diff.plan_id[..diff.plan_id.len().min(12)],
+            diff.left_provenance,
+            diff.right_provenance
+        ));
+    }
+    lines.join("\n")
+}
+
 pub fn render_brief(r: &crate::vault::Brief, color: bool, columns: usize) -> String {
     let free = r
         .default_free_bytes
@@ -546,6 +698,17 @@ pub fn render_brief(r: &crate::vault::Brief, color: bool, columns: usize) -> Str
             r.latest_open_observation_utc.as_deref().unwrap_or("none"),
         ),
         field(columns, "history gaps", &r.history_gaps.to_string()),
+        field(
+            columns,
+            "without backup",
+            &r.originals_without_backup.to_string(),
+        ),
+        field(
+            columns,
+            "unverified copies",
+            &r.unverified_copies.to_string(),
+        ),
+        field(columns, "damaged copies", &r.damaged_copies.to_string()),
         field(
             columns,
             "unavailable",
@@ -3744,6 +3907,7 @@ mod tests {
             upstream: Vec::new(),
             unknown_upstream_history: Vec::new(),
             protected: Vec::new(),
+            source_identities: Vec::new(),
         };
         let text = render_status(&status, false, 80);
         assert!(
@@ -3920,6 +4084,8 @@ mod tests {
                         mode: "resolution",
                         transfer_authorized: false,
                         terms_not_captured: Vec::new(),
+                        hub_repo_id: None,
+                        hub_created_at: None,
                         inventory: inventory(status),
                         evidence: Vec::new(),
                     },
@@ -4077,6 +4243,7 @@ mod tests {
             upstream: Vec::new(),
             unknown_upstream_history: Vec::new(),
             protected: Vec::new(),
+            source_identities: Vec::new(),
         };
         let blocked_text = render_status(&blocked, true, 40);
         assert!(blocked_text.contains("offline"), "{blocked_text}");

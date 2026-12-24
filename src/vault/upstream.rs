@@ -18,7 +18,7 @@ const DETAIL_LIMIT: usize = 300;
 pub struct UpstreamEvent {
     pub repo_id: String,
     pub requested_revision: String,
-    /// `repository_unavailable`, `revision_missing`, or `access_restricted`.
+    /// `repository_unavailable`, `revision_missing`, `access_restricted`, or `repository_replaced`.
     pub kind: String,
     /// UTC time of the first observation, `YYYY-MM-DDTHH:MM:SSZ`.
     pub first_seen: String,
@@ -85,15 +85,199 @@ pub(super) fn record(
     Ok(local as u64)
 }
 
+/// Immutable Hub repository identity recorded from resolved metadata.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct SourceIdentity {
+    pub repo_id: String,
+    pub hub_repo_id: Option<String>,
+    pub hub_created_at: Option<String>,
+    pub updated_at: String,
+}
+
+/// Outcome of comparing a newly resolved Hub repository identity against stored records.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum IdentityObservation {
+    Unchanged,
+    Recorded,
+    Renamed { previous_repo_id: String },
+    Replaced { detail: String },
+}
+
+/// Compare and record a repository's Hub `_id` and `createdAt`. Never deletes,
+/// retires, or approves a copy. A replacement records `repository_replaced` and
+/// preserves any earlier open events for that repository.
+pub(super) fn observe_identity(
+    catalog: &Catalog,
+    repo_id: &str,
+    revision: &str,
+    hub_repo_id: Option<&str>,
+    hub_created_at: Option<&str>,
+    now: u64,
+) -> Result<IdentityObservation> {
+    if hub_repo_id.is_none() && hub_created_at.is_none() {
+        return Ok(IdentityObservation::Unchanged);
+    }
+    let repo_key = repo_id.to_ascii_lowercase();
+    let now_i64 = seconds(now)?;
+    if let Some(hub_id) = hub_repo_id {
+        let renamed: Option<String> = catalog
+            .db
+            .query_row(
+                "SELECT repo_id FROM source_identities WHERE hub_repo_id = ?1 AND repo_key != ?2 ORDER BY updated_at DESC LIMIT 1",
+                params![hub_id, repo_key],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(previous_repo_id) = renamed {
+            upsert_identity(
+                catalog,
+                &repo_key,
+                repo_id,
+                hub_repo_id,
+                hub_created_at,
+                now_i64,
+            )?;
+            return Ok(IdentityObservation::Renamed { previous_repo_id });
+        }
+    }
+    let existing: Option<(Option<String>, Option<String>)> = catalog
+        .db
+        .query_row(
+            "SELECT hub_repo_id, hub_created_at FROM source_identities WHERE repo_key = ?1",
+            [&repo_key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    match existing {
+        None => {
+            upsert_identity(
+                catalog,
+                &repo_key,
+                repo_id,
+                hub_repo_id,
+                hub_created_at,
+                now_i64,
+            )?;
+            Ok(IdentityObservation::Recorded)
+        }
+        Some((prev_id, prev_created)) => {
+            let id_changed = match (prev_id.as_deref(), hub_repo_id) {
+                (Some(a), Some(b)) => a != b,
+                _ => false,
+            };
+            let created_changed = match (prev_created.as_deref(), hub_created_at) {
+                (Some(a), Some(b)) => a != b,
+                _ => false,
+            };
+            if id_changed || created_changed {
+                let detail = format!(
+                    "repository identity changed for {repo_id}: previous id={}, new id={}, previous createdAt={}, new createdAt={}",
+                    prev_id.as_deref().unwrap_or("unknown"),
+                    hub_repo_id.unwrap_or("unknown"),
+                    prev_created.as_deref().unwrap_or("unknown"),
+                    hub_created_at.unwrap_or("unknown"),
+                );
+                record(
+                    catalog,
+                    repo_id,
+                    revision,
+                    "repository_replaced",
+                    &detail,
+                    now,
+                )?;
+                upsert_identity(
+                    catalog,
+                    &repo_key,
+                    repo_id,
+                    hub_repo_id.or(prev_id.as_deref()),
+                    hub_created_at.or(prev_created.as_deref()),
+                    now_i64,
+                )?;
+                return Ok(IdentityObservation::Replaced { detail });
+            }
+            let merged_id = hub_repo_id.or(prev_id.as_deref());
+            let merged_created = hub_created_at.or(prev_created.as_deref());
+            if prev_id.as_deref() != merged_id || prev_created.as_deref() != merged_created {
+                upsert_identity(
+                    catalog,
+                    &repo_key,
+                    repo_id,
+                    merged_id,
+                    merged_created,
+                    now_i64,
+                )?;
+            }
+            Ok(IdentityObservation::Unchanged)
+        }
+    }
+}
+
+fn upsert_identity(
+    catalog: &Catalog,
+    repo_key: &str,
+    repo_id: &str,
+    hub_repo_id: Option<&str>,
+    hub_created_at: Option<&str>,
+    now: i64,
+) -> Result<()> {
+    catalog
+        .db
+        .execute(
+            "INSERT INTO source_identities (repo_key, repo_id, hub_repo_id, hub_created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(repo_key) DO UPDATE SET
+                repo_id = excluded.repo_id,
+                hub_repo_id = excluded.hub_repo_id,
+                hub_created_at = excluded.hub_created_at,
+                updated_at = MAX(updated_at, excluded.updated_at)",
+            params![repo_key, repo_id, hub_repo_id, hub_created_at, now],
+        )
+        .map_err(db)?;
+    Ok(())
+}
+
+/// Recorded immutable Hub identities ordered by repository id.
+pub(super) fn identities(catalog: &Catalog) -> Result<Vec<SourceIdentity>> {
+    let has_table: bool = catalog
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='source_identities')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if !has_table {
+        return Ok(Vec::new());
+    }
+    let mut query = catalog
+        .db
+        .prepare("SELECT repo_id, hub_repo_id, hub_created_at, updated_at FROM source_identities ORDER BY repo_id")
+        .map_err(db)?;
+    query
+        .query_map([], |row| {
+            Ok(SourceIdentity {
+                repo_id: row.get(0)?,
+                hub_repo_id: row.get(1)?,
+                hub_created_at: row.get(2)?,
+                updated_at: utc(row.get(3)?),
+            })
+        })
+        .map_err(db)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db)
+}
+
 /// Close open records once the publisher serves the same repository and revision again.
 /// The record stays, so the copies it protected stay protected.
+/// `repository_replaced` events remain open until an operator explicitly clears them.
 pub(super) fn clear(catalog: &Catalog, repo_id: &str, revision: &str, now: u64) -> Result<()> {
     let now = seconds(now)?;
     catalog
         .db
         .execute(
             "UPDATE upstream_events SET cleared_at = MAX(?3, last_seen)
-             WHERE LOWER(repo_id) = LOWER(?1) AND requested_revision = ?2 AND cleared_at IS NULL",
+             WHERE LOWER(repo_id) = LOWER(?1) AND requested_revision = ?2 AND cleared_at IS NULL
+               AND kind != 'repository_replaced'",
             params![repo_id, revision, now],
         )
         .map_err(db)?;

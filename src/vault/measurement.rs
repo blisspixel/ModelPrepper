@@ -11,7 +11,7 @@ pub struct PayloadReads {
 }
 
 pub(super) fn begin(config: &Config, week: &str, plan: &str) -> Result<()> {
-    let catalog = open_catalog(config, false)?;
+    let catalog = open_catalog_retrying(config)?;
     catalog
         .db
         .execute(
@@ -25,7 +25,7 @@ pub(super) fn begin(config: &Config, week: &str, plan: &str) -> Result<()> {
 }
 
 pub(super) fn finish(config: &Config, week: &str, plan: &str, bytes: u64) -> Result<()> {
-    let catalog = open_catalog(config, false)?;
+    let catalog = open_catalog_retrying(config)?;
     let bytes = i64::try_from(bytes).map_err(|_| {
         crate::Error::new(
             "size_overflow",
@@ -47,6 +47,20 @@ pub(super) fn finish(config: &Config, week: &str, plan: &str, bytes: u64) -> Res
         ));
     }
     Ok(())
+}
+
+fn open_catalog_retrying(config: &Config) -> Result<super::Catalog> {
+    let mut attempt = 0u8;
+    loop {
+        match open_catalog(config, false) {
+            Ok(catalog) => return Ok(catalog),
+            Err(error) if error.code == "writer_busy" && attempt < 3 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25 * u64::from(attempt)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 pub(super) fn totals(connection: &Connection) -> Result<PayloadReads> {

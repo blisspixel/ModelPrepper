@@ -632,7 +632,14 @@ fn tool_ok(id: Value, report: Value) -> Value {
 }
 
 fn tool_err(id: Value, error: &Error) -> Value {
-    let payload = json!({ "error": error });
+    let mut err_obj = serde_json::Map::new();
+    err_obj.insert("code".into(), json!(error.code));
+    err_obj.insert("message".into(), json!(error.message));
+    err_obj.insert("retry".into(), json!(error.retry_class()));
+    if let Some(secs) = error.retry_after_seconds {
+        err_obj.insert("retry_after_seconds".into(), json!(secs));
+    }
+    let payload = json!({ "error": err_obj });
     let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned());
     rpc_result(
         id,
@@ -663,7 +670,7 @@ mod tests {
     fn inspection_refuses_migration_and_keeps_the_catalog_bytes() {
         let (dir, cfg) = initialized_vault();
         let path = dir.path().join("catalog/catalog.sqlite3");
-        for version in [11, 9] {
+        for version in [12, 9] {
             let db = rusqlite::Connection::open(&path).unwrap();
             db.pragma_update(None, "user_version", version).unwrap();
             drop(db);
@@ -1059,5 +1066,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bad_starter["result"]["isError"], true);
+
+        let transient = tool_err(
+            json!(10),
+            &Error::with_retry_after("source_rate_limited", "rate limited", Some(12)),
+        );
+        assert_eq!(
+            transient["result"]["structuredContent"]["error"]["retry"],
+            "transient"
+        );
+        assert_eq!(
+            transient["result"]["structuredContent"]["error"]["retry_after_seconds"],
+            12
+        );
+        let owner = tool_err(
+            json!(11),
+            &Error::new("grant_not_recorded", "approve first"),
+        );
+        assert_eq!(
+            owner["result"]["structuredContent"]["error"]["retry"],
+            "needs_owner"
+        );
     }
 }
