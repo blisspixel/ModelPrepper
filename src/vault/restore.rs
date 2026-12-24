@@ -1430,6 +1430,24 @@ pub fn verify_sealed_with_progress(
         checkpoint(checked.len())?;
     }
     volume.require_identity(&ownership.vault_id)?;
+    if !config.inspect_only
+        && let Ok(now) = super::watch::unix_now()
+        && let Ok(catalog) = open_catalog(config, false)
+    {
+        let _ = super::scrub::record_verification(
+            &catalog,
+            kind,
+            plan_id,
+            label,
+            if matched { "verified" } else { "damaged" },
+            if matched {
+                "all bundle digests matched"
+            } else {
+                "one or more files failed verification"
+            },
+            now,
+        );
+    }
     let mut result = sealed_report(&row, &volume, kind, "verified", matched, checked);
     if matched && has_bundle {
         result.bundle_path = Some(directory);

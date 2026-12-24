@@ -1,6 +1,11 @@
 //! Opt-in inspection of a retained bundle. The manifest is a selection list,
 //! never an authority for file integrity, template trust or execution.
 mod gguf;
+mod safetensors;
+mod template_lint;
+
+pub use safetensors::{SafetensorsFile, SafetensorsInspection, inspect_safetensors};
+pub use template_lint::TemplateFinding;
 
 use super::{check_path, is_link_or_reparse, seal};
 use crate::{Result, readiness::is_gguf};
@@ -19,6 +24,8 @@ pub struct GgufInspection {
     pub selected: usize,
     pub skipped: usize,
     pub files: Vec<GgufFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub template_findings: Vec<TemplateFinding>,
     pub integrity: &'static str,
     pub network_contact: bool,
     pub runtime_authorized: bool,
@@ -85,6 +92,7 @@ pub fn inspect_gguf(directory: &Path, reference: Option<&str>) -> Result<GgufIns
         skipped,
         files,
         integrity: "not_checked",
+        template_findings: Vec::new(),
         network_contact: false,
         runtime_authorized: false,
         transfer_authorized: false,

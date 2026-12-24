@@ -150,6 +150,8 @@ fn save_inventory(config: &crate::Config, inventory: Inventory) -> crate::vault:
             mode: "resolved_inventory",
             transfer_authorized: false,
             terms_not_captured: Vec::new(),
+            hub_repo_id: None,
+            hub_created_at: None,
             inventory,
             evidence: vec![CapturedEvidence {
                 path: "LICENSE".into(),
@@ -862,6 +864,8 @@ fn two_selections_from_one_revision_coexist_without_collision() {
             mode: "resolved_inventory",
             transfer_authorized: false,
             terms_not_captured: Vec::new(),
+            hub_repo_id: None,
+            hub_created_at: None,
             inventory: alt_inventory,
             evidence: vec![CapturedEvidence {
                 path: "LICENSE".into(),
@@ -883,7 +887,7 @@ fn two_selections_from_one_revision_coexist_without_collision() {
         .filter(|(name, _, _)| *name != "chat_template.jinja")
         .map(|(_, body, _)| body)
         .collect();
-    let server = Server::new(alt_order.iter().copied().map(ranged).collect());
+    let server = Server::new(vec![]);
     let second = fetch_with(
         &config,
         &alt_proposal.plan_id,
@@ -894,6 +898,7 @@ fn two_selections_from_one_revision_coexist_without_collision() {
         None,
     )
     .unwrap();
+    assert_eq!(second.seeded_files, alt_order.len());
     server.finish();
     assert_ne!(first.path, second.path);
     assert!(first.path.join("modelprepper-bundle.json").is_file());
@@ -1089,6 +1094,8 @@ fn a_seal_keeps_terms_and_the_code_free_tokenizer_and_leaves_code_out() {
             mode: "resolved_inventory",
             transfer_authorized: false,
             terms_not_captured: Vec::new(),
+            hub_repo_id: None,
+            hub_created_at: None,
             inventory,
             evidence: vec![
                 CapturedEvidence {
@@ -1651,4 +1658,169 @@ fn lineup_uses_review_decisions_and_never_replaces_a_decline() {
     let coder_after = &read(&changed)["Qwen/Qwen2.5-Coder-1.5B-Instruct"];
     assert_eq!(coder_after["disposition"], "previously_approved");
     assert_eq!(coder_after["plan_id"], newer.plan_id);
+}
+
+#[test]
+fn fetch_retries_429_and_503_preserves_stage_on_exhaustion_and_classifies_416() {
+    let (_dir, config, stage) = setup();
+    let proposal = granted(&config);
+    let license_len = LICENSE.len();
+    // LICENSE returns 429 (with RateLimit t=2), then 503, then 206; remaining 4 files return 206.
+    let mut responses = vec![
+        response(429, "RateLimit: \"api\";r=0;t=2\r\n", b"limited"),
+        response(503, "Retry-After: 1\r\n", b"busy"),
+        ranged(LICENSE),
+    ];
+    for (_, body, _) in bodies().into_iter().skip(1) {
+        responses.push(ranged(body));
+    }
+    let server = Server::new(responses);
+    let http = crate::http::Http::fixture(&server.origin);
+    let io = watch::WatchIo {
+        now: 1_700_000_000,
+        http: &http,
+        base: &server.origin,
+        kernel: kernel(),
+        stop: None,
+        segment_bytes: 1024 * 1024,
+        max_segment_retries: 3,
+        retry_backoff: std::time::Duration::ZERO,
+    };
+    let sealed = fetch_in_period(&config, &proposal.plan_id, &stage, &io).unwrap();
+    assert_eq!(sealed.status, "sealed");
+    let _ = server.finish();
+
+    // Persistent 429 returns source_rate_limited with retry_after_seconds and keeps stage.
+    let (_dir2, config2, stage2) = setup();
+    let proposal2 = granted(&config2);
+    let server2 = Server::new(vec![
+        response(429, "RateLimit: \"api\";r=0;t=7\r\n", b"limited"),
+        response(429, "RateLimit: \"api\";r=0;t=7\r\n", b"limited"),
+    ]);
+    let http2 = crate::http::Http::fixture(&server2.origin);
+    let io2 = watch::WatchIo {
+        now: 1_700_000_000,
+        http: &http2,
+        base: &server2.origin,
+        kernel: kernel(),
+        stop: None,
+        segment_bytes: license_len as u64,
+        max_segment_retries: 1,
+        retry_backoff: std::time::Duration::ZERO,
+    };
+    let err = fetch_in_period(&config2, &proposal2.plan_id, &stage2, &io2).unwrap_err();
+    assert_eq!(err.code, "source_rate_limited");
+    assert_eq!(err.retry_after_seconds, Some(7));
+    assert!(stage2.join(&proposal2.plan_id).exists());
+    let _ = server2.finish();
+
+    // Ranged 416 classifies as range_rejected instead of range_not_honored.
+    let (_dir3, config3, stage3) = setup();
+    let proposal3 = granted(&config3);
+    let server3 = Server::new(vec![response(416, "", b"bad range")]);
+    let http3 = crate::http::Http::fixture(&server3.origin);
+    let io3 = watch::WatchIo {
+        now: 1_700_000_000,
+        http: &http3,
+        base: &server3.origin,
+        kernel: kernel(),
+        stop: None,
+        segment_bytes: license_len as u64,
+        max_segment_retries: 0,
+        retry_backoff: std::time::Duration::ZERO,
+    };
+    let err3 = fetch_in_period(&config3, &proposal3.plan_id, &stage3, &io3).unwrap_err();
+    assert_eq!(err3.code, "range_rejected");
+    let _ = server3.finish();
+}
+
+#[test]
+fn fetch_seeds_unchanged_files_from_verified_custody_and_falls_back_on_corruption() {
+    let (_dir, config, stage) = setup();
+    let first_prop = granted(&config);
+    let first_server = Server::new(bodies().into_iter().map(|(_, b, _)| ranged(b)).collect());
+    let http = crate::http::Http::fixture(&first_server.origin);
+    let io = watch::WatchIo {
+        now: 1_700_000_000,
+        http: &http,
+        base: &first_server.origin,
+        kernel: kernel(),
+        stop: None,
+        segment_bytes: 1024 * 1024,
+        max_segment_retries: 1,
+        retry_backoff: std::time::Duration::ZERO,
+    };
+    let first_seal = fetch_in_period(&config, &first_prop.plan_id, &stage, &io).unwrap();
+    let _ = first_server.finish();
+
+    // Create a second revision where only README.md is added and all 5 existing files match custody.
+    const REV2: &str = "abcdef0123456789abcdef0123456789abcdef01";
+    const README: &[u8] = b"Updated notes for revision 2.\n";
+    let mut inv2 = inventory();
+    inv2.source.resolved_revision = REV2.into();
+    inv2.files.push(SourceFile {
+        path: "README.md".into(),
+        size_bytes: README.len() as u64,
+        upstream_hash: Some(UpstreamHash {
+            algorithm: HashAlgorithm::Sha256,
+            value: digest(README),
+        }),
+        role: Role::Documentation,
+        required: false,
+    });
+    let second_prop = grant_inventory(&config, inv2);
+    // Only the new README.md should be fetched over HTTP; all 5 unchanged files are seeded locally.
+    let second_server = Server::new(vec![ranged(README)]);
+    let http2 = crate::http::Http::fixture(&second_server.origin);
+    let io2 = watch::WatchIo {
+        now: 1_700_000_100,
+        http: &http2,
+        base: &second_server.origin,
+        kernel: kernel(),
+        stop: None,
+        segment_bytes: 1024 * 1024,
+        max_segment_retries: 1,
+        retry_backoff: std::time::Duration::ZERO,
+    };
+    let second_seal = fetch_in_period(&config, &second_prop.plan_id, &stage, &io2).unwrap();
+    assert_eq!(second_seal.seeded_files, 5);
+    assert!(second_seal.seeded_bytes > 0);
+    let reqs = second_server.finish();
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].contains("README.md"));
+
+    // Deleting the first seal leaves the second seal completely self-contained.
+    fs::remove_dir_all(&first_seal.path).unwrap();
+    let verified = super::super::verify_sealed(&config, &second_prop.plan_id).unwrap();
+    assert!(verified.matched);
+
+    // Tamper with one file in the surviving seal; a third revision must reject seeding it
+    // and fetch that file over HTTP instead.
+    let weight_path = second_seal.path.join("model.safetensors");
+    let orig_weight = fs::read(&weight_path).unwrap();
+    let mut bad_weight = orig_weight.clone();
+    bad_weight[0] ^= 0xff;
+    fs::write(&weight_path, &bad_weight).unwrap();
+
+    const REV3: &str = "1111111122222222333333334444444455555555";
+    let mut inv3 = inventory();
+    inv3.source.resolved_revision = REV3.into();
+    let third_prop = grant_inventory(&config, inv3);
+    let third_server = Server::new(vec![ranged(&orig_weight)]);
+    let http3 = crate::http::Http::fixture(&third_server.origin);
+    let io3 = watch::WatchIo {
+        now: 1_700_000_200,
+        http: &http3,
+        base: &third_server.origin,
+        kernel: kernel(),
+        stop: None,
+        segment_bytes: 1024 * 1024,
+        max_segment_retries: 1,
+        retry_backoff: std::time::Duration::ZERO,
+    };
+    let third_seal = fetch_in_period(&config, &third_prop.plan_id, &stage, &io3).unwrap();
+    assert_eq!(third_seal.seeded_files, 4);
+    let reqs3 = third_server.finish();
+    assert_eq!(reqs3.len(), 1);
+    assert!(reqs3[0].contains("model.safetensors"));
 }

@@ -2583,7 +2583,7 @@ base_revision = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
         let version: u32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         let entries: i64 = connection
             .query_row("SELECT COUNT(*) FROM collection_entries", [], |row| {
                 row.get(0)
@@ -2771,7 +2771,7 @@ base_revision = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         assert_eq!(show(&config, "kept").unwrap().entries.len(), 1);
         assert_eq!(
             show(&config, "offline coding").unwrap_err().code,

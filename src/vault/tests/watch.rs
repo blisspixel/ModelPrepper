@@ -145,6 +145,8 @@ fn resolution_for(repo: &str, revision: &str) -> Resolution {
         mode: "resolved_inventory",
         transfer_authorized: false,
         terms_not_captured: Vec::new(),
+        hub_repo_id: None,
+        hub_created_at: None,
         inventory: inv,
         evidence: vec![CapturedEvidence {
             path: "LICENSE".into(),
@@ -543,7 +545,8 @@ fn a_grant_fetches_once_keeps_the_older_revision_and_leaves_a_deleted_source() {
     // Stage is scoped per plan and removed after seal, so the second revision
     // proceeds without manually deleting the stage directory.
     assert!(!stage.join(&plan).exists());
-    let server = Server::new(responses());
+    // Unchanged files from the prior sealed revision are seeded from verified custody.
+    let server = Server::new(vec![]);
     let origin = server.origin.clone();
     let live = crate::http::Http::fixture(&origin);
     let second = run_with(
@@ -559,7 +562,7 @@ fn a_grant_fetches_once_keeps_the_older_revision_and_leaves_a_deleted_source() {
         &io(&live, &origin, NOW, None),
     )
     .unwrap();
-    assert_eq!(server.finish().len(), 5);
+    assert_eq!(server.finish().len(), 0);
     assert_eq!(second.entries[0].action, "fetched");
     assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 2);
     assert!(published(&config, REVISION).is_dir());
@@ -936,9 +939,8 @@ fn two_watches_share_one_stage_root_and_clean_up_sealed_plan_stages() {
     grant(&config, &plan1);
     grant(&config, &plan2);
 
-    let mut both_responses = responses();
-    both_responses.extend(responses());
-    let server = Server::new(both_responses);
+    // First watch fetches all 5 files; second watch seeds identical verified files from custody.
+    let server = Server::new(responses());
     let origin = server.origin.clone();
     let live = crate::http::Http::fixture(&origin);
     let fetched = run_with(
@@ -952,7 +954,7 @@ fn two_watches_share_one_stage_root_and_clean_up_sealed_plan_stages() {
         &io(&live, &origin, NOW, None),
     )
     .unwrap();
-    assert_eq!(server.finish().len(), 10);
+    assert_eq!(server.finish().len(), 5);
     assert!(fetched.ok);
     assert_eq!(fetched.entries[0].action, "fetched");
     assert_eq!(fetched.entries[1].action, "fetched");
@@ -1834,10 +1836,10 @@ fn one_vault_keeps_an_original_and_selected_gguf_copies_under_one_quota() {
         grant(&config, plan);
     }
 
-    // One pass fetches all three inside their grants: the original's five files,
-    // then each quant with the license it carries.
+    // One pass fetches the original's five files, then each quant fetches only
+    // its GGUF weight while seeding the identical LICENSE from verified custody.
     let mut bodies: Vec<Vec<u8>> = responses();
-    bodies.extend([ranged(LICENSE), ranged(Q4), ranged(LICENSE), ranged(Q8)]);
+    bodies.extend([ranged(Q4), ranged(Q8)]);
     let server = Server::new(bodies);
     let origin = server.origin.clone();
     let live = crate::http::Http::fixture(&origin);
@@ -1849,9 +1851,9 @@ fn one_vault_keeps_an_original_and_selected_gguf_copies_under_one_quota() {
     )
     .unwrap();
     let requests = server.finish();
-    assert_eq!(requests.len(), 9);
-    assert!(requests[6].contains("model-Q4_K_M.gguf"));
-    assert!(requests[8].contains("model-Q8_0.gguf"));
+    assert_eq!(requests.len(), 7);
+    assert!(requests[5].contains("model-Q4_K_M.gguf"));
+    assert!(requests[6].contains("model-Q8_0.gguf"));
     for entry in &fetched.entries {
         assert_eq!(entry.action, "fetched", "{entry:?}");
     }
@@ -2220,4 +2222,110 @@ fn alerts_require_publisher_evidence_and_clear_after_a_successful_watch() {
     );
     assert_eq!(crate::vault::alerts(&config).unwrap().open_count, 0);
     assert_eq!(crate::vault::status(&config).unwrap().upstream.len(), 1);
+}
+
+#[test]
+fn watch_detects_hub_id_replacement_rename_and_unsupported_hash_algorithm() {
+    let (_dir, config, stage) = setup();
+    let http = closed();
+    let mut cfg = config;
+    cfg.watches = vec![watch("example/model"), watch("example/other")];
+    let mut r1 = resolution_for("example/model", REVISION);
+    r1.hub_repo_id = Some("0123456789abcdef01234567".into());
+    r1.hub_created_at = Some("2025-01-01T00:00:00Z".into());
+    let r2 = resolution_for("example/other", NEXT);
+    let report = run_with(
+        &cfg,
+        &stage,
+        |repo, _| {
+            if repo == "example/model" {
+                Ok(Resolution {
+                    schema_version: r1.schema_version,
+                    mode: r1.mode,
+                    transfer_authorized: r1.transfer_authorized,
+                    inventory: r1.inventory.clone(),
+                    evidence: r1.evidence.clone(),
+                    terms_not_captured: r1.terms_not_captured.clone(),
+                    hub_repo_id: r1.hub_repo_id.clone(),
+                    hub_created_at: r1.hub_created_at.clone(),
+                })
+            } else {
+                Err(Error::new(
+                    "unsupported_object_format",
+                    "repository uses unsupported git hash algorithm 'sha256'",
+                ))
+            }
+        },
+        &io(&http, "http://127.0.0.1:1", NOW, None),
+    )
+    .unwrap();
+    assert!(!report.ok);
+    assert_eq!(report.entries[0].action, "proposed");
+    assert_eq!(report.entries[1].action, "partial");
+
+    // Simulate a replaced repository under the same name with a different _id.
+    let mut replaced = resolution_for("example/model", NEXT);
+    replaced.hub_repo_id = Some("fedcba9876543210fedcba98".into());
+    replaced.hub_created_at = Some("2026-06-01T00:00:00Z".into());
+    let report2 = run_with(
+        &cfg,
+        &stage,
+        |repo, _| {
+            if repo == "example/model" {
+                Ok(Resolution {
+                    schema_version: replaced.schema_version,
+                    mode: replaced.mode,
+                    transfer_authorized: replaced.transfer_authorized,
+                    inventory: replaced.inventory.clone(),
+                    evidence: replaced.evidence.clone(),
+                    terms_not_captured: replaced.terms_not_captured.clone(),
+                    hub_repo_id: replaced.hub_repo_id.clone(),
+                    hub_created_at: replaced.hub_created_at.clone(),
+                })
+            } else {
+                Ok(Resolution {
+                    schema_version: r2.schema_version,
+                    mode: r2.mode,
+                    transfer_authorized: r2.transfer_authorized,
+                    inventory: r2.inventory.clone(),
+                    evidence: r2.evidence.clone(),
+                    terms_not_captured: r2.terms_not_captured.clone(),
+                    hub_repo_id: Some("aaaaaaaaaaaaaaaaaaaaaaaa".into()),
+                    hub_created_at: None,
+                })
+            }
+        },
+        &io(&http, "http://127.0.0.1:1", NOW + 10, None),
+    )
+    .unwrap();
+    assert_eq!(
+        report2.entries[0].upstream_event,
+        Some("repository_replaced")
+    );
+    assert_eq!(report2.entries[1].action, "proposed");
+    let alerts = crate::vault::alerts(&cfg).unwrap();
+    assert!(
+        alerts
+            .alerts
+            .iter()
+            .any(|e| e.kind == "repository_replaced" && e.open)
+    );
+    let status = crate::vault::status(&cfg).unwrap();
+    assert!(!status.source_identities.is_empty());
+
+    // Simulate a rename: new repo_id carrying the already-seen _id.
+    cfg.watches = vec![watch("example/renamed")];
+    let report3 = run_with(
+        &cfg,
+        &stage,
+        |_, _| {
+            let mut moved = resolution_for("example/renamed", NEXT);
+            moved.hub_repo_id = Some("fedcba9876543210fedcba98".into());
+            Ok(moved)
+        },
+        &io(&http, "http://127.0.0.1:1", NOW + 20, None),
+    )
+    .unwrap();
+    assert_eq!(report3.entries[0].action, "proposed");
+    assert!(report3.entries[0].detail.contains("renamed"));
 }

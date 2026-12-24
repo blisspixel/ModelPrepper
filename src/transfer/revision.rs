@@ -113,6 +113,16 @@ impl RevisionStage {
         &self.files
     }
 
+    /// Attempt to seed member `index` from a verified local custody file before
+    /// reserving or downloading bytes.
+    pub(crate) fn seed_member_from_path(
+        &mut self,
+        index: usize,
+        source_path: &Path,
+    ) -> Result<bool> {
+        self.members[index].seed_verified_file(source_path)
+    }
+
     /// Allowances charged before requests, summed across the set. Recovery does
     /// not reduce the sum.
     pub fn spent_bytes(&self) -> Result<u64> {

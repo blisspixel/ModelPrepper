@@ -151,12 +151,14 @@ fn render_overview_tab(overview: &Overview, lines: &mut Vec<String>) {
         sanitize_terminal(overview.network_route)
     ));
     lines.push(format!(
-        "Originals: {}   Protected: {}   Backups: {}   Watches: {}   Open alerts: {}",
+        "Originals: {}   Protected: {}   Backups: {}   Without backup: {}   Watches: {}   Open alerts: {}   History gaps: {}",
         overview.summary.originals,
         overview.summary.protected_originals,
         overview.summary.backup_copies,
+        overview.summary.originals_without_backup,
         overview.summary.watch_count,
-        overview.summary.open_alerts
+        overview.summary.open_alerts,
+        overview.unknown_upstream_history.len()
     ));
     lines.push(format!(
         "Schedule frequency: {}   Download window (UTC): {}",

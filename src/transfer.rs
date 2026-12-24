@@ -276,6 +276,29 @@ pub(crate) fn stage_with_hasher(
                 "payload location was rejected without disclosing its address",
             ));
         }
+        if status == 429 {
+            return Err(Error::with_retry_after(
+                "source_rate_limited",
+                "source rate limit reached; retry after the reset window",
+                crate::http::parse_retry_after_seconds(response.headers()),
+            ));
+        }
+        if matches!(status, 408 | 500 | 502 | 503 | 504) {
+            return Err(Error::with_retry_after(
+                "source_server_error",
+                format!("source returned transient HTTP {status}"),
+                crate::http::parse_retry_after_seconds(response.headers()),
+            ));
+        }
+        if matches!(status, 400 | 416) {
+            return Err(Error::new(
+                "range_rejected",
+                format!(
+                    "source rejected range request with HTTP {status} for {}-byte file",
+                    expected.size_bytes
+                ),
+            ));
+        }
         if status == 206 {
             let range = format!("bytes {offset}-{end}/{}", expected.size_bytes);
             if response

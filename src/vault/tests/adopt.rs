@@ -125,6 +125,8 @@ fn stored_with(config: &Config, sample: &Sample, choice: &crate::config::FileCho
             mode: "resolved_inventory",
             transfer_authorized: false,
             terms_not_captured: Vec::new(),
+            hub_repo_id: None,
+            hub_created_at: None,
             inventory: sample.inventory.clone(),
             evidence: sample.evidence.clone(),
         },

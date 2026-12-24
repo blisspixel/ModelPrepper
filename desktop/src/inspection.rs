@@ -262,6 +262,7 @@ mod tests {
                 },
             ],
             integrity: "not_checked",
+            template_findings: Vec::new(),
             network_contact: false,
             runtime_authorized: false,
             transfer_authorized: false,

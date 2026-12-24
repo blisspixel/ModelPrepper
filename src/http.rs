@@ -165,7 +165,9 @@ impl Http {
                 current = url.clone();
                 continue;
             }
-            if matches!(status, 401 | 403) {
+            // Classify auth, rate-limit, and transient server statuses before
+            // content encoding so compressed error pages stay accurately typed.
+            if matches!(status, 401 | 403 | 408 | 429 | 500 | 502 | 503 | 504) {
                 return Ok(response);
             }
             if response
@@ -239,6 +241,35 @@ pub(crate) fn source_status_for_rejected(error: Error) -> Error {
     } else {
         error
     }
+}
+
+pub(crate) const MAX_RETRY_AFTER_SECONDS: u64 = 3_600;
+
+/// Parse a bounded retry delay from IETF `RateLimit` (`t=<secs>`) or HTTP
+/// `Retry-After` (delta-seconds), capped at `MAX_RETRY_AFTER_SECONDS`.
+pub(crate) fn parse_retry_after_seconds(headers: &ureq::http::HeaderMap) -> Option<u64> {
+    for value in headers.get_all("ratelimit").iter() {
+        if let Ok(text) = value.to_str() {
+            for item in text.split(',') {
+                for part in item.split(';') {
+                    let trimmed = part.trim();
+                    if let Some(raw) = trimmed.strip_prefix("t=")
+                        && let Ok(secs) = raw.trim().parse::<u64>()
+                    {
+                        return Some(secs.min(MAX_RETRY_AFTER_SECONDS));
+                    }
+                }
+            }
+        }
+    }
+    for value in headers.get_all("retry-after").iter() {
+        if let Ok(text) = value.to_str()
+            && let Ok(secs) = text.trim().parse::<u64>()
+        {
+            return Some(secs.min(MAX_RETRY_AFTER_SECONDS));
+        }
+    }
+    None
 }
 
 fn identity_encoding(value: &ureq::http::HeaderValue) -> bool {

@@ -48,6 +48,11 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | `fetch` | Download and verify one approved plan in resumable ranged segments and seal it into custody. | Yes |
 | `verify-sealed` | Hash every file of a sealed custody copy or `--volume` replica and compare against bundle manifests (ignores directory symlinks). | No |
 | `inspect-gguf` | Bounded offline GGUF v3 header and tensor-range inspector with optional `--template-sha256` comparison. | No |
+| `inspect-safetensors` | Static offline Safetensors header, dtype/offset, overlap, and trailing-byte auditor plus Jinja2 chat-template and bidi linter. | No |
+| `scrub` | I/O-budgeted offline fixity check recording `verification_history` timestamps without deleting damaged files. | No |
+| `repair` | Offline atomic bundle repair from a verified replica (`--from-replica`) or primary custody (`--to-replica`). | No |
+| `export-bagit` | Offline RFC 8493 BagIt v1.0 exporter writing SHA-256 and SHA-512 payload and tag manifests. | No |
+| `vault-diff` | Read-only offline comparison of two saved status snapshots by plan, repo, revision, and provenance. | No |
 | `replica` | Copy and rehash one verified custody revision onto another mounted vault disk. | No |
 | `rebuild` | Reconstruct custody and replica rows offline from `modelprepper-bundle.json` manifests into a missing catalog. | No |
 | `import` | Copy an unverified local folder as `local-baseline` without upstream provenance claims. | No |

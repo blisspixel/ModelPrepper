@@ -30,6 +30,8 @@ fn fixture(config: &Config) -> Proposal {
             mode: "resolved_inventory",
             transfer_authorized: false,
             terms_not_captured: Vec::new(),
+            hub_repo_id: None,
+            hub_created_at: None,
             inventory,
             evidence,
         },
@@ -269,7 +271,7 @@ fn every_supported_prior_schema_opens_at_9_and_keeps_its_rows() {
         assert_eq!(report.vault_id, vault_id);
         assert_eq!(fs::read(&weight).unwrap(), sealed);
         let catalog = open_catalog(&config, false).unwrap();
-        assert_eq!(user_version(&catalog.db), 11);
+        assert_eq!(user_version(&catalog.db), 12);
         assert_eq!(text(&catalog.db, "SELECT id FROM vault"), vault_id);
         assert_eq!(text(&catalog.db, "SELECT id FROM volumes"), volume_id);
         match version {
@@ -311,7 +313,7 @@ fn every_supported_prior_schema_opens_at_9_and_keeps_its_rows() {
         drop(catalog);
     }
 
-    for version in [0u32, 12] {
+    for version in [0u32, 13] {
         write_prior_catalog(
             &config,
             version,
@@ -355,7 +357,7 @@ fn every_supported_prior_schema_opens_at_9_and_keeps_its_rows() {
     crate::vault::status(&config).unwrap();
     assert_eq!(fs::read(&weight).unwrap(), sealed);
     let catalog = open_catalog(&config, false).unwrap();
-    assert_eq!(user_version(&catalog.db), 11);
+    assert_eq!(user_version(&catalog.db), 12);
     assert_eq!(text(&catalog.db, "SELECT name FROM collections"), "kept");
     assert_eq!(
         rows_matching(
@@ -645,6 +647,8 @@ fn a_default_review_document_keeps_its_older_shape_and_plan_id() {
             inventory,
             evidence: review.review.evidence.clone(),
             terms_not_captured: Vec::new(),
+            hub_repo_id: None,
+            hub_created_at: None,
         },
         destination(&catalog, &config).unwrap(),
         &FileChoice {
@@ -683,6 +687,8 @@ fn a_selected_gguf_review_records_its_choice_and_renders_it() {
             inventory,
             evidence: Vec::new(),
             terms_not_captured: Vec::new(),
+            hub_repo_id: None,
+            hub_created_at: None,
         },
         destination(&catalog, &config).unwrap(),
         &choice,
@@ -811,7 +817,7 @@ fn schema_eight_upgrade_keeps_existing_charges_without_inventing_reads() {
     let report = crate::vault::status(&config).unwrap();
     assert_eq!(report.payload_reads.body_bytes, 0);
     let catalog = open_catalog(&config, false).unwrap();
-    assert_eq!(user_version(&catalog.db), 11);
+    assert_eq!(user_version(&catalog.db), 12);
     assert_eq!(
         i64_cell(&catalog.db, "SELECT payload_bytes FROM period_charges"),
         100

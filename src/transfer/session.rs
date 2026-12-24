@@ -393,6 +393,81 @@ impl StagingSession {
         Ok(segment)
     }
 
+    /// Seed an unstaged file from a verified local custody copy, verifying
+    /// size, symlink safety, and exact upstream digest before committing the
+    /// checkpoint. Returns `Ok(false)` if the candidate does not match.
+    pub(crate) fn seed_verified_file(&mut self, source_path: &Path) -> Result<bool> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        self.spent_bytes()?;
+        let checkpoint = self.checkpoint()?;
+        if checkpoint.bytes != 0 {
+            return Ok(false);
+        }
+        let meta = match fs::symlink_metadata(source_path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(disk(e)),
+        };
+        if crate::vault::is_link_or_reparse(&meta)
+            || !meta.is_file()
+            || meta.len() != self.expected.size_bytes
+        {
+            return Ok(false);
+        }
+        let mut src = match File::open(source_path) {
+            Ok(f) => f,
+            Err(_) => return Ok(false),
+        };
+        self.file.set_len(0).map_err(disk)?;
+        self.file.seek(SeekFrom::Start(0)).map_err(disk)?;
+        let mut sha256 = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = src.read(&mut buf).map_err(disk)?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n as u64);
+            if total > self.expected.size_bytes {
+                self.file
+                    .set_len(0)
+                    .and_then(|()| self.file.sync_all())
+                    .map_err(disk)?;
+                return Ok(false);
+            }
+            self.file.write_all(&buf[..n]).map_err(disk)?;
+            sha256.update(&buf[..n]);
+        }
+        if total != self.expected.size_bytes {
+            self.file
+                .set_len(0)
+                .and_then(|()| self.file.sync_all())
+                .map_err(disk)?;
+            return Ok(false);
+        }
+        self.file.sync_all().map_err(disk)?;
+        self.file.seek(SeekFrom::Start(0)).map_err(disk)?;
+        if crate::integrity::verify_reader(&mut self.file, &self.expected).is_err() {
+            self.file
+                .set_len(0)
+                .and_then(|()| self.file.sync_all())
+                .map_err(disk)?;
+            return Ok(false);
+        }
+        let prefix_sha256 = crate::integrity::hex(&sha256.clone().finalize());
+        let next = Checkpoint {
+            schema_version: 1,
+            identity: self.identity.clone(),
+            bytes: total,
+            prefix_sha256,
+        };
+        self.commit(&next)?;
+        self.prefix_hasher = sha256;
+        self.hashed_bytes = total;
+        Ok(true)
+    }
+
     fn commit(&mut self, checkpoint: &Checkpoint) -> Result<()> {
         let tx = self.db.transaction().map_err(journal)?;
         let changed = tx

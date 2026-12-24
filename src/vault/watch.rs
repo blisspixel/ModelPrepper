@@ -42,6 +42,8 @@ impl Pass {
                 inventory: resolved.inventory.clone(),
                 evidence: resolved.evidence.clone(),
                 terms_not_captured: resolved.terms_not_captured.clone(),
+                hub_repo_id: resolved.hub_repo_id.clone(),
+                hub_created_at: resolved.hub_created_at.clone(),
             }),
             Err((code, message)) => Err(Error::new(code, message.clone())),
         }
@@ -203,6 +205,8 @@ fn one_watch(
             "the upstream listing is incomplete and was not saved".into(),
         ));
     }
+    let mut identity_note = None;
+    let mut identity_replaced = false;
     let proposal = {
         let catalog = open_catalog(config, false)?;
         let current = super::report(&catalog, config)?;
@@ -218,7 +222,29 @@ fn one_watch(
             .find(|volume| volume.label == config.storage.default_volume)
             .ok_or_else(|| Error::new("invalid_config", "default volume not found"))?;
         if pass.cleared.insert(key.clone()) {
-            upstream::clear(&catalog, &key.0, &key.1, io.now)?;
+            match upstream::observe_identity(
+                &catalog,
+                &key.0,
+                &key.1,
+                resolved.hub_repo_id.as_deref(),
+                resolved.hub_created_at.as_deref(),
+                io.now,
+            )? {
+                upstream::IdentityObservation::Renamed { previous_repo_id } => {
+                    identity_note = Some(format!(
+                        "repository id matches previously watched {previous_repo_id} (renamed)"
+                    ));
+                }
+                upstream::IdentityObservation::Replaced { detail } => {
+                    identity_replaced = true;
+                    identity_note = Some(detail);
+                }
+                upstream::IdentityObservation::Unchanged
+                | upstream::IdentityObservation::Recorded => {}
+            }
+            if !identity_replaced {
+                upstream::clear(&catalog, &key.0, &key.1, io.now)?;
+            }
         }
         let available = volume.available_bytes.ok_or_else(|| {
             Error::new(
@@ -235,6 +261,18 @@ fn one_watch(
         )?
     };
     let plan_id = proposal.plan_id.clone();
+    if identity_replaced {
+        let mut replaced = entry(
+            repo_id,
+            requested,
+            Some(resolved_revision),
+            Some(plan_id),
+            "partial",
+            identity_note.unwrap_or_else(|| "repository identity changed".into()),
+        );
+        replaced.upstream_event = Some("repository_replaced");
+        return Ok(replaced);
+    }
     if proposal.decision == review::Decision::Rejected {
         return Ok(entry(
             repo_id,
@@ -282,7 +320,10 @@ fn one_watch(
                 Some(resolved_revision),
                 Some(plan_id),
                 "proposed",
-                "no current grant, so nothing was fetched".into(),
+                match identity_note {
+                    Some(note) => format!("no current grant, so nothing was fetched; {note}"),
+                    None => "no current grant, so nothing was fetched".into(),
+                },
             ));
         }
         Err(error) if error.code == "grant_dropped" => {
@@ -344,13 +385,16 @@ fn record_event(
 fn source_action(error: &Error) -> Result<&'static str> {
     Ok(match error.code {
         "revision_not_found" => "source_missing",
-        "repository_not_found_or_private" | "access_restricted" | "source_status" => {
-            "access_failed"
-        }
+        "repository_not_found_or_private"
+        | "access_restricted"
+        | "source_status"
+        | "source_rate_limited"
+        | "source_server_error" => "access_failed",
         "invalid_source_metadata"
         | "source_identity_changed"
         | "invalid_layout"
-        | "invalid_license_encoding" => "partial",
+        | "invalid_license_encoding"
+        | "unsupported_object_format" => "partial",
         _ => return Err(Error::new(error.code, error.message.clone())),
     })
 }

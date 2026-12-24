@@ -17,6 +17,12 @@ pub struct Brief {
     pub default_disk: &'static str,
     pub default_free_bytes: Option<u64>,
     pub reserve_bytes: u64,
+    #[serde(default)]
+    pub originals_without_backup: i64,
+    #[serde(default)]
+    pub unverified_copies: i64,
+    #[serde(default)]
+    pub damaged_copies: i64,
     pub next: &'static str,
 }
 
@@ -60,8 +66,51 @@ pub fn brief(config: &Config) -> Result<Brief> {
     } else {
         0
     };
+    let originals_without_backup: i64 = catalog
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM custody c WHERE NOT EXISTS (SELECT 1 FROM replicas r WHERE r.plan_id = c.plan_id)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    let has_history_table: bool = catalog
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='verification_history')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    let (unverified_copies, damaged_copies) = if has_history_table {
+        let total_copies: i64 = catalog
+            .db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM custody) + (SELECT COUNT(*) FROM replicas)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        let (verified_count, damaged_count): (i64, i64) = catalog
+            .db
+            .query_row(
+                "SELECT COALESCE(SUM(status = 'verified'), 0), COALESCE(SUM(status = 'damaged'), 0)
+                 FROM verification_history",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db)?;
+        (
+            (total_copies - verified_count - damaged_count).max(0),
+            damaged_count,
+        )
+    } else {
+        (0, 0)
+    };
     let catalog_ready = owner.state == "ready";
-    let next = if !catalog_ready || unavailable_volumes > 0 || default_disk != "above_reserve" {
+    let next = if damaged_copies > 0 {
+        "Inspect damaged copies with scrub or repair from a verified replica."
+    } else if !catalog_ready || unavailable_volumes > 0 || default_disk != "above_reserve" {
         "Check disk identity, write access and free space with status."
     } else if open_alerts > 0 || history_gaps > 0 {
         "Inspect saved access changes and history gaps with alerts."
@@ -84,6 +133,9 @@ pub fn brief(config: &Config) -> Result<Brief> {
         default_disk,
         default_free_bytes,
         reserve_bytes,
+        originals_without_backup,
+        unverified_copies,
+        damaged_copies,
         next,
     })
 }

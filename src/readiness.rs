@@ -28,6 +28,7 @@ pub(crate) fn is_gguf(path: &str) -> bool {
 }
 
 const PROFILE: &str = "publisher-safetensors-text-v1";
+const GGUF_PROFILE: &str = "selected-gguf-v1";
 const DOMAIN: &str = "modelprepper-readiness-recipe-v1";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -446,10 +447,23 @@ impl Recipe {
     }
 
     fn check_profile(&self) -> Result<()> {
+        if self.profile == GGUF_PROFILE {
+            let has_gguf =
+                self.model.files.iter().any(|f| {
+                    f.role == Role::Weight && is_gguf(&f.path) && f.need == Need::Required
+                });
+            if !has_gguf {
+                return Err(Error::new(
+                    "invalid_recipe",
+                    "selected-gguf-v1 requires at least one required .gguf weight file",
+                ));
+            }
+            return Ok(());
+        }
         if self.profile != PROFILE || self.model.files.iter().any(|f| is_gguf(&f.path)) {
             return Err(Error::new(
                 "unsupported_profile",
-                "readiness supports only publisher-safetensors-text-v1. Check GGUF custody separately with verify-sealed",
+                "readiness supports publisher-safetensors-text-v1 and selected-gguf-v1",
             ));
         }
         Ok(())
@@ -1813,6 +1827,7 @@ mod tests {
             .find(|f| f.role == Role::Weight)
             .unwrap()
             .path = "model-Q4.GGuF".into();
+        // publisher-safetensors-text-v1 still rejects GGUF weights.
         assert_eq!(
             Recipe::parse(&serde_json::to_string(&quant).unwrap())
                 .unwrap_err()
@@ -1822,6 +1837,24 @@ mod tests {
         assert_eq!(
             preflight(&quant, &dir).unwrap_err().code,
             "unsupported_profile"
+        );
+        // selected-gguf-v1 accepts GGUF weights explicitly.
+        quant.profile = GGUF_PROFILE.into();
+        assert!(Recipe::parse(&serde_json::to_string(&quant).unwrap()).is_ok());
+        // selected-gguf-v1 rejects a recipe with no required .gguf weight.
+        let mut missing_gguf = quant.clone();
+        missing_gguf
+            .model
+            .files
+            .iter_mut()
+            .find(|f| f.role == Role::Weight)
+            .unwrap()
+            .path = "model.safetensors".into();
+        assert_eq!(
+            Recipe::parse(&serde_json::to_string(&missing_gguf).unwrap())
+                .unwrap_err()
+                .code,
+            "invalid_recipe"
         );
         let mut different = original.clone();
         different.runtime.version.push_str(".1");

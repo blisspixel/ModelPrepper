@@ -46,8 +46,8 @@ Access to code, weights, and documentation can disappear without notice. ModelPr
 - **Plan for your hardware.** Compare a candidate lineup against RAM, storage quota, and reserve limits offline (`add --starter`, `lineup`, `budget`, `kit`), plus bounded opt-in Hugging Face search (`discover-hub`).
 - **Verify and keep.** Pin a public repository revision to its exact commit, inspect saved license and policy evidence, record manual approval, download in resumable ranged segments, verify SHA-256 and SHA-512 digests, and seal an ordinary folder you can read without ModelPrepper.
 - **Watch and preserve history.** Run bounded passes over configured `[[watches]]` or generate host scheduler units (`schedule preview` / `install` / `remove`). Open publisher access changes are recorded locally (`alerts`) without removing saved copies.
-- **Check offline readiness and local runtimes.** Save curated runtime installers and task notes as data (`keep-tools` / `restore-tools`), link models to saved tool sets (`link-tools`), inspect GGUF headers and template digests offline (`inspect-gguf`), inspect local Ollama stores (`local list`), and check retained files (`readiness`).
-- **Recover and isolate failures.** Adopt verified local copies (`verify-local`, `adopt`), replicate across separate physical disks (`add-volume`, `replica`), snapshot or restore the catalog SQLite database (`catalog-backup`, `catalog-restore`), and rebuild from volume manifests offline (`rebuild`).
+- **Check offline readiness and local runtimes.** Save curated runtime installers and task notes as data (`keep-tools` / `restore-tools`), link models to saved tool sets (`link-tools`), inspect GGUF headers (`inspect-gguf`) and Safetensors headers plus chat templates (`inspect-safetensors`) offline, inspect local Ollama stores (`local list`), and check retained files (`readiness` for both `publisher-safetensors-text-v1` and `selected-gguf-v1`).
+- **Recover, scrub, and isolate failures.** Adopt verified local copies (`verify-local`, `adopt`), seed unchanged files from verified custody copies on new revisions, replicate across separate physical disks (`add-volume`, `replica`), scrub cold storage offline (`scrub`) and repair damaged bundles from verified replicas (`repair`), export RFC 8493 BagIt packages (`export-bagit`), diff saved status snapshots (`vault-diff`), snapshot or restore the catalog SQLite database (`catalog-backup`, `catalog-restore`), and rebuild from volume manifests offline (`rebuild`).
 - **Check a headless server or weight link.** Inspect [headless Linux data mounts and watch events](docs/headless-linux.md) even when a disk is offline, run path-free local summaries (`brief`) or explicit loopback Ollama explanations (`explain`), check single weight availability (`scout`), and inspect local RSS/Atom/JSON feeds (`news-check`) or recovery locators (`verify-locator`).
 
 ## Desktop preview
@@ -56,18 +56,18 @@ The native desktop app wraps the same Rust library as the CLI for Linux x64/ARM6
 
 ## Install and build
 
-Current `v0.x` previews publish checksummed artifacts and GitHub build attestations as prereleases (`v0.22.0`). Clean-machine multi-OS and physical media drills remain tracked in [roadmap](docs/roadmap.md). See [installation](docs/installation.md) for checksum verification, offline archive flags, and catalog backup instructions before upgrading.
+Current `v0.x` previews publish checksummed artifacts and GitHub build attestations as prereleases (`v0.23.0`). Clean-machine multi-OS and physical media drills remain tracked in [roadmap](docs/roadmap.md). See [installation](docs/installation.md) for checksum verification, offline archive flags, and catalog backup instructions before upgrading.
 
 - **Windows PowerShell (CLI):**
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.22.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.23.0
 ```
 
 - **Linux / macOS Apple silicon (CLI):**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.22.0
+curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.23.0
 ```
 
 - **Build from source** with the [pinned Rust toolchain](rust-toolchain.toml):
@@ -79,7 +79,7 @@ cargo run --locked --manifest-path desktop/Cargo.toml
 
 ## Quick start
 
-> Already have a vault? [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.16.0 use catalog schema 9; versions 0.17.0 and later upgrade the catalog to schema 11.
+> Already have a vault? [Back up your catalog before upgrading](docs/installation.md#before-upgrading). Versions 0.5.0 through 0.16.0 use catalog schema 9; versions 0.17.0 through 0.22.0 use schema 11; version 0.23.0 and later upgrade the catalog to schema 12.
 
 1. Preview and initialize an empty vault (never starts downloads or timers):
 

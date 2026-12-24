@@ -23,7 +23,14 @@ mod backup;
 mod brief;
 pub use brief::{Brief, brief};
 mod inspect;
-pub use inspect::{GgufFile, GgufInspection, inspect_gguf};
+pub use inspect::{
+    GgufFile, GgufInspection, SafetensorsFile, SafetensorsInspection, TemplateFinding,
+    inspect_gguf, inspect_safetensors,
+};
+mod interchange;
+pub use interchange::{BagItExport, DiffCopy, ProvenanceDiff, VaultDiff, export_bagit, vault_diff};
+mod scrub;
+pub use scrub::{RepairReport, ScrubEntry, ScrubReport, repair, scrub};
 mod register;
 pub(crate) use register::lock_settings;
 pub use register::{VolumeRegistration, register_volume};
@@ -87,7 +94,7 @@ pub use tool_links::{
     PlanToolLink, ToolDependency, ToolLinkChange, ToolLinksReport, link_tools, tool_links,
     unlink_tools,
 };
-pub use upstream::UpstreamEvent;
+pub use upstream::{SourceIdentity, UpstreamEvent};
 pub use watch::{WatchEntry, WatchReport, run_watches};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -116,6 +123,9 @@ pub struct Status {
     pub unknown_upstream_history: Vec<String>,
     /// Preserved revisions explicitly locked by the owner.
     pub protected: Vec<ProtectedPlan>,
+    /// Recorded immutable Hub repository identities (`_id` and `createdAt`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_identities: Vec<SourceIdentity>,
 }
 
 #[derive(Debug, Serialize)]
@@ -525,20 +535,20 @@ fn open_catalog_mode(
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db)?;
     if config.inspect_only {
-        if matches!(version, 1..=10) {
+        if matches!(version, 1..=11) {
             return Err(Error::new(
                 "catalog_upgrade_required",
                 "Back up the catalog and upgrade it outside the inspection session.",
             ));
         }
-        if version == 11 {
+        if version == 12 {
             return Ok(Catalog {
                 db: connection,
                 _writer: writer,
             });
         }
     }
-    if !matches!(version, 1..=11) {
+    if !matches!(version, 1..=12) {
         return Err(Error::new(
             "unsupported_catalog_schema",
             "catalog schema is not supported",
@@ -752,6 +762,46 @@ pub(crate) fn migrate_catalog_schema(connection: &Connection, version: u32) -> R
                 FOREIGN KEY (plan_id) REFERENCES custody(plan_id) ON DELETE RESTRICT
              ) STRICT;
              PRAGMA user_version=11;
+             COMMIT;",
+            )
+            .map_err(db)?;
+    }
+    if version < 12 {
+        connection
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS source_identities (
+                repo_key TEXT PRIMARY KEY CHECK(length(repo_key) > 0),
+                repo_id TEXT NOT NULL CHECK(length(repo_id) > 0),
+                hub_repo_id TEXT CHECK(hub_repo_id IS NULL OR length(hub_repo_id) = 24),
+                hub_created_at TEXT CHECK(hub_created_at IS NULL OR length(hub_created_at) <= 64),
+                updated_at INTEGER NOT NULL CHECK(updated_at >= 0)
+             ) STRICT;
+             CREATE TABLE upstream_events_v12 (
+                repo_id TEXT NOT NULL CHECK(length(repo_id) > 0),
+                requested_revision TEXT NOT NULL CHECK(length(requested_revision) > 0),
+                kind TEXT NOT NULL CHECK(kind IN ('repository_unavailable','revision_missing','access_restricted','repository_replaced')),
+                first_seen INTEGER NOT NULL CHECK(first_seen >= 0),
+                last_seen INTEGER NOT NULL CHECK(last_seen >= first_seen),
+                observations INTEGER NOT NULL CHECK(observations >= 1),
+                cleared_at INTEGER CHECK(cleared_at IS NULL OR cleared_at >= last_seen),
+                detail TEXT NOT NULL CHECK(length(detail) <= 300),
+                PRIMARY KEY (repo_id, requested_revision, kind)
+             );
+             INSERT INTO upstream_events_v12 (repo_id, requested_revision, kind, first_seen, last_seen, observations, cleared_at, detail)
+                SELECT repo_id, requested_revision, kind, first_seen, last_seen, observations, cleared_at, detail FROM upstream_events;
+             DROP TABLE upstream_events;
+             ALTER TABLE upstream_events_v12 RENAME TO upstream_events;
+             CREATE TABLE IF NOT EXISTS verification_history (
+                copy_kind TEXT NOT NULL CHECK(copy_kind IN ('custody','replica')),
+                plan_id TEXT NOT NULL CHECK(length(plan_id) = 64),
+                volume_label TEXT NOT NULL CHECK(length(volume_label) > 0),
+                last_verified_at INTEGER NOT NULL CHECK(last_verified_at >= 0),
+                status TEXT NOT NULL CHECK(status IN ('verified','damaged')),
+                detail TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (copy_kind, plan_id, volume_label)
+             ) STRICT;
+             PRAGMA user_version=12;
              COMMIT;",
             )
             .map_err(db)?;
@@ -1139,6 +1189,7 @@ fn report(catalog: &Catalog, config: &Config) -> Result<Status> {
         upstream: upstream::events(catalog)?,
         unknown_upstream_history: upstream::gaps(&catalog.db)?,
         protected: protect::list_locked(catalog)?,
+        source_identities: upstream::identities(catalog)?,
     })
 }
 
