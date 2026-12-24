@@ -125,10 +125,70 @@ pub fn hash_exact(
     })
 }
 
+/// Run a pure read/hash step over `items` using at most `max_workers` scoped
+/// threads, preserving exact input order and returning the first error in order.
+pub(crate) fn map_bounded<T, R, E>(
+    items: &[T],
+    max_workers: usize,
+    f: impl Fn(&T) -> std::result::Result<R, E> + Sync,
+) -> std::result::Result<Vec<R>, E>
+where
+    T: Sync,
+    R: Send,
+    E: Send,
+{
+    if items.len() < 2 || max_workers <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(max_workers)
+        .min(items.len());
+    if workers <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let chunk_size = items.len().div_ceil(workers);
+    let mut results = Vec::with_capacity(items.len());
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(chunk_size)
+            .map(|chunk| scope.spawn(|| chunk.iter().map(&f).collect::<Vec<_>>()))
+            .collect();
+        for handle in handles {
+            let chunk_results = handle.join().expect("worker thread panicked");
+            for item in chunk_results {
+                results.push(item?);
+            }
+        }
+        Ok(results)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::inventory::{Role, UpstreamHash};
+
+    #[test]
+    fn map_bounded_preserves_order_and_first_error() {
+        let items = [1u32, 2, 3, 4, 5, 6];
+        let doubled = map_bounded(&items, 4, |n| Ok::<u32, &'static str>(n * 2)).unwrap();
+        assert_eq!(doubled, vec![2, 4, 6, 8, 10, 12]);
+        let seq = map_bounded(&items, 1, |n| Ok::<u32, &'static str>(n + 1)).unwrap();
+        assert_eq!(seq, vec![2, 3, 4, 5, 6, 7]);
+        let err = map_bounded(&items, 4, |n| {
+            if *n == 3 {
+                Err("third")
+            } else if *n == 5 {
+                Err("fifth")
+            } else {
+                Ok(*n)
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err, "third");
+    }
 
     #[test]
     fn hash_exact_omits_git_sha1_for_sha256_identity() {

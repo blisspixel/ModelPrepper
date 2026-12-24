@@ -1824,3 +1824,48 @@ fn fetch_seeds_unchanged_files_from_verified_custody_and_falls_back_on_corruptio
     assert_eq!(reqs3.len(), 1);
     assert!(reqs3[0].contains("model.safetensors"));
 }
+
+#[test]
+fn copy_verified_preserves_independent_stage_inode_and_rejects_size_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let from = root.join("source.bin");
+    let to = root.join("dest.bin");
+    let payload = b"independent-cow-friendly-copy-bytes";
+    fs::write(&from, payload).unwrap();
+    let sha = crate::integrity::hex(&<sha2::Sha256 as sha2::Digest>::digest(payload));
+    let file = SourceFile {
+        path: "source.bin".into(),
+        size_bytes: payload.len() as u64,
+        upstream_hash: Some(crate::inventory::UpstreamHash {
+            algorithm: crate::inventory::HashAlgorithm::Sha256,
+            value: sha.clone(),
+        }),
+        role: crate::inventory::Role::Weight,
+        required: true,
+    };
+    let (got256, got512) = super::copy_verified(&from, &to, &file).unwrap();
+    assert_eq!(got256, sha);
+    assert_eq!(got512.len(), 128);
+    // Overwriting the destination copy in place must never corrupt staging bytes.
+    fs::write(&to, vec![0u8; payload.len()]).unwrap();
+    assert_eq!(fs::read(&from).unwrap(), payload);
+    // Re-running copy_verified restores the clean bytes from staging.
+    let (retry256, _) = super::copy_verified(&from, &to, &file).unwrap();
+    assert_eq!(retry256, sha);
+    assert_eq!(fs::read(&to).unwrap(), payload);
+
+    // Mismatched source size fails cleanly without leaving a partial file.
+    let short_file = SourceFile {
+        size_bytes: payload.len() as u64 + 4,
+        ..file
+    };
+    let bad_to = root.join("short.bin");
+    assert_eq!(
+        super::copy_verified(&from, &bad_to, &short_file)
+            .unwrap_err()
+            .code,
+        "hash_mismatch"
+    );
+    assert!(!bad_to.exists());
+}

@@ -17,6 +17,8 @@ Setup:
                        offline
   brief                Summarize local disk conditions, reviews and alerts
                        without model names or paths
+  cluster              Summarize offline capability stacks and dependency gaps
+                       across preserved models
   explain              Preview a read-only briefing for a trusted local Ollama
                        model
   alerts               List unresolved publisher access changes from the local
@@ -78,8 +80,14 @@ Local copies:
                        offline within an optional byte budget
   repair               Repair a damaged custody copy from a verified replica, or
                        heal a replica from custody
+  parity               Manage offline Reed-Solomon parity sidecars for
+                       single-drive recovery
   export-bagit         Export one verified sealed bundle as an RFC 8493 BagIt
                        v1.0 directory
+  verify-bagit         Verify an RFC 8493 BagIt v1.0 directory offline without
+                       mutating the vault
+  import-bagit         Verify an RFC 8493 BagIt v1.0 directory offline and
+                       import it as local-baseline
   vault-diff           Compare two saved status snapshots offline
   verify-sealed        Hash one preserved plan on its custody volume or a named
                        replica

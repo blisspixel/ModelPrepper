@@ -539,6 +539,8 @@ pub(super) fn check_bundle_paths<'a>(mut paths: impl Iterator<Item = &'a str>) -
         const SIDECAR_TMP: &str = ".modelprepper-protected.tmp-";
         name.eq_ignore_ascii_case(BUNDLE_NAME)
             || name.eq_ignore_ascii_case(super::protect::SIDECAR_NAME)
+            || name.eq_ignore_ascii_case(super::parity::PARITY_SIDECAR)
+            || name.eq_ignore_ascii_case(super::parity::PARITY_TMP)
             || name
                 .get(..SIDECAR_TMP.len())
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SIDECAR_TMP))
@@ -1162,32 +1164,22 @@ fn copy_verified(from: &Path, to: &Path, file: &SourceFile) -> Result<(String, S
     let partial = adoption::partial_path(to);
     check_path(&partial)?;
     remove_file_if_present(&partial)?;
-    let mut input = File::open(from).map_err(super::io)?;
+    // Use std::io::copy so Linux kernels apply copy_file_range / CoW reflinks
+    // automatically while keeping independent inodes between stage and copy_root.
+    let input = File::open(from).map_err(super::io)?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&partial)
         .map_err(super::io)?;
-    let mut buffer = [0_u8; 64 * 1024];
-    let mut count = 0_u64;
     let copy_result: std::io::Result<()> = (|| {
-        loop {
-            let length = input.read(&mut buffer)?;
-            if length == 0 {
-                break;
-            }
-            count = count.saturating_add(length as u64);
-            if count > file.size_bytes {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "size_mismatch",
-                ));
-            }
-            output.write_all(&buffer[..length])?;
-        }
+        let count = std::io::copy(
+            &mut input.take(file.size_bytes.saturating_add(1)),
+            &mut output,
+        )?;
         if count != file.size_bytes {
             return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
+                std::io::ErrorKind::InvalidData,
                 "size_mismatch",
             ));
         }
@@ -1224,24 +1216,27 @@ fn verify_and_manifest_selected(
     root: &Path,
     files: &[SourceFile],
 ) -> Result<(String, Vec<FileDigest>)> {
-    let mut entries = Vec::with_capacity(files.len());
-    let mut hashes = Vec::with_capacity(files.len());
-    for file in files {
+    let computed = crate::integrity::map_bounded(files, 4, |file| {
         crate::verify::metadata_nofollow(root, &file.path)?;
         let path = crate::verify::local_path(root, &file.path);
         let Some((sha256, sha512)) = adoption::matched_digests(&path, file)? else {
             return Err(conflict());
         };
-        entries.push(serde_json::json!({
-            "path": file.path,
-            "sha256": sha256,
-            "size_bytes": file.size_bytes,
-        }));
-        hashes.push((file.path.clone(), file.size_bytes, sha256, sha512));
-    }
+        Ok((file.path.clone(), file.size_bytes, sha256, sha512))
+    })?;
+    let entries: Vec<_> = computed
+        .iter()
+        .map(|(path, size, sha256, _)| {
+            serde_json::json!({
+                "path": path,
+                "sha256": sha256,
+                "size_bytes": size,
+            })
+        })
+        .collect();
     let manifest = serde_json::to_string(&entries)
         .map_err(|error| Error::new("output_failed", error.to_string()))?;
-    Ok((manifest, hashes))
+    Ok((manifest, computed))
 }
 
 fn bundle_agrees(

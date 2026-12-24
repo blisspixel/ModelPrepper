@@ -128,7 +128,7 @@ fn open_regular(path: &Path, expected: u64) -> std::result::Result<File, &'stati
     Ok(file)
 }
 
-fn read_bounded_utf8(path: &Path, limit: u64) -> Result<String> {
+pub(super) fn read_bounded_utf8(path: &Path, limit: u64) -> Result<String> {
     check_path(path)?;
     let meta = std::fs::symlink_metadata(path)
         .map_err(|_| Error::new("file_unavailable", "metadata file unavailable"))?;

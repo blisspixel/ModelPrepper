@@ -617,6 +617,83 @@ pub(crate) fn render_repair(r: &crate::vault::RepairReport, columns: usize) -> S
     lines.join("\n")
 }
 
+pub(crate) fn render_parity_create(r: &crate::vault::ParityCreateReport, columns: usize) -> String {
+    [
+        verdict(
+            false,
+            columns,
+            GREEN,
+            r.status,
+            "  Reed-Solomon parity sidecar created",
+        ),
+        field(columns, "plan", &r.plan_id[..r.plan_id.len().min(12)]),
+        field(columns, "volume", &r.volume_label),
+        field(
+            columns,
+            "geometry",
+            &format!(
+                "k={} m={} ({} byte shards, {} stripes)",
+                r.data_shards_per_stripe, r.parity_shards_per_stripe, r.shard_bytes, r.stripes
+            ),
+        ),
+        field(columns, "payload", &human_pair(r.payload_bytes)),
+        field(columns, "sidecar", &human_pair(r.sidecar_bytes)),
+    ]
+    .join("\n")
+}
+
+pub(crate) fn render_parity_report(r: &crate::vault::ParityReport, columns: usize) -> String {
+    [
+        verdict(
+            false,
+            columns,
+            if r.ok { GREEN } else { YELLOW },
+            r.status,
+            "  Offline Reed-Solomon parity check",
+        ),
+        field(columns, "plan", &r.plan_id[..r.plan_id.len().min(12)]),
+        field(columns, "volume", &r.volume_label),
+        field(columns, "stripes checked", &r.stripes_checked.to_string()),
+        field(columns, "damaged shards", &r.damaged_shards.to_string()),
+        field(
+            columns,
+            "recoverable stripes",
+            &r.recoverable_stripes.to_string(),
+        ),
+        field(
+            columns,
+            "unrecoverable stripes",
+            &r.unrecoverable_stripes.to_string(),
+        ),
+    ]
+    .join("\n")
+}
+
+pub(crate) fn render_parity_repair(r: &crate::vault::ParityRepairReport, columns: usize) -> String {
+    let mut lines = vec![
+        verdict(
+            false,
+            columns,
+            GREEN,
+            r.status,
+            "  Offline Reed-Solomon parity repair",
+        ),
+        field(columns, "plan", &r.plan_id[..r.plan_id.len().min(12)]),
+        field(columns, "volume", &r.volume_label),
+        field(columns, "repaired shards", &r.repaired_shards.to_string()),
+        field(
+            columns,
+            "repaired files",
+            &r.repaired_files.len().to_string(),
+        ),
+        field(columns, "verified bytes", &human_pair(r.verified_bytes)),
+    ];
+    for name in &r.repaired_files {
+        lines.push(format!("  repaired  {name}"));
+    }
+    lines.join("\n")
+}
+
 pub(crate) fn render_bagit_export(r: &crate::vault::BagItExport, columns: usize) -> String {
     [
         verdict(
@@ -634,6 +711,37 @@ pub(crate) fn render_bagit_export(r: &crate::vault::BagItExport, columns: usize)
         field(columns, "payload", &human_pair(r.payload_bytes)),
     ]
     .join("\n")
+}
+
+pub(crate) fn render_bagit_verification(
+    r: &crate::vault::BagItVerification,
+    columns: usize,
+) -> String {
+    let mut lines = vec![
+        verdict(
+            false,
+            columns,
+            if r.ok { GREEN } else { YELLOW },
+            r.status,
+            "  Offline RFC 8493 BagIt v1.0 verification (vault unchanged)",
+        ),
+        field(columns, "bag", &r.bag_dir.display().to_string()),
+        field(columns, "files", &r.payload_files.to_string()),
+        field(columns, "payload", &human_pair(r.payload_bytes)),
+        field(
+            columns,
+            "oxum matched",
+            if r.oxum_matched { "yes" } else { "absent" },
+        ),
+        field(columns, "upstream provenance", "not established"),
+    ];
+    if let Some(repo) = &r.repo_id {
+        lines.push(field(columns, "repo", repo));
+    }
+    if let Some(rev) = &r.resolved_revision {
+        lines.push(field(columns, "revision", rev));
+    }
+    lines.join("\n")
 }
 
 pub(crate) fn render_vault_diff(r: &crate::vault::VaultDiff, columns: usize) -> String {
@@ -676,6 +784,52 @@ pub(crate) fn render_vault_diff(r: &crate::vault::VaultDiff, columns: usize) -> 
             &diff.plan_id[..diff.plan_id.len().min(12)],
             diff.left_provenance,
             diff.right_provenance
+        ));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn render_cluster(r: &crate::vault::ClusterReport, columns: usize) -> String {
+    let mut lines = vec![
+        verdict(
+            false,
+            columns,
+            if r.entries_with_gaps == 0 {
+                GREEN
+            } else {
+                CYAN
+            },
+            if r.total_originals == 0 {
+                "empty"
+            } else if r.entries_with_gaps == 0 {
+                "complete"
+            } else {
+                "gaps_found"
+            },
+            "  Offline capability-cluster summary",
+        ),
+        field(columns, "originals", &r.total_originals.to_string()),
+        field(columns, "complete stacks", &r.complete_stacks.to_string()),
+        field(
+            columns,
+            "entries with gaps",
+            &r.entries_with_gaps.to_string(),
+        ),
+    ];
+    for e in &r.entries {
+        let state = if e.stack_complete {
+            "complete".to_owned()
+        } else {
+            format!("gaps: {}", e.gaps.join(", "))
+        };
+        lines.push(format!(
+            "  {}  {}  (replicas={}, tools={}, verify={})  {}",
+            &e.plan_id[..e.plan_id.len().min(12)],
+            e.repo_id,
+            e.replica_count,
+            e.tool_link_count,
+            e.verification_status,
+            state
         ));
     }
     lines.join("\n")
@@ -2634,6 +2788,9 @@ pub fn render_sealed(
     if let Some(bytes) = report.verified_payload_bytes {
         lines.push(field(columns, "verified payload", &human_pair(bytes)));
     }
+    if let Some(allocated) = report.allocated_bytes {
+        lines.push(field(columns, "allocated on disk", &human_pair(allocated)));
+    }
     if let Some(free) = report.target_free_bytes {
         lines.push(field(
             columns,
@@ -4272,6 +4429,7 @@ mod tests {
             bundle_path: None,
             provenance: "fixture".into(),
             verified_payload_bytes: None,
+            allocated_bytes: None,
             target_free_bytes: None,
             storage_fit: "unknown",
             memory_fit: "unknown",

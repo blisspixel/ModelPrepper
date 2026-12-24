@@ -86,7 +86,7 @@ Track these separately:
 - Filesystem free bytes and configured minimum reserve.
 - Transfer bytes spent and reserved in the configured UTC period.
 
-Do not assume logical size equals physical allocation. Compression, reflinks, sparse files, and external writes can differ. Actual free-space checks remain mandatory.
+Do not assume logical size equals physical allocation. Compression, reflinks, sparse files, and external writes can differ. On Unix, `verify-sealed` reports `allocated_bytes` (`blocks * 512`) alongside logical payload bytes. Actual free-space checks remain mandatory. See [Xet content-addressed deduplication spike](xet-dedup-spike.md) for how future chunk deduplication relates to ordinary full-file bundles.
 
 For a resumed job, admission checks require:
 

@@ -9,6 +9,7 @@ mod container;
 mod coverage;
 mod desktop;
 mod elf;
+mod errors;
 mod installers;
 mod links;
 mod notices;
@@ -45,6 +46,12 @@ enum Command {
     CheckLinks,
     /// Check that the README CLI captures match the current source.
     CheckCaptures,
+    /// Check that every emitted Error code in src/ appears in docs/error-codes.md.
+    CheckErrors {
+        /// Print all discovered error codes instead of checking docs/error-codes.md.
+        #[arg(long)]
+        print: bool,
+    },
     /// Rebuild the release binary and regenerate the README CLI captures.
     Capture,
     /// Require at least 80% line and branch coverage in a cargo llvm-cov JSON report.
@@ -112,6 +119,7 @@ fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::CheckLinks => links::main(root()),
         Command::CheckCaptures => captures::check(root()),
+        Command::CheckErrors { print } => errors::main(root(), print),
         Command::Capture => captures::capture(root()),
         Command::CheckCoverage { report, files } => coverage::main(&report, &files),
         Command::CheckUnits { binary } => units::main(&binary),

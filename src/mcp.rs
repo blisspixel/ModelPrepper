@@ -257,7 +257,7 @@ fn handle_message(config_path: &Path, message: Value) -> Option<Value> {
 fn allowed_args(tool_name: &str) -> Option<&'static [&'static str]> {
     match tool_name {
         "vault_brief" | "vault_status" | "vault_alerts" | "vault_settings" | "vault_protected"
-        | "starter_list" => Some(&[]),
+        | "vault_cluster" | "starter_list" => Some(&[]),
         "vault_tool_links" => Some(&["plan"]),
         "vault_retention_preview" => Some(&["mode", "keep_revisions"]),
         "tool_guide" => Some(&["topic"]),
@@ -304,6 +304,7 @@ fn handle_tool_call(config_path: &Path, id: Value, params: Option<&Value>) -> Va
         "vault_alerts" => call_vault_alerts(config_path),
         "vault_settings" => call_vault_settings(config_path),
         "vault_protected" => call_vault_protected(config_path),
+        "vault_cluster" => call_vault_cluster(config_path),
         "vault_tool_links" => match optional_string_arg(args, "plan") {
             Ok(plan) => call_vault_tool_links(config_path, plan),
             Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
@@ -432,6 +433,11 @@ fn call_vault_protected(config_path: &Path) -> Result<Value> {
     to_value(crate::vault::protected_plans(&located)?)
 }
 
+fn call_vault_cluster(config_path: &Path) -> Result<Value> {
+    let located = load_located(config_path)?;
+    to_value(crate::vault::cluster(&located)?)
+}
+
 fn call_vault_tool_links(config_path: &Path, plan: Option<&str>) -> Result<Value> {
     let located = load_located(config_path)?;
     // Strictly catalog-only: never triggers disk rehashing over MCP.
@@ -521,6 +527,12 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "vault_protected",
             "description": "List revision plans explicitly protected from future cleanup or retention previews (same report as `modelprepper protected --json`).",
+            "inputSchema": empty_schema,
+            "annotations": annotations
+        }),
+        json!({
+            "name": "vault_cluster",
+            "description": "Summarize offline capability stacks, replica coverage, tool links, verification status, and missing declared bases across preserved models (same report as `modelprepper cluster --json`).",
             "inputSchema": empty_schema,
             "annotations": annotations
         }),
@@ -690,6 +702,7 @@ mod tests {
                 "vault_alerts",
                 "vault_settings",
                 "vault_protected",
+                "vault_cluster",
                 "vault_tool_links",
                 "vault_retention_preview",
                 "starter_list",
@@ -756,7 +769,7 @@ mod tests {
         assert_eq!(lines[1]["result"], json!({}));
 
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
         for tool in tools {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             assert_eq!(tool["annotations"]["destructiveHint"], false);
@@ -774,6 +787,7 @@ mod tests {
             "vault_alerts",
             "vault_settings",
             "vault_protected",
+            "vault_cluster",
             "vault_tool_links",
             "vault_retention_preview",
             "starter_list",

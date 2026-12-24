@@ -2,7 +2,7 @@
 
 ModelPrepper exposes one shared Rust vault library across the CLI, read-only TUI (`modelprepper tui`), read-only stdio MCP server (`modelprepper mcp`), and the separate `desktop/` GUI workspace. Every interface enforces the same review, approval, disk-identity, and integrity contracts in [contracts.md](contracts.md).
 
-Progress lines go to stderr when stderr is a terminal so stdout stays parseable for `--json` or `--pretty`. Scheduled and non-interactive commands never prompt; undecided reviews remain `pending`. Commands return explicit exit codes (0 for success or expected no-work, 1 for application failures, 2 for argument errors).
+Progress lines go to stderr when stderr is a terminal so stdout stays parseable for `--json` or `--pretty`. Scheduled and non-interactive commands never prompt; undecided reviews remain `pending`. Commands return explicit exit codes (`0` for success or expected no-work, `1` for application failures, `2` for argument errors). JSON error envelopes include `code`, `message`, `retry` (`transient`, `needs_owner`, or `permanent`), `next`, and optional `retry_after_seconds`; every emitted code is listed in [error-codes.md](error-codes.md).
 
 ## Implemented CLI commands
 
@@ -16,6 +16,7 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | `add-volume` | Preview and register an existing empty backup folder on another disk (`--confirm DIGEST` required). | No |
 | `status` | Report catalog overview, disk states, preserved copies, replicas, protected pins, and saved events. | No |
 | `brief` | Print a path-free, model-free summary of disk state, pending reviews, and open alerts. | No |
+| `cluster` | Summarize offline capability stacks, replica coverage, tool links, verification status, and missing declared bases. | No |
 | `explain` | Preview or send (`--send-local`) counts and disk readiness to a trusted loopback Ollama server only. | No hub access |
 | `alerts` | Read unresolved publisher access changes from the local catalog (`--fail-on-open` exits nonzero on open alerts). | No |
 | `settings` / `settings set` | Show or atomically update `quota`, `keep-free`, `weekly-cap`, `downloads-folder`, `check-frequency`, and `download-window`. | No |
@@ -51,7 +52,10 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | `inspect-safetensors` | Static offline Safetensors header, dtype/offset, overlap, and trailing-byte auditor plus Jinja2 chat-template and bidi linter. | No |
 | `scrub` | I/O-budgeted offline fixity check recording `verification_history` timestamps without deleting damaged files. | No |
 | `repair` | Offline atomic bundle repair from a verified replica (`--from-replica`) or primary custody (`--to-replica`). | No |
+| `parity` | `create`, `verify`, and `repair` pure-Rust Reed-Solomon parity sidecars (`.modelprepper-parity.bin`) for single-drive recovery without modifying bundles. | No |
 | `export-bagit` | Offline RFC 8493 BagIt v1.0 exporter writing SHA-256 and SHA-512 payload and tag manifests. | No |
+| `verify-bagit` | Offline RFC 8493 BagIt v1.0 verifier checking tag manifests, payload manifests, symlinks, stray files, and `Payload-Oxum`. | No |
+| `import-bagit` | Verify an RFC 8493 BagIt v1.0 directory offline and import it strictly as `local-baseline`. | No |
 | `vault-diff` | Read-only offline comparison of two saved status snapshots by plan, repo, revision, and provenance. | No |
 | `replica` | Copy and rehash one verified custody revision onto another mounted vault disk. | No |
 | `rebuild` | Reconstruct custody and replica rows offline from `modelprepper-bundle.json` manifests into a missing catalog. | No |
@@ -94,7 +98,7 @@ systemd and Task Scheduler target Monday 00:05 UTC. launchd converts Monday 02:0
 
 ## MCP
 
-`modelprepper mcp` implements a bounded, read-only JSON-RPC 2.0 server over stdio with 10 inspection tools (`vault_status`, `vault_brief`, `vault_proposals`, `vault_proposal`, `vault_events`, `vault_settings`, `vault_protected`, `vault_retention_preview`, `vault_tool_links`, and `starter_fit`).
+`modelprepper mcp` implements a bounded, read-only JSON-RPC 2.0 server over stdio with 11 inspection tools (`vault_status`, `vault_brief`, `vault_cluster`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_tool_links`, `vault_retention_preview`, `starter_list`, `tool_guide`, and `catalog_languages`).
 
 - Clients cannot approve plans, download files, mutate config, install timers, or spawn untracked child processes.
 - Malformed requests, invalid IDs, unknown params, and invalid inputs (including zero-revision retention requests) fail cleanly with JSON-RPC errors.
