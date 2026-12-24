@@ -663,5 +663,76 @@ mod tests {
         assert_eq!(healed_rep.status, "repaired");
         assert_eq!(healed_rep.direction, "custody_to_replica");
         assert_eq!(fs::read(&replica_file).unwrap(), b"0123456789abcdef");
+
+        // Healthy second repair reports already_healthy; auto-select donor works.
+        let noop = repair(&config, &plan_id, None, None).unwrap();
+        assert_eq!(noop.status, "already_healthy");
+        assert!(noop.repaired_files.is_empty());
+
+        // Exercise validation/error branches on repair and scrub ordering.
+        assert_eq!(
+            repair(&config, &plan_id, Some("backup"), Some("backup"))
+                .unwrap_err()
+                .code,
+            "invalid_arguments"
+        );
+        assert_eq!(
+            repair(&config, &"0".repeat(64), None, None)
+                .unwrap_err()
+                .code,
+            "plan_not_found"
+        );
+        assert_eq!(
+            repair(&config, &plan_id, Some("missing"), None)
+                .unwrap_err()
+                .code,
+            "replica_not_found"
+        );
+        assert_eq!(
+            repair(&config, &plan_id, None, Some("missing"))
+                .unwrap_err()
+                .code,
+            "replica_not_found"
+        );
+        let ordered = scrub(&config, None, false).unwrap();
+        assert!(ordered.ok);
+        let ok_text = crate::present::render_scrub(&ordered, 80);
+        assert!(ok_text.contains("scrubbed"));
+
+        // Offline backup volume is skipped cleanly during scrub.
+        fs::rename(&backup, backup.with_extension("off")).unwrap();
+        let skipped = scrub(&config, None, true).unwrap();
+        assert_eq!(skipped.skipped_offline, 1);
+        assert_eq!(skipped.verified_copies, 1);
+        assert_eq!(
+            repair(&config, &plan_id, Some("backup"), None)
+                .unwrap_err()
+                .code,
+            "volume_unavailable"
+        );
+        fs::rename(backup.with_extension("off"), &backup).unwrap();
+
+        // Missing file in custody is detected by scrub as damaged and healed back.
+        fs::remove_file(&damaged_file).unwrap();
+        let missing = scrub(&config, None, true).unwrap();
+        assert_eq!(missing.damaged_copies, 1);
+        assert_eq!(
+            repair(&config, &plan_id, None, None).unwrap().status,
+            "repaired"
+        );
+        assert_eq!(fs::read(&damaged_file).unwrap(), b"0123456789abcdef");
+
+        // Bundle mismatch check in verify_copy_dir.
+        assert_eq!(
+            verify_copy_dir(
+                &primary.join(&rel),
+                &"f".repeat(64),
+                "example/model",
+                "0123456789abcdef0123456789abcdef01234567"
+            )
+            .unwrap_err()
+            .code,
+            "bundle_identity_mismatch"
+        );
     }
 }

@@ -319,11 +319,12 @@ mod tests {
     #[test]
     fn inspect_safetensors_audits_bundle_and_lints_templates() {
         let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
         let st_header = r#"{"w":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
         let st_bytes = make_safetensors(st_header, &[0u8; 4]);
         let tpl = b"{{ ''.__subclasses__() }}\xe2\x80\xae";
-        std::fs::write(dir.path().join("model.safetensors"), &st_bytes).unwrap();
-        std::fs::write(dir.path().join("chat_template.jinja"), tpl).unwrap();
+        std::fs::write(root.join("model.safetensors"), &st_bytes).unwrap();
+        std::fs::write(root.join("chat_template.jinja"), tpl).unwrap();
         let bundle = serde_json::json!({
             "schema_version": 1,
             "bundle_id": "a".repeat(64),
@@ -355,11 +356,11 @@ mod tests {
             "provenance": "local-baseline"
         });
         std::fs::write(
-            dir.path().join(seal::BUNDLE_NAME),
+            root.join(seal::BUNDLE_NAME),
             serde_json::to_vec(&bundle).unwrap(),
         )
         .unwrap();
-        let report = inspect_safetensors(dir.path()).unwrap();
+        let report = inspect_safetensors(&root).unwrap();
         assert_eq!(report.status, "review_needed");
         assert_eq!(report.reason, "template_findings");
         assert_eq!(report.files[0].status, "inspected");
@@ -380,5 +381,136 @@ mod tests {
         assert!(
             rendered.contains("model.safetensors") && rendered.contains("jinja_sandbox_pattern")
         );
+
+        // Cover clean bundle with no safetensors/templates and a bundle with bad header JSON/dtypes.
+        let empty_bundle = serde_json::json!({
+            "schema_version": 1,
+            "bundle_id": "b".repeat(64),
+            "source": bundle["source"],
+            "profile": "publisher-safetensors-v1",
+            "rights": {"license_id": "mit", "status": "matched"},
+            "files": [{"path": "README.md", "size_bytes": 2, "sha256": crate::plan::digest(b"hi")}],
+            "excluded": [],
+            "dependencies": [],
+            "provenance": "local-baseline"
+        });
+        std::fs::write(root.join("README.md"), b"hi").unwrap();
+        std::fs::write(
+            root.join(seal::BUNDLE_NAME),
+            serde_json::to_vec(&empty_bundle).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inspect_safetensors(&root).unwrap().reason, "no_safetensors");
+
+        // Exercise remaining audit_file validation branches.
+        let bad_cases: Vec<(&str, &[u8], &str)> = vec![
+            (r#"{"__metadata__":"not-obj"}"#, &[], "invalid_metadata"),
+            (r#"{"t":"not-obj"}"#, &[], "invalid_tensor"),
+            (
+                r#"{"t":{"shape":[1],"data_offsets":[0,1]}}"#,
+                &[],
+                "invalid_tensor",
+            ),
+            (
+                r#"{"t":{"dtype":"BAD","shape":[1],"data_offsets":[0,1]}}"#,
+                &[],
+                "unsupported_dtype",
+            ),
+            (
+                r#"{"t":{"dtype":"F16","data_offsets":[0,2]}}"#,
+                &[],
+                "invalid_tensor",
+            ),
+            (
+                r#"{"t":{"dtype":"F16","shape":["x"],"data_offsets":[0,2]}}"#,
+                &[],
+                "invalid_tensor",
+            ),
+            (
+                r#"{"t":{"dtype":"F4","shape":[1],"data_offsets":[0,1]}}"#,
+                &[],
+                "invalid_tensor_alignment",
+            ),
+            (
+                r#"{"t":{"dtype":"I16","shape":[1]}}"#,
+                &[],
+                "invalid_tensor",
+            ),
+            (
+                r#"{"t":{"dtype":"I32","shape":[1],"data_offsets":[0]}}"#,
+                &[],
+                "invalid_tensor",
+            ),
+            (
+                r#"{"t":{"dtype":"I64","shape":[1],"data_offsets":["a",8]}}"#,
+                &[],
+                "invalid_tensor",
+            ),
+            (
+                r#"{"t":{"dtype":"BOOL","shape":[2],"data_offsets":[0,4]}}"#,
+                &[0u8; 4],
+                "tensor_size_mismatch",
+            ),
+            (
+                r#"{"t":{"dtype":"U8","shape":[2],"data_offsets":[2,4]}}"#,
+                &[0u8; 4],
+                "unexplained_gap",
+            ),
+            (r#"[]"#, &[], "invalid_header_json"),
+            (r#"{bad"#, &[], "invalid_header_json"),
+        ];
+        for (hdr, payload, expected) in bad_cases {
+            assert_eq!(
+                run_audit(&make_safetensors(hdr, payload)),
+                Err(expected),
+                "header={hdr}"
+            );
+        }
+        assert_eq!(
+            run_audit(&make_safetensors("", &[])),
+            Err("header_size_exceeded")
+        );
+        let mut huge = Vec::new();
+        huge.extend_from_slice(&(HEADER_LIMIT + 1).to_le_bytes());
+        assert_eq!(run_audit(&huge), Err("header_size_exceeded"));
+        for dt in [
+            "BOOL", "U8", "I8", "F8_E5M2", "F8_E4M3", "F8_E8M0", "I16", "U16", "F16", "BF16",
+            "I32", "U32", "F32", "I64", "U64", "F64", "F4", "C64",
+        ] {
+            assert!(dtype_bits(dt).is_some());
+        }
+        // Clean bundle with only a valid safetensors file -> inspected.
+        let clean_bundle = serde_json::json!({
+            "schema_version": 1,
+            "bundle_id": "c".repeat(64),
+            "source": bundle["source"],
+            "profile": "publisher-safetensors-v1",
+            "rights": {"license_id": "mit", "status": "matched"},
+            "files": [{"path": "model.safetensors", "size_bytes": st_bytes.len(), "sha256": crate::plan::digest(&st_bytes)}],
+            "excluded": [],
+            "dependencies": [],
+            "provenance": "local-baseline"
+        });
+        std::fs::write(
+            root.join(seal::BUNDLE_NAME),
+            serde_json::to_vec(&clean_bundle).unwrap(),
+        )
+        .unwrap();
+        let clean_report = inspect_safetensors(&root).unwrap();
+        assert_eq!(clean_report.status, "inspected");
+        // Size mismatch on open_regular -> not_inspected.
+        std::fs::write(root.join("model.safetensors"), b"short").unwrap();
+        let changed = inspect_safetensors(&root).unwrap();
+        assert_eq!(changed.files[0].reason, "size_changed");
+        // Missing file -> file_unavailable.
+        std::fs::remove_file(root.join("model.safetensors")).unwrap();
+        let missing = inspect_safetensors(&root).unwrap();
+        assert_eq!(missing.files[0].reason, "file_unavailable");
+        // Invalid UTF-8 template is skipped cleanly.
+        assert!(read_bounded_utf8(&root.join("missing.jinja"), TEMPLATE_LIMIT).is_err());
+        std::fs::write(root.join("bad.jinja"), [0xff, 0xfe]).unwrap();
+        assert!(read_bounded_utf8(&root.join("bad.jinja"), TEMPLATE_LIMIT).is_err());
+        std::fs::write(root.join("big.jinja"), vec![b'a'; 16]).unwrap();
+        assert!(read_bounded_utf8(&root.join("big.jinja"), 8).is_err());
     }
 }

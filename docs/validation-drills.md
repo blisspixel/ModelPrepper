@@ -175,6 +175,7 @@ Use this checklist on a disposable Ubuntu 24.04 or 26.04 VM with the published `
    ```
 
 2. Run `modelprepper setup --budget 40GB --reserve 5GB --yes` on a clean account and time the walkthrough to a reviewed `add <repo> --review` (target under 10 minutes, zero unapproved payload transfers).
+
 3. Configure an unreachable `socks5h://127.0.0.1:9` proxy and confirm `add <repo> --review` fails closed with no direct fallback and no credential or path leakage.
 
 ### 2. Headless timer and missing or replaced data disk (#80)

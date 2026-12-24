@@ -419,5 +419,34 @@ mod tests {
         assert!(bag_text.contains("exported") && bag_text.contains("example/model"));
         let diff_text = crate::present::render_vault_diff(&diff, 80);
         assert!(diff_text.contains("differs") && diff_text.contains("example/extra"));
+
+        // Identical snapshot diff, relative path, overlap, and missing plan guards.
+        let same = vault_diff(&left_path, &left_path).unwrap();
+        assert_eq!(same.status, "identical");
+        assert_eq!(same.in_both, 1);
+        assert_eq!(
+            export_bagit(&config, &imported.plan_id, Path::new("relative-bag"))
+                .unwrap_err()
+                .code,
+            "unsafe_path"
+        );
+        assert_eq!(
+            export_bagit(&config, &imported.plan_id, &config.catalog_path.join("bag"))
+                .unwrap_err()
+                .code,
+            "overlapping_vault_paths"
+        );
+        assert_eq!(
+            export_bagit(&config, &"0".repeat(64), &root.join("missing-bag"))
+                .unwrap_err()
+                .code,
+            "plan_not_found"
+        );
+        let bad_snap = root.join("bad.json");
+        fs::write(&bad_snap, b"not json").unwrap();
+        assert_eq!(
+            vault_diff(&bad_snap, &left_path).unwrap_err().code,
+            "invalid_snapshot"
+        );
     }
 }
