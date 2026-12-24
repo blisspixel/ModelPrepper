@@ -1247,6 +1247,10 @@ pub struct SealedVerification {
     pub bundle_path: Option<PathBuf>,
     pub provenance: String,
     pub verified_payload_bytes: Option<u64>,
+    /// Physical filesystem allocation in bytes on Unix (`blocks * 512`).
+    /// May differ from logical payload bytes on sparse, compressed, or CoW volumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allocated_bytes: Option<u64>,
     pub target_free_bytes: Option<u64>,
     pub storage_fit: &'static str,
     pub memory_fit: &'static str,
@@ -1449,10 +1453,32 @@ pub fn verify_sealed_with_progress(
         );
     }
     let mut result = sealed_report(&row, &volume, kind, "verified", matched, checked);
-    if matched && has_bundle {
-        result.bundle_path = Some(directory);
+    if matched {
+        result.allocated_bytes = sum_allocated_bytes(&directory, &files);
+        if has_bundle {
+            result.bundle_path = Some(directory);
+        }
     }
     Ok(result)
+}
+
+#[cfg(unix)]
+fn sum_allocated_bytes(directory: &Path, files: &[ManifestFile]) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let mut total = 0u64;
+    for file in files {
+        let meta = fs::symlink_metadata(crate::verify::local_path(directory, &file.path)).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        total = total.checked_add(meta.blocks().saturating_mul(512))?;
+    }
+    Some(total)
+}
+
+#[cfg(not(unix))]
+fn sum_allocated_bytes(_directory: &Path, _files: &[ManifestFile]) -> Option<u64> {
+    None
 }
 
 fn check_bundle_identity(
@@ -1493,6 +1519,7 @@ fn sealed_report(
         bundle_path: None,
         provenance: row.provenance.clone(),
         verified_payload_bytes,
+        allocated_bytes: None,
         target_free_bytes: None,
         storage_fit: "unknown",
         memory_fit: "unknown",

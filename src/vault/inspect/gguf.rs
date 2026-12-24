@@ -122,10 +122,10 @@ impl Header {
         Ok(())
     }
 
-    fn metadata(&mut self, count: u64) -> Check<(u64, Option<String>)> {
+    fn metadata(&mut self, count: u64) -> Check<(u64, Option<(String, String)>)> {
         let mut keys = BTreeSet::new();
         let mut alignment = 32;
-        let mut digest = None;
+        let mut template_info = None;
         for _ in 0..count {
             let key = self.string(65_535, "invalid_metadata")?;
             if key.is_empty()
@@ -153,7 +153,8 @@ impl Header {
                         return Err("invalid_metadata");
                     }
                     let template = self.string(STRING_LIMIT, "invalid_metadata")?;
-                    digest = Some(crate::integrity::hex(&Sha256::digest(template.as_bytes())));
+                    let digest = crate::integrity::hex(&Sha256::digest(template.as_bytes()));
+                    template_info = Some((digest, template));
                 }
                 name if name.starts_with("tokenizer.chat_template") => {
                     return Err("unsupported_named_templates");
@@ -161,7 +162,7 @@ impl Header {
                 _ => self.value(kind)?,
             }
         }
-        Ok((alignment, digest))
+        Ok((alignment, template_info))
     }
 
     fn tensors(&mut self, count: u64, alignment: u64) -> Check<Vec<(u64, u64)>> {
@@ -252,7 +253,7 @@ fn padding(file: &mut File, start: u64, end: u64, left: &mut u64) -> Check<()> {
     Ok(())
 }
 
-pub(super) fn inspect(file: File, len: u64) -> Result<Option<String>, &'static str> {
+pub(super) fn inspect(file: File, len: u64) -> Result<Option<(String, String)>, &'static str> {
     let mut header = Header {
         file,
         len,
@@ -315,7 +316,7 @@ mod tests {
     fn check(data: &[u8]) -> Check<Option<String>> {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(data).unwrap();
-        inspect(file, data.len() as u64)
+        inspect(file, data.len() as u64).map(|opt| opt.map(|(digest, _)| digest))
     }
 
     fn header(tensors: u64, keys: u64) -> Vec<u8> {

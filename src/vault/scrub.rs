@@ -473,8 +473,7 @@ pub(super) fn verify_copy_dir(
             "bundle identity does not match catalog record",
         ));
     }
-    let mut total = 0u64;
-    for file in &bundle.files {
+    let sizes = crate::integrity::map_bounded(&bundle.files, 4, |file| {
         verify::metadata_nofollow(directory, &file.path)?;
         let path = verify::local_path(directory, &file.path);
         let meta = fs::symlink_metadata(&path).map_err(|_| {
@@ -509,8 +508,9 @@ pub(super) fn verify_copy_dir(
                 format!("{} SHA-512 mismatch", file.path),
             ));
         }
-        total = total.saturating_add(file.size_bytes);
-    }
+        Ok(file.size_bytes)
+    })?;
+    let total = sizes.into_iter().fold(0u64, |acc, s| acc.saturating_add(s));
     Ok(total)
 }
 
@@ -733,6 +733,36 @@ mod tests {
             .unwrap_err()
             .code,
             "bundle_identity_mismatch"
+        );
+        // Missing file and wrong size in verify_copy_dir.
+        fs::remove_file(&damaged_file).unwrap();
+        assert_eq!(
+            verify_copy_dir(
+                &primary.join(&rel),
+                &plan_id,
+                "example/model",
+                "0123456789abcdef0123456789abcdef01234567"
+            )
+            .unwrap_err()
+            .code,
+            "file_missing"
+        );
+        fs::write(&damaged_file, b"short").unwrap();
+        assert_eq!(
+            verify_copy_dir(
+                &primary.join(&rel),
+                &plan_id,
+                "example/model",
+                "0123456789abcdef0123456789abcdef01234567"
+            )
+            .unwrap_err()
+            .code,
+            "hash_mismatch"
+        );
+        // Heal and confirm clean verification again.
+        assert_eq!(
+            repair(&config, &plan_id, None, None).unwrap().status,
+            "repaired"
         );
     }
 }

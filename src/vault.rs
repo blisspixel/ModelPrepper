@@ -22,15 +22,26 @@ mod adoption;
 mod backup;
 mod brief;
 pub use brief::{Brief, brief};
+mod cluster;
+pub use cluster::{ClusterEntry, ClusterReport, cluster};
 mod inspect;
 pub use inspect::{
     GgufFile, GgufInspection, SafetensorsFile, SafetensorsInspection, TemplateFinding,
     inspect_gguf, inspect_safetensors,
 };
+pub(crate) use inspect::{inspect_gguf_file, lint_template_text};
 mod interchange;
-pub use interchange::{BagItExport, DiffCopy, ProvenanceDiff, VaultDiff, export_bagit, vault_diff};
+pub use interchange::{
+    BagItExport, BagItVerification, DiffCopy, ProvenanceDiff, VaultDiff, export_bagit,
+    import_bagit, vault_diff, verify_bagit,
+};
 mod scrub;
 pub use scrub::{RepairReport, ScrubEntry, ScrubReport, repair, scrub};
+mod parity;
+pub use parity::{
+    PARITY_SIDECAR, ParityCreateReport, ParityRepairReport, ParityReport, parity_create,
+    parity_repair, parity_verify,
+};
 mod register;
 pub(crate) use register::lock_settings;
 pub use register::{VolumeRegistration, register_volume};
@@ -1082,6 +1093,10 @@ pub struct Summary {
     pub protected_originals: usize,
     pub backup_copies: usize,
     pub originals_without_backup: usize,
+    #[serde(default)]
+    pub unverified_copies: usize,
+    #[serde(default)]
+    pub damaged_copies: usize,
     pub default_volume: String,
     pub recorded_bytes: Option<u64>,
     pub storage_limit_bytes: u64,
@@ -1098,6 +1113,32 @@ pub fn overview(config: &Config) -> Result<Overview> {
     let status = report(&catalog, config)?;
     let volume = &config.storage.default_volume;
     let backed: BTreeSet<_> = status.replicas.iter().map(|copy| &copy.plan_id).collect();
+    let has_history_table: bool = catalog
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='verification_history')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    let (unverified_copies, damaged_copies) = if has_history_table {
+        let total_copies = (status.preserved.len() + status.replicas.len()) as i64;
+        let (verified_count, damaged_count): (i64, i64) = catalog
+            .db
+            .query_row(
+                "SELECT COALESCE(SUM(status = 'verified'), 0), COALESCE(SUM(status = 'damaged'), 0)
+                 FROM verification_history",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db)?;
+        (
+            (total_copies - verified_count - damaged_count).max(0) as usize,
+            damaged_count.max(0) as usize,
+        )
+    } else {
+        (0, 0)
+    };
     let summary = Summary {
         open_alerts: status.upstream.iter().filter(|e| e.open).count(),
         originals: status.preserved.len(),
@@ -1108,6 +1149,8 @@ pub fn overview(config: &Config) -> Result<Overview> {
             .iter()
             .filter(|copy| !backed.contains(&copy.plan_id))
             .count(),
+        unverified_copies,
+        damaged_copies,
         default_volume: volume.clone(),
         recorded_bytes: restore::volume_usage(&catalog, volume, None).ok(),
         storage_limit_bytes: config.storage.max_stored_bytes,

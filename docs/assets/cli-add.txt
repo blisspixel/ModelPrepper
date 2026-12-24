@@ -3,9 +3,9 @@ preview  offline, source unchecked
   requested ref  main
   file profile  publisher-safetensors-v1
   network route  direct -> huggingface.co
-  models  /home/pueo/.cache/tmp/modelprepper-demo-G3NVB1/vault/models
-  downloads  /home/pueo/.cache/tmp/modelprepp...-G3NVB1/vault/modelprepper-stage
-  disk free  1.0 TB (962.1 GiB)
+  models  /home/pueo/.cache/tmp/modelprepper-demo-JAClT5/vault/models
+  downloads  /home/pueo/.cache/tmp/modelprepp...-JAClT5/vault/modelprepper-stage
+  disk free  1.1 TB (984.5 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
   payload size  unknown until review

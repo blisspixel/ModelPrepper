@@ -158,6 +158,7 @@ jobs:
         shell: bash
         run: '"$RUNNER_TEMP/modelprepper-tools/bin/rumdl" check .'
       - run: cargo xtask check-links
+      - run: cargo xtask check-errors
       - run: cargo xtask check-captures
       # The optional Omarchy widget is JavaScript by necessity; test it where it lives.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

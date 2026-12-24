@@ -134,6 +134,10 @@ pub struct DrillObservation {
     pub isolation: Isolation,
     pub outbound_attempts: OutboundAttempts,
     pub evidence_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_sha256: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -178,7 +182,14 @@ impl DrillObservation {
                 "record one to sixteen bounded outbound observations",
             ));
         }
-        validate_hex(&self.evidence_sha256, 64)
+        validate_hex(&self.evidence_sha256, 64)?;
+        if let Some(h) = &self.runtime_sha256 {
+            validate_hex(h, 64)?;
+        }
+        if let Some(h) = &self.template_sha256 {
+            validate_hex(h, 64)?;
+        }
+        Ok(())
     }
 }
 
@@ -524,15 +535,46 @@ pub fn preflight(
     let mut verified_bytes = 0_u64;
     let mut unverified_bytes = 0_u64;
     let mut findings = Vec::new();
+    let mut template_diagnostics = Vec::new();
+    let mut observed_template_sha256: Option<String> = None;
     if available {
         for file in &recipe.model.files {
-            let finding = inspect_retained(
+            let mut finding = inspect_retained(
                 path,
                 file,
                 full_hash,
                 &mut hashed_files,
                 &mut unverified_files,
             )?;
+            if finding.satisfied && recipe.profile == GGUF_PROFILE && is_gguf(&file.path) {
+                let gguf_path = verify::local_path(path, &file.path);
+                match crate::vault::inspect_gguf_file(&gguf_path, file.size_bytes.unwrap_or(0)) {
+                    Err(_) => {
+                        finding.satisfied = false;
+                        finding.damaged = true;
+                        finding.reason = "invalid_gguf_layout";
+                    }
+                    Ok(Some((tpl_sha, tpl_text))) => {
+                        if observed_template_sha256.is_none() {
+                            observed_template_sha256 = Some(tpl_sha);
+                        }
+                        if crate::vault::lint_template_text(&file.path, &tpl_text)
+                            .iter()
+                            .any(|f| f.severity == "high")
+                        {
+                            template_diagnostics.push(FileDiagnostic {
+                                scope: "template",
+                                path: file.path.clone(),
+                                capability: Some(file.capability.clone()),
+                                need: file.need,
+                                reason: "template_findings",
+                                action: "Review the embedded chat template for unsafe Jinja patterns before running.",
+                            });
+                        }
+                    }
+                    Ok(None) => {}
+                }
+            }
             verified_bytes = verified_bytes.saturating_add(finding.verified_bytes);
             unverified_bytes = unverified_bytes.saturating_add(finding.unverified_bytes);
             findings.push(finding);
@@ -617,9 +659,27 @@ pub fn preflight(
         rights,
         &capabilities,
     );
+    let drill_binding_drift = recipe
+        .recorded_drill
+        .as_ref()
+        .and_then(|d| d.observation.as_ref())
+        .is_some_and(|obs| {
+            let runtime_drift = obs
+                .runtime_sha256
+                .as_deref()
+                .is_some_and(|exp| recipe.runtime.artifact.sha256.as_deref() != Some(exp));
+            let template_drift = obs
+                .template_sha256
+                .as_deref()
+                .is_some_and(|exp| observed_template_sha256.as_deref() != Some(exp));
+            runtime_drift || template_drift
+        });
     let next = if evidence_log.as_ref().is_some_and(|log| !log.matched()) {
         offline_readiness = "stale";
         "locate the original log matching the recorded drill SHA-256".into()
+    } else if drill_binding_drift {
+        offline_readiness = "stale";
+        "recorded drill runtime or template digest no longer matches the retained files".into()
     } else {
         next_action(
             available,
@@ -631,6 +691,8 @@ pub fn preflight(
             &capabilities,
         )
     };
+    let mut diagnostics = file_diagnostics(recipe, &findings, runtime_finding.as_ref());
+    diagnostics.extend(template_diagnostics);
     Ok(Report {
         schema_version: 1,
         mode: "offline-preflight",
@@ -660,7 +722,7 @@ pub fn preflight(
         evidence_log,
         offline_readiness,
         capabilities,
-        diagnostics: file_diagnostics(recipe, &findings, runtime_finding.as_ref()),
+        diagnostics,
         next,
     })
 }
@@ -694,6 +756,7 @@ fn file_diagnostics(
             "size_mismatch" | "hash_mismatch" => {
                 "Check the pinned version and restore a known good copy."
             }
+            "invalid_gguf_layout" => "Inspect the GGUF layout and restore a valid file.",
             "unverified" => "Use --full-hash to check these bytes.",
             _ => return,
         };
@@ -1598,6 +1661,8 @@ mod tests {
             isolation: Isolation::NoInterface,
             outbound_attempts: OutboundAttempts::NotMeasured,
             evidence_sha256: sha(b"fixture log"),
+            runtime_sha256: None,
+            template_sha256: None,
         });
         recipe.recorded_drill = Some(drill.clone());
         let recipe = Recipe::parse(&serde_json::to_string(&recipe).unwrap()).unwrap();
@@ -1714,6 +1779,8 @@ mod tests {
             isolation: Isolation::FirewallBlock,
             outbound_attempts: OutboundAttempts::Observed(vec!["blocked package check".into()]),
             evidence_sha256: sha(b"log"),
+            runtime_sha256: None,
+            template_sha256: None,
         };
         observation.validate().unwrap();
         observation.outbound_attempts = OutboundAttempts::Observed(Vec::new());
@@ -2659,6 +2726,151 @@ mod tests {
         assert_eq!(
             missing.retained_runtime_path.as_deref(),
             Some(recipe.runtime.artifact.locator.as_str())
+        );
+    }
+
+    #[test]
+    fn gguf_preflight_checks_layout_template_and_digest_bindings() {
+        fn build_gguf(template: Option<&str>) -> Vec<u8> {
+            let mut data = b"GGUF".to_vec();
+            data.extend(3_u32.to_le_bytes());
+            data.extend(1_u64.to_le_bytes());
+            data.extend(u64::from(template.is_some()).to_le_bytes());
+            if let Some(tpl) = template {
+                let k = "tokenizer.chat_template";
+                data.extend((k.len() as u64).to_le_bytes());
+                data.extend(k.as_bytes());
+                data.extend(8_u32.to_le_bytes());
+                data.extend((tpl.len() as u64).to_le_bytes());
+                data.extend(tpl.as_bytes());
+            }
+            let n = "a";
+            data.extend((n.len() as u64).to_le_bytes());
+            data.extend(n.as_bytes());
+            data.extend(1_u32.to_le_bytes());
+            data.extend(1_u64.to_le_bytes());
+            data.extend(0_u32.to_le_bytes());
+            data.extend(0_u64.to_le_bytes());
+            data.resize(data.len().next_multiple_of(32) + 4, 0);
+            data
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let good_gguf = build_gguf(Some("{% for m in messages %}{{ m.content }}{% endfor %}"));
+        let tpl_bytes = b"{% for m in messages %}{{ m.content }}{% endfor %}";
+        let tpl_sha = sha(tpl_bytes);
+        let rt_bytes = b"runtime-binary";
+        fs::write(root.join("model.gguf"), &good_gguf).unwrap();
+        fs::write(root.join("llama-cli"), rt_bytes).unwrap();
+
+        let make_recipe = |gguf_bytes: &[u8], obs_rt: Option<String>, obs_tpl: Option<String>| {
+            let mut r = Recipe {
+                schema_version: 1,
+                profile: GGUF_PROFILE.into(),
+                model: RecipeModel {
+                    endpoint: "https://huggingface.co".into(),
+                    repo_id: "example/gguf".into(),
+                    resolved_revision: "0123456789abcdef0123456789abcdef01234567".into(),
+                    files: vec![RecipeFile {
+                        path: "model.gguf".into(),
+                        role: Role::Weight,
+                        capability: "inference".into(),
+                        need: Need::Required,
+                        retention: Retention::Retained,
+                        size_bytes: Some(gguf_bytes.len() as u64),
+                        sha256: Some(sha(gguf_bytes)),
+                        base: None,
+                        locator: None,
+                    }],
+                },
+                capabilities: vec!["inference".into()],
+                runtime: RuntimeDeclaration {
+                    name: "llama.cpp".into(),
+                    version: "b1".into(),
+                    os: host_os().into(),
+                    arch: host_arch().into(),
+                    artifact: ArtifactDeclaration {
+                        retention: Retention::Retained,
+                        locator: "llama-cli".into(),
+                        size_bytes: Some(rt_bytes.len() as u64),
+                        sha256: Some(sha(rt_bytes)),
+                    },
+                },
+                rights: RightsDeclaration {
+                    status: RightsStatus::Matched,
+                    license_id: "MIT".into(),
+                },
+                recorded_drill: None,
+            };
+            let digest = r.digest();
+            r.recorded_drill = Some(DrillRecord {
+                schema_version: 2,
+                recipe_digest: digest,
+                result: DrillResult::TaskPassed,
+                capability: "inference".into(),
+                os: host_os().into(),
+                arch: host_arch().into(),
+                runtime_version: "b1".into(),
+                network: "disabled".into(),
+                cache: "empty".into(),
+                observation: Some(DrillObservation {
+                    observed_at_unix: 10,
+                    runtime_source: "retained".into(),
+                    runtime_license: "MIT".into(),
+                    task: "prompt".into(),
+                    isolation: Isolation::NoInterface,
+                    outbound_attempts: OutboundAttempts::NoneObserved,
+                    evidence_sha256: sha(b"log"),
+                    runtime_sha256: obs_rt,
+                    template_sha256: obs_tpl,
+                }),
+            });
+            r.validate().unwrap();
+            r
+        };
+
+        // Exact matching runtime + template digests keep task_passed.
+        let matching = make_recipe(&good_gguf, Some(sha(rt_bytes)), Some(tpl_sha.clone()));
+        let rep = preflight(&matching, &root).unwrap();
+        assert_eq!(rep.integrity, "matched");
+        assert_eq!(rep.offline_readiness, "task_passed");
+        assert!(rep.diagnostics.is_empty());
+
+        // Mismatched runtime_sha256 marks readiness stale.
+        let bad_rt = make_recipe(&good_gguf, Some("f".repeat(64)), Some(tpl_sha.clone()));
+        let rt_rep = preflight(&bad_rt, &root).unwrap();
+        assert_eq!(rt_rep.offline_readiness, "stale");
+
+        // Mismatched template_sha256 marks readiness stale.
+        let bad_tpl = make_recipe(&good_gguf, Some(sha(rt_bytes)), Some("e".repeat(64)));
+        let tpl_rep = preflight(&bad_tpl, &root).unwrap();
+        assert_eq!(tpl_rep.offline_readiness, "stale");
+
+        // Unsafe Jinja template emits template diagnostic.
+        let unsafe_gguf = build_gguf(Some("{{ ''.__class__.__mro__ }}"));
+        fs::write(root.join("model.gguf"), &unsafe_gguf).unwrap();
+        let unsafe_recipe = make_recipe(&unsafe_gguf, None, None);
+        let unsafe_rep = preflight(&unsafe_recipe, &root).unwrap();
+        assert!(
+            unsafe_rep
+                .diagnostics
+                .iter()
+                .any(|d| d.scope == "template" && d.reason == "template_findings")
+        );
+
+        // Invalid GGUF layout marks integrity damaged and readiness stale.
+        let corrupt = b"NOTGGUF1234567890";
+        fs::write(root.join("model.gguf"), corrupt).unwrap();
+        let corrupt_recipe = make_recipe(corrupt, None, None);
+        let corrupt_rep = preflight(&corrupt_recipe, &root).unwrap();
+        assert_eq!(corrupt_rep.integrity, "damaged");
+        assert_eq!(corrupt_rep.offline_readiness, "stale");
+        assert!(
+            corrupt_rep
+                .diagnostics
+                .iter()
+                .any(|d| d.reason == "invalid_gguf_layout")
         );
     }
 }

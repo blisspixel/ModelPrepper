@@ -129,7 +129,13 @@ fn finish_error(
     error_color: bool,
 ) -> ExitCode {
     if force_json || !stderr_tty {
-        let value = serde_json::json!({"schema_version": 1, "error": error});
+        let mut payload = serde_json::to_value(error)
+            .unwrap_or_else(|_| serde_json::json!({"code": error.code, "message": error.message}));
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("retry".into(), serde_json::json!(error.retry_class()));
+            obj.insert("next".into(), serde_json::json!(error.next_hint()));
+        }
+        let value = serde_json::json!({"schema_version": 1, "error": payload});
         match write_json(io::stderr().lock(), &value, err_pretty) {
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
             _ => ExitCode::FAILURE,

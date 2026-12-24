@@ -199,6 +199,12 @@ pub enum SetupCommand {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
     },
+    /// Summarize offline capability stacks and dependency gaps across preserved models.
+    Cluster {
+        /// Vault configuration file.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+    },
     /// Preview a read-only briefing for a trusted local Ollama model.
     Explain {
         /// Vault configuration file.
@@ -674,6 +680,11 @@ pub enum LocalCopiesCommand {
         #[arg(long, conflicts_with = "from_replica")]
         to_replica: Option<String>,
     },
+    /// Manage offline Reed-Solomon parity sidecars for single-drive recovery.
+    Parity {
+        #[command(subcommand)]
+        action: ParityAction,
+    },
     /// Export one verified sealed bundle as an RFC 8493 BagIt v1.0 directory.
     ExportBagit {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
@@ -685,6 +696,24 @@ pub enum LocalCopiesCommand {
         /// New absolute directory path outside the catalog and vault volumes.
         #[arg(long)]
         output: PathBuf,
+    },
+    /// Verify an RFC 8493 BagIt v1.0 directory offline without mutating the vault.
+    VerifyBagit {
+        /// Absolute path to the BagIt directory to verify.
+        #[arg(long)]
+        bag: PathBuf,
+    },
+    /// Verify an RFC 8493 BagIt v1.0 directory offline and import it as local-baseline.
+    ImportBagit {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Absolute path to the BagIt directory to verify and import.
+        #[arg(long)]
+        bag: PathBuf,
+        /// Destination volume label. Defaults to the configured default volume.
+        #[arg(long)]
+        volume: Option<String>,
     },
     /// Compare two saved status snapshots offline.
     VaultDiff {
@@ -780,6 +809,41 @@ pub enum LocalCopiesCommand {
     Local {
         #[command(subcommand)]
         command: LocalCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(term_width = 80)]
+pub enum ParityAction {
+    /// Generate a Reed-Solomon parity sidecar for one verified custody copy.
+    Create {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Custody plan id to protect with parity shards.
+        #[arg(long)]
+        plan: String,
+        /// Parity redundancy percentage (5 to 50).
+        #[arg(long, default_value_t = 10)]
+        redundancy_percent: u8,
+    },
+    /// Verify a custody copy against its parity sidecar offline.
+    Verify {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Custody plan id to verify.
+        #[arg(long)]
+        plan: String,
+    },
+    /// Reconstruct damaged payload shards from the parity sidecar and verify hashes.
+    Repair {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Custody plan id to repair.
+        #[arg(long)]
+        plan: String,
     },
 }
 
@@ -1268,6 +1332,12 @@ pub(crate) fn execute_with(
                 crate::present::render_brief(r, view.color, view.columns)
             })
         }
+        Command::Setup(SetupCommand::Cluster { config }) => {
+            let report = crate::vault::cluster(&located_config(&config)?)?;
+            show(&view, &report, true, |r| {
+                crate::present::render_cluster(r, view.columns)
+            })
+        }
         Command::Setup(SetupCommand::Explain {
             config,
             ollama,
@@ -1612,6 +1682,34 @@ pub(crate) fn execute_with(
                 crate::present::render_repair(report, view.columns)
             })
         }
+        Command::LocalCopies(LocalCopiesCommand::Parity { action }) => match action {
+            ParityAction::Create {
+                config,
+                plan,
+                redundancy_percent,
+            } => {
+                let report = crate::vault::parity_create(
+                    &located_config(&config)?,
+                    &plan,
+                    redundancy_percent,
+                )?;
+                show(&view, &report, true, |report| {
+                    crate::present::render_parity_create(report, view.columns)
+                })
+            }
+            ParityAction::Verify { config, plan } => {
+                let report = crate::vault::parity_verify(&located_config(&config)?, &plan)?;
+                show(&view, &report, report.ok, |report| {
+                    crate::present::render_parity_report(report, view.columns)
+                })
+            }
+            ParityAction::Repair { config, plan } => {
+                let report = crate::vault::parity_repair(&located_config(&config)?, &plan)?;
+                show(&view, &report, true, |report| {
+                    crate::present::render_parity_repair(report, view.columns)
+                })
+            }
+        },
         Command::LocalCopies(LocalCopiesCommand::ExportBagit {
             config,
             plan,
@@ -1620,6 +1718,23 @@ pub(crate) fn execute_with(
             let report = crate::vault::export_bagit(&located_config(&config)?, &plan, &output)?;
             show(&view, &report, true, |report| {
                 crate::present::render_bagit_export(report, view.columns)
+            })
+        }
+        Command::LocalCopies(LocalCopiesCommand::VerifyBagit { bag }) => {
+            let report = crate::vault::verify_bagit(&bag)?;
+            show(&view, &report, report.ok, |report| {
+                crate::present::render_bagit_verification(report, view.columns)
+            })
+        }
+        Command::LocalCopies(LocalCopiesCommand::ImportBagit {
+            config,
+            bag,
+            volume,
+        }) => {
+            let report =
+                crate::vault::import_bagit(&located_config(&config)?, &bag, volume.as_deref())?;
+            show(&view, &report, true, |report| {
+                crate::present::render_import(report, view.color, view.columns)
             })
         }
         Command::LocalCopies(LocalCopiesCommand::VaultDiff { left, right }) => {

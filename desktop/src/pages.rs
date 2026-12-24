@@ -15,7 +15,7 @@ impl Desktop {
                 );
                 warning(
                     ui,
-                    "Opening an older catalog can upgrade it to schema 11. Back it up with your previous version first.",
+                    "Opening an older catalog can upgrade it to schema 12. Back it up with your previous version first.",
                 );
                 note(
                     ui,
@@ -591,6 +591,11 @@ pub(super) fn library(
                         status.summary.originals_without_backup
                     ),
                 );
+                note(
+                    ui,
+                    &format!("Unverified   {}", status.summary.unverified_copies),
+                );
+                note(ui, &format!("Damaged   {}", status.summary.damaged_copies));
             });
             ui.vertical(|ui| {
                 if ui
