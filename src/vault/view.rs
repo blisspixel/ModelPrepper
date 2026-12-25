@@ -325,8 +325,14 @@ mod tests {
                 .code,
             "plan_not_found"
         );
+        let dot_view = dir.path().join("a").join("..").join("b");
+        assert!(
+            dot_view
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        );
         assert_eq!(
-            export_view(&config, &imported.plan_id, &root.join("a/../b"))
+            export_view(&config, &imported.plan_id, &dot_view)
                 .unwrap_err()
                 .code,
             "unsafe_path"

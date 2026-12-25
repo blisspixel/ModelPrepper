@@ -1485,8 +1485,14 @@ mod tests {
             "unsafe_path"
         );
         // export_bagit rejects dot components and stage_dir overlap.
+        let dot_bag = dir.path().join("x").join("..").join("y");
+        assert!(
+            dot_bag
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        );
         assert_eq!(
-            export_bagit(&cfg, &"0".repeat(64), &root.join("x/../y"))
+            export_bagit(&cfg, &"0".repeat(64), &dot_bag)
                 .unwrap_err()
                 .code,
             "unsafe_path"
