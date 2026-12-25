@@ -65,10 +65,13 @@ pub fn cluster(config: &Config) -> Result<ClusterReport> {
         .map_err(db)?;
     drop(stmt);
 
-    let custody_repos: BTreeSet<String> = rows
-        .iter()
-        .map(|(_, repo, _, _, _)| repo.to_ascii_lowercase())
-        .collect();
+    let mut custody_by_repo: BTreeMap<String, Vec<(&str, &str)>> = BTreeMap::new();
+    for (plan_id, repo, rev, _, _) in &rows {
+        custody_by_repo
+            .entry(repo.to_ascii_lowercase())
+            .or_default()
+            .push((plan_id.as_str(), rev.as_str()));
+    }
 
     let mut replica_counts: BTreeMap<String, usize> = BTreeMap::new();
     {
@@ -112,18 +115,26 @@ pub fn cluster(config: &Config) -> Result<ClusterReport> {
         }
     }
 
-    let mut verifications: BTreeMap<String, String> = BTreeMap::new();
+    let mut verifications: BTreeMap<(String, String), String> = BTreeMap::new();
     if table_exists(&catalog.db, "verification_history")? {
         let mut s = catalog
             .db
-            .prepare("SELECT plan_id, status FROM verification_history WHERE copy_kind = 'custody'")
+            .prepare(
+                "SELECT plan_id, volume_label, status FROM verification_history WHERE copy_kind = 'custody'",
+            )
             .map_err(db)?;
         let iter = s
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
             .map_err(db)?;
         for item in iter {
-            let (plan, status) = item.map_err(db)?;
-            verifications.insert(plan, status);
+            let (plan, vol, status) = item.map_err(db)?;
+            verifications.insert((plan, vol), status);
         }
     }
 
@@ -144,54 +155,82 @@ pub fn cluster(config: &Config) -> Result<ClusterReport> {
         }
     }
 
-    let mut bases_by_repo: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut bases_by_repo: BTreeMap<String, BTreeSet<(String, Option<String>)>> = BTreeMap::new();
     if table_exists(&catalog.db, "collection_entries")? {
         let mut s = catalog
             .db
             .prepare(
-                "SELECT repo_id, base_repo FROM collection_entries WHERE base_repo IS NOT NULL",
+                "SELECT repo_id, base_repo, base_revision FROM collection_entries WHERE base_repo IS NOT NULL",
             )
             .map_err(db)?;
         let iter = s
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })
             .map_err(db)?;
         for item in iter {
-            let (repo, base) = item.map_err(db)?;
+            let (repo, base, base_rev) = item.map_err(db)?;
             bases_by_repo
                 .entry(repo.to_ascii_lowercase())
                 .or_default()
-                .insert(base);
+                .insert((base, base_rev));
         }
     }
 
     let mut entries = Vec::with_capacity(rows.len());
     let mut complete_stacks = 0usize;
     let mut entries_with_gaps = 0usize;
-    for (plan_id, repo_id, resolved_revision, provenance, volume_label) in rows {
+    for (plan_id, repo_id, resolved_revision, provenance, volume_label) in &rows {
         let lower = repo_id.to_ascii_lowercase();
-        let replica_count = replica_counts.get(&plan_id).copied().unwrap_or(0);
-        let tool_link_count = tool_counts.get(&plan_id).copied().unwrap_or(0);
-        let protected = protected_set.contains(&plan_id);
+        let is_tool_kit = lower.starts_with("local-tools/");
+        let replica_count = replica_counts.get(plan_id).copied().unwrap_or(0);
+        let tool_link_count = tool_counts.get(plan_id).copied().unwrap_or(0);
+        let protected = protected_set.contains(plan_id);
         let open_alerts = alert_counts.get(&lower).copied().unwrap_or(0);
-        let verification_status = match verifications.get(&plan_id).map(String::as_str) {
+        let verification_status = match verifications
+            .get(&(plan_id.clone(), volume_label.clone()))
+            .map(String::as_str)
+        {
             Some("verified") => "verified",
             Some("damaged") => "damaged",
             _ => "unverified",
         };
-        let declared_bases: Vec<String> = bases_by_repo
+        let declared_reqs: Vec<&(String, Option<String>)> = bases_by_repo
             .get(&lower)
-            .map(|s| s.iter().cloned().collect())
+            .map(|s| s.iter().collect())
             .unwrap_or_default();
-        let missing_bases: Vec<String> = declared_bases
+        let declared_bases: Vec<String> = declared_reqs.iter().map(|(b, _)| b.clone()).collect();
+        let missing_bases: Vec<String> = declared_reqs
             .iter()
-            .filter(|base| !custody_repos.contains(&base.to_ascii_lowercase()))
-            .cloned()
+            .filter(|(base, base_rev)| {
+                let Some(candidates) = custody_by_repo.get(&base.to_ascii_lowercase()) else {
+                    return true;
+                };
+                !candidates.iter().any(|(cand_plan, cand_rev)| {
+                    let rev_ok = base_rev.as_deref().is_none_or(|req| *cand_rev == req);
+                    let healthy = rows
+                        .iter()
+                        .find(|(p, _, _, _, _)| p == cand_plan)
+                        .is_none_or(|(p, _, _, _, v)| {
+                            verifications
+                                .get(&(p.clone(), v.clone()))
+                                .map(String::as_str)
+                                != Some("damaged")
+                        });
+                    rev_ok && healthy
+                })
+            })
+            .map(|(b, _)| b.clone())
             .collect();
         let mut gaps = Vec::new();
         if replica_count == 0 {
             gaps.push("missing_backup");
         }
-        if tool_link_count == 0 {
+        if !is_tool_kit && tool_link_count == 0 {
             gaps.push("missing_tool_link");
         }
         if verification_status == "damaged" {
@@ -208,6 +247,11 @@ pub fn cluster(config: &Config) -> Result<ClusterReport> {
         } else {
             entries_with_gaps += 1;
         }
+        let plan_id = plan_id.clone();
+        let repo_id = repo_id.clone();
+        let resolved_revision = resolved_revision.clone();
+        let provenance = provenance.clone();
+        let volume_label = volume_label.clone();
         entries.push(ClusterEntry {
             plan_id,
             repo_id,
@@ -300,7 +344,8 @@ mod tests {
         assert!(with_gaps.entries[0].gaps.contains(&"unverified_copy"));
         assert!(with_gaps.entries[0].gaps.contains(&"missing_declared_base"));
         let gap_text = crate::present::render_cluster(&with_gaps, 80);
-        assert!(gap_text.contains("example/quant") && gap_text.contains("missing_backup"));
+        assert!(gap_text.contains("example/quant"));
+        assert!(gap_text.contains("missing_backup"));
 
         // Close every gap: add backup replica, link tool set, import declared base, record verified.
         let base_src = root.join("base-src");
@@ -352,23 +397,60 @@ mod tests {
 
         let after = cluster(&config).unwrap();
         assert_eq!(after.total_originals, 2);
-        assert_eq!(after.complete_stacks, 1);
-        assert_eq!(after.entries_with_gaps, 1);
+        assert_eq!(after.complete_stacks, 0);
+        assert_eq!(after.entries_with_gaps, 2);
         let quant = after
             .entries
             .iter()
             .find(|e| e.repo_id == "example/quant")
             .unwrap();
-        assert!(quant.stack_complete);
-        assert!(quant.gaps.is_empty());
+        // Base copy is marked damaged, so missing_declared_base stays flagged.
+        assert!(!quant.stack_complete);
+        assert!(quant.gaps.contains(&"missing_declared_base"));
         let base_entry = after
             .entries
             .iter()
             .find(|e| e.repo_id == "example/base")
             .unwrap();
         assert!(base_entry.gaps.contains(&"damaged_copy"));
-        let complete_text = crate::present::render_cluster(&after, 80);
-        assert!(complete_text.contains("complete") && complete_text.contains("damaged_copy"));
+
+        // Marking base healthy closes the declared-base gap; local-tools/* kits omit missing_tool_link.
+        let tool_src = root.join("tool-src");
+        fs::create_dir_all(&tool_src).unwrap();
+        fs::write(tool_src.join("tool.bin"), b"tool").unwrap();
+        crate::vault::import_baseline(
+            &config,
+            &tool_src,
+            "local-tools/sample-kit",
+            "1111111111111111111111111111111111111111",
+            "primary",
+        )
+        .unwrap();
+        let catalog = open_catalog(&config, false).unwrap();
+        catalog
+            .db
+            .execute(
+                "UPDATE verification_history SET status = 'verified' WHERE plan_id = ?1",
+                [&base_imp.plan_id],
+            )
+            .unwrap();
+        drop(catalog);
+        let healed = cluster(&config).unwrap();
+        let quant = healed
+            .entries
+            .iter()
+            .find(|e| e.repo_id == "example/quant")
+            .unwrap();
+        assert!(quant.stack_complete);
+        assert!(quant.gaps.is_empty());
+        let tool_entry = healed
+            .entries
+            .iter()
+            .find(|e| e.repo_id == "local-tools/sample-kit")
+            .unwrap();
+        assert!(!tool_entry.gaps.contains(&"missing_tool_link"));
+        let complete_text = crate::present::render_cluster(&healed, 80);
+        assert!(complete_text.contains("complete"));
         let empty_text = crate::present::render_cluster(&empty, 80);
         assert!(empty_text.contains("empty"));
         let all_ok = ClusterReport {

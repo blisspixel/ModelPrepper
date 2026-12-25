@@ -401,11 +401,11 @@ pub fn run_session<R: BufRead, W: Write>(
                 show_help = false;
             }
             "m" | "mode" => {
-                make_room = !make_room;
+                let next_make_room = !make_room;
                 match load_config(config_path).and_then(|mut cfg| {
                     cfg.inspect_only = true;
                     let mut policy = RetentionPolicy::default_for(&cfg);
-                    policy.mode = if make_room {
+                    policy.mode = if next_make_room {
                         RetentionMode::MakeRoom
                     } else {
                         RetentionMode::KeepAll
@@ -414,6 +414,7 @@ pub fn run_session<R: BufRead, W: Write>(
                     Ok(())
                 }) {
                     Ok(()) => {
+                        make_room = next_make_room;
                         tab = TuiTab::Retention;
                         status_note = Some(format!(
                             "Retention mode set to {}.",
@@ -429,10 +430,18 @@ pub fn run_session<R: BufRead, W: Write>(
                 }
             }
             "r" | "refresh" => {
-                match load_config(config_path).and_then(|cfg| TuiSnapshot::load(&cfg)) {
+                match load_config(config_path).and_then(|mut cfg| {
+                    let mut next = TuiSnapshot::load(&cfg)?;
+                    cfg.inspect_only = true;
+                    if !make_room {
+                        let mut policy = RetentionPolicy::default_for(&cfg);
+                        policy.mode = RetentionMode::KeepAll;
+                        next.retention = vault::retention_preview(&cfg, policy)?;
+                    }
+                    Ok(next)
+                }) {
                     Ok(next) => {
                         snap = next;
-                        make_room = true;
                         status_note = Some("Reloaded local catalog state.".into());
                     }
                     Err(error) => {
@@ -782,6 +791,19 @@ mod tests {
         let rendered = String::from_utf8(out).unwrap();
         assert!(rendered.contains("Notice: Command exceeded 256-byte limit and was ignored."));
         assert!(rendered.contains("Keyboard commands:"));
+
+        let mut mode_out = Vec::new();
+        run_session(
+            &cfg_path,
+            TuiTab::Retention,
+            Cursor::new("m\nr\nm\nq\n"),
+            &mut mode_out,
+        )
+        .unwrap();
+        let mode_rendered = String::from_utf8(mode_out).unwrap();
+        assert!(mode_rendered.contains("Retention mode set to keep-all."));
+        assert!(mode_rendered.contains("Reloaded local catalog state."));
+        assert!(mode_rendered.contains("Retention mode set to make-room."));
 
         // Reload error keeps session alive with a sanitized notice.
         let (dir2, cfg_path2) = test_vault_config();

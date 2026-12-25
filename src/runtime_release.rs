@@ -1,7 +1,7 @@
 //! Pinned GitHub Releases adapter for checksummed local runtime artifacts
 //! (such as `llama.cpp`). Inspects metadata only; never downloads, extracts,
 //! ranks, executes, or authorizes transfers.
-use crate::{Config, Error, Result, validation::validate_hex};
+use crate::{Error, Result, validation::validate_hex};
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io::Read;
@@ -67,7 +67,7 @@ fn validate_repo_and_tag(repo: &str, tag: &str) -> Result<(String, String)> {
             && s != "."
             && s != ".."
     };
-    if !valid_part(owner) || !valid_part(name) || name.contains('/') {
+    if !valid_part(owner) || !valid_part(name) {
         return Err(Error::new(
             "invalid_runtime_repo",
             "GitHub repository must be a simple owner/name identifier",
@@ -75,14 +75,15 @@ fn validate_repo_and_tag(repo: &str, tag: &str) -> Result<(String, String)> {
     }
     if tag.is_empty()
         || tag.len() > 128
+        || tag == "."
         || tag.contains("..")
-        || tag.contains('/')
-        || tag.contains('\\')
-        || tag.chars().any(|c| c.is_control() || c.is_whitespace())
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+' | b'~'))
     {
         return Err(Error::new(
             "invalid_runtime_tag",
-            "release tag must be a bounded identifier without slashes, traversal, or whitespace",
+            "release tag must be a bounded identifier using alphanumeric, '-', '_', '.', '+', or '~' characters",
         ));
     }
     Ok((format!("{owner}/{name}"), tag.to_owned()))
@@ -118,15 +119,6 @@ pub fn inspect_snapshot(
             "release snapshot must be a regular file within 2 MiB",
         ));
     }
-    #[cfg(unix)]
-    {
-        if meta.file_type().is_symlink() {
-            return Err(Error::new(
-                "unsafe_path",
-                "release snapshot must not be a symlink",
-            ));
-        }
-    }
     let mut bytes = Vec::new();
     File::open(path)
         .map_err(|e| Error::new("invalid_release_snapshot", e.to_string()))?
@@ -144,18 +136,49 @@ pub fn inspect_snapshot(
 
 /// Fetch and inspect metadata for one exact pinned GitHub Releases tag over
 /// the configured proxy route. Never downloads or executes any release asset.
-pub fn inspect_live(
-    config: Option<&Config>,
-    repo: &str,
-    tag: &str,
-) -> Result<RuntimeReleaseReport> {
+pub fn inspect_live(proxy: Option<&str>, repo: &str, tag: &str) -> Result<RuntimeReleaseReport> {
     let preview = preview(repo, tag)?;
     let url = Url::parse(&preview.api_url)
         .map_err(|_| Error::new("invalid_runtime_tag", "could not construct release URL"))?;
-    let proxy = config.and_then(Config::proxy);
-    let http = crate::http::Http::routed(proxy)?;
-    let (bytes, _) = http.get_with_link(&url, RELEASE_JSON_CAP)?;
+    let http = crate::update::ReleaseHttp::routed(proxy)?;
+    let (status, bytes) =
+        http.get_bytes(&url, Some("application/vnd.github+json"), RELEASE_JSON_CAP)?;
+    if status != 200 {
+        return Err(Error::new(
+            "release_unavailable",
+            format!("GitHub Releases API returned HTTP {status} for {repo} tag {tag}"),
+        ));
+    }
     parse_release_json(&bytes, Some(&preview.repo), Some(&preview.tag), true)
+}
+
+fn validate_github_https_url(raw: &str, field: &str) -> Result<()> {
+    let parsed = Url::parse(raw).map_err(|_| {
+        Error::new(
+            "invalid_release_snapshot",
+            format!("release {field} is not a valid URL"),
+        )
+    })?;
+    let host = parsed.host_str().unwrap_or("");
+    let trusted_host = matches!(
+        host,
+        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+    );
+    if parsed.scheme() != "https"
+        || !trusted_host
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(Error::new(
+            "invalid_release_snapshot",
+            format!(
+                "release {field} must use HTTPS on a trusted GitHub host without credentials or fragments"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn asset_matches_host(name: &str) -> bool {
@@ -199,6 +222,9 @@ fn parse_release_json(
         .and_then(serde_json::Value::as_str)
         .unwrap_or("")
         .to_owned();
+    if !html_url.is_empty() {
+        validate_github_https_url(&html_url, "html_url")?;
+    }
     let repo = expected_repo
         .map(str::to_owned)
         .or_else(|| infer_repo_from_url(&html_url))
@@ -211,14 +237,19 @@ fn parse_release_json(
             format!("release tag {tag_name} does not match expected {exp_tag}"),
         ));
     }
-    if let Some(exp_repo) = expected_repo
-        && let Some(inferred) = infer_repo_from_url(&html_url)
-        && !inferred.eq_ignore_ascii_case(exp_repo)
-    {
-        return Err(Error::new(
-            "release_repo_mismatch",
-            format!("release URL repository {inferred} does not match expected {exp_repo}"),
-        ));
+    if let Some(exp_repo) = expected_repo {
+        let inferred = infer_repo_from_url(&html_url).ok_or_else(|| {
+            Error::new(
+                "release_repo_mismatch",
+                "release html_url is missing or does not identify the expected GitHub repository",
+            )
+        })?;
+        if !inferred.eq_ignore_ascii_case(exp_repo) {
+            return Err(Error::new(
+                "release_repo_mismatch",
+                format!("release URL repository {inferred} does not match expected {exp_repo}"),
+            ));
+        }
     }
     let prerelease = obj
         .get("prerelease")
@@ -234,6 +265,17 @@ fn parse_release_json(
             let Some(name) = item.get("name").and_then(serde_json::Value::as_str) else {
                 continue;
             };
+            if name.is_empty()
+                || name.contains('/')
+                || name.contains('\\')
+                || name.contains("..")
+                || name.chars().any(char::is_control)
+            {
+                return Err(Error::new(
+                    "invalid_release_snapshot",
+                    "release asset name contains unsafe characters or path separators",
+                ));
+            }
             let size_bytes = item
                 .get("size")
                 .and_then(serde_json::Value::as_u64)
@@ -243,6 +285,9 @@ fn parse_release_json(
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
                 .to_owned();
+            if !download_url.is_empty() {
+                validate_github_https_url(&download_url, "browser_download_url")?;
+            }
             let sha256 = item
                 .get("digest")
                 .and_then(serde_json::Value::as_str)
@@ -355,7 +400,7 @@ mod tests {
                 {
                     "name": "unrelated-asset.tar.gz",
                     "size": 99,
-                    "browser_download_url": "https://example.invalid/x",
+                    "browser_download_url": "https://release-assets.githubusercontent.com/x",
                     "digest": "sha256:not-hex"
                 }
             ]
@@ -413,15 +458,69 @@ mod tests {
             &minimal,
             serde_json::to_vec(&serde_json::json!({
                 "tag_name": "v1",
-                "html_url": "https://example.invalid/owner/repo/releases/tag/v1",
+                "html_url": "https://github.com/other/repo/releases/tag/v1",
                 "assets": [{"no_name": true}]
             }))
             .unwrap(),
         )
         .unwrap();
         let min_rep = inspect_snapshot(&minimal, None, None).unwrap();
-        assert_eq!(min_rep.repo, "unknown/unknown");
+        assert_eq!(min_rep.repo, "other/repo");
         assert!(min_rep.assets.is_empty());
+        // Untrusted html_url or download_url fails closed.
+        let evil_html = root.join("evil-html.json");
+        fs::write(
+            &evil_html,
+            serde_json::to_vec(&serde_json::json!({
+                "tag_name": "v1",
+                "html_url": "https://example.invalid/owner/repo/releases/tag/v1"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_snapshot(&evil_html, Some("owner/repo"), Some("v1"))
+                .unwrap_err()
+                .code,
+            "invalid_release_snapshot"
+        );
+        let evil_asset = root.join("evil-asset.json");
+        fs::write(
+            &evil_asset,
+            serde_json::to_vec(&serde_json::json!({
+                "tag_name": "v1",
+                "html_url": "https://github.com/owner/repo/releases/tag/v1",
+                "assets": [{
+                    "name": "a.bin",
+                    "browser_download_url": "http://github.com/owner/repo/releases/download/v1/a.bin"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_snapshot(&evil_asset, Some("owner/repo"), Some("v1"))
+                .unwrap_err()
+                .code,
+            "invalid_release_snapshot"
+        );
+        let bad_asset_name = root.join("bad-name.json");
+        fs::write(
+            &bad_asset_name,
+            serde_json::to_vec(&serde_json::json!({
+                "tag_name": "v1",
+                "html_url": "https://github.com/owner/repo/releases/tag/v1",
+                "assets": [{"name": "../evil.bin"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_snapshot(&bad_asset_name, Some("owner/repo"), Some("v1"))
+                .unwrap_err()
+                .code,
+            "invalid_release_snapshot"
+        );
         assert_eq!(infer_repo_from_url("not-a-url"), None);
         assert_eq!(infer_repo_from_url("https://github.com/only-owner"), None);
         assert_eq!(
@@ -465,9 +564,15 @@ mod tests {
             ("a/b", &"x".repeat(129)),
             ("a/b", "v1\tv2"),
             ("a/b", "v1\x07"),
+            ("a/b", "v1?per_page=1"),
+            ("a/b", "v1#frag"),
+            ("a/b", "v1%2f.."),
+            ("a/b", "v1@x"),
+            ("a/b", "v1:2"),
         ] {
             assert!(preview(repo, tag).is_err(), "{repo} / {tag}");
         }
+        assert!(inspect_live(Some("socks5://127.0.0.1:9"), "ggml-org/llama.cpp", "b5000").is_err());
         assert_eq!(infer_repo_from_url("https://github.com/a/"), None);
         assert_eq!(infer_repo_from_url("https://github.com//b"), None);
         let huge = root.join("huge.json");
@@ -485,8 +590,58 @@ mod tests {
         assert!(!bare_rep.prerelease);
         let no_assets = root.join("no-assets.json");
         fs::write(&no_assets, br#"{"tag_name":"v3"}"#).unwrap();
-        let na_rep = inspect_snapshot(&no_assets, Some("o/r"), Some("v3")).unwrap();
-        assert!(na_rep.assets.is_empty());
-        assert_eq!(na_rep.repo, "o/r");
+        assert_eq!(
+            inspect_snapshot(&no_assets, Some("o/r"), Some("v3"))
+                .unwrap_err()
+                .code,
+            "release_repo_mismatch"
+        );
+        assert_eq!(
+            inspect_snapshot(&no_assets, None, Some("v3")).unwrap().repo,
+            "unknown/unknown"
+        );
+        for bad_url in [
+            "not-a-url",
+            "https://user:pass@github.com/o/r",
+            "https://:pass@github.com/o/r",
+            "https://github.com:8443/o/r",
+            "https://github.com/o/r#frag",
+        ] {
+            assert_eq!(
+                validate_github_https_url(bad_url, "html_url")
+                    .unwrap_err()
+                    .code,
+                "invalid_release_snapshot",
+                "{bad_url}"
+            );
+        }
+        assert!(
+            validate_github_https_url(
+                "https://objects.githubusercontent.com/a",
+                "browser_download_url"
+            )
+            .is_ok()
+        );
+        assert!(preview("a/b", ".").is_err());
+        for bad_name in ["", "a/b", "a\\b", "evil\nname.bin"] {
+            let bad_ctrl_name = root.join("bad-ctrl.json");
+            fs::write(
+                &bad_ctrl_name,
+                serde_json::to_vec(&serde_json::json!({
+                    "tag_name": "v1",
+                    "html_url": "https://github.com/o/r/releases/tag/v1",
+                    "assets": [{"name": bad_name}]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                inspect_snapshot(&bad_ctrl_name, Some("o/r"), Some("v1"))
+                    .unwrap_err()
+                    .code,
+                "invalid_release_snapshot",
+                "{bad_name:?}"
+            );
+        }
     }
 }

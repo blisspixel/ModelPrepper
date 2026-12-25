@@ -577,9 +577,9 @@ pub fn sign_drill_recipe(
             "refusing to overwrite an existing signed recipe file",
         ));
     }
-    let raw = fs::read_to_string(recipe_path)
-        .map_err(|e| Error::new("input_read_failed", e.to_string()))?;
+    let raw = crate::cli::read_text(recipe_path)?;
     let mut recipe = Recipe::parse(&raw)?;
+    let expected_digest = recipe.digest();
     let (kp, public_key_hex) = crate::vault::load_ed25519_keypair(key_path)?;
     let Some(drill) = recipe.recorded_drill.as_mut() else {
         return Err(Error::new(
@@ -587,6 +587,12 @@ pub fn sign_drill_recipe(
             "recipe has no recorded_drill to sign",
         ));
     };
+    if drill.recipe_digest != expected_digest {
+        return Err(Error::new(
+            "invalid_recipe",
+            "recorded drill recipe_digest does not match this recipe",
+        ));
+    }
     let Some(obs) = drill.observation.as_mut() else {
         return Err(Error::new(
             "missing_evidence_digest",
@@ -624,6 +630,7 @@ pub fn sign_drill_recipe(
 }
 
 /// Inspect an explicitly located retained runtime independently of the model volume.
+#[cfg(test)]
 pub fn preflight(
     recipe: &Recipe,
     path: &Path,
@@ -631,6 +638,22 @@ pub fn preflight(
     full_hash: bool,
     evidence_path: Option<&Path>,
 ) -> Result<Report> {
+    preflight_pinned(recipe, path, runtime_root, full_hash, evidence_path, None)
+}
+
+/// Inspect offline readiness, optionally requiring the recorded drill signature
+/// to match a pinned 64-hex Ed25519 owner public key.
+pub fn preflight_pinned(
+    recipe: &Recipe,
+    path: &Path,
+    runtime_root: Option<&Path>,
+    full_hash: bool,
+    evidence_path: Option<&Path>,
+    expected_public_key: Option<&str>,
+) -> Result<Report> {
+    if let Some(pk) = expected_public_key {
+        validate_hex(pk, 64)?;
+    }
     recipe.check_profile()?;
     if runtime_root.is_some() && recipe.runtime.artifact.retention != Retention::Retained {
         return Err(Error::new(
@@ -687,6 +710,12 @@ pub fn preflight(
                     }
                     Ok(None) => {}
                 }
+            } else if finding.satisfied
+                && recipe.profile != GGUF_PROFILE
+                && file.role == Role::Template
+                && observed_template_sha256.is_none()
+            {
+                observed_template_sha256 = file.sha256.as_deref().map(str::to_ascii_lowercase);
             }
             verified_bytes = verified_bytes.saturating_add(finding.verified_bytes);
             unverified_bytes = unverified_bytes.saturating_add(finding.unverified_bytes);
@@ -788,11 +817,23 @@ pub fn preflight(
             runtime_drift || template_drift
         });
     let drill_signature = recipe.recorded_drill.as_ref().and_then(|d| {
-        let obs = d.observation.as_ref()?;
-        let (pk, sig) = (
-            obs.signer_public_key_hex.as_deref()?,
-            obs.signature_hex.as_deref()?,
-        );
+        let obs = d.observation.as_ref();
+        let (pk, sig) = match obs.and_then(|o| {
+            Some((
+                o.signer_public_key_hex.as_deref()?,
+                o.signature_hex.as_deref()?,
+            ))
+        }) {
+            Some(pair) => pair,
+            None => {
+                return expected_public_key.map(|_| "missing");
+            }
+        };
+        if let Some(expected) = expected_public_key
+            && !pk.eq_ignore_ascii_case(expected)
+        {
+            return Some("key_mismatch");
+        }
         let ok = d
             .signature_message()
             .ok()
@@ -802,6 +843,12 @@ pub fn preflight(
     let next = if evidence_log.as_ref().is_some_and(|log| !log.matched()) {
         offline_readiness = "stale";
         "locate the original log matching the recorded drill SHA-256".into()
+    } else if drill_signature == Some("missing") {
+        offline_readiness = "stale";
+        "recorded drill is missing an Ed25519 signature required by --public-key".into()
+    } else if drill_signature == Some("key_mismatch") {
+        offline_readiness = "stale";
+        "recorded drill signer public key does not match --public-key".into()
     } else if drill_signature == Some("invalid") {
         offline_readiness = "stale";
         "recorded drill Ed25519 signature did not verify".into()
@@ -1176,6 +1223,14 @@ fn check_evidence_log(recipe: &Recipe, path: &Path) -> Result<EvidenceLog> {
 }
 
 fn directory_available(path: &Path) -> Result<bool> {
+    if let Err(err) = crate::vault::check_path(path) {
+        let code = match err.code {
+            "unsafe_vault_path" => "unsafe_path",
+            "vault_io_failed" => "input_read_failed",
+            other => other,
+        };
+        return Err(Error::new(code, err.message));
+    }
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             if link_or_reparse(&metadata) {
@@ -3044,6 +3099,107 @@ mod tests {
         let ok = preflight(&signed, &root).unwrap();
         assert_eq!(ok.drill_signature, Some("verified"));
         assert_eq!(ok.offline_readiness, "task_passed");
+
+        let pinned_ok = preflight_pinned(
+            &signed,
+            &root,
+            None,
+            false,
+            None,
+            Some(&generated.public_key_hex),
+        )
+        .unwrap();
+        assert_eq!(pinned_ok.drill_signature, Some("verified"));
+        assert_eq!(pinned_ok.offline_readiness, "task_passed");
+
+        let wrong_pk = "0".repeat(64);
+        let pinned_bad =
+            preflight_pinned(&signed, &root, None, false, None, Some(&wrong_pk)).unwrap();
+        assert_eq!(pinned_bad.drill_signature, Some("key_mismatch"));
+        assert_eq!(pinned_bad.offline_readiness, "stale");
+
+        let unsigned_recipe = Recipe::parse(&fs::read_to_string(&recipe_path).unwrap()).unwrap();
+        let pinned_missing = preflight_pinned(
+            &unsigned_recipe,
+            &root,
+            None,
+            false,
+            None,
+            Some(&generated.public_key_hex),
+        )
+        .unwrap();
+        assert_eq!(pinned_missing.drill_signature, Some("missing"));
+        assert_eq!(pinned_missing.offline_readiness, "stale");
+
+        // Signing refuses a stale recipe_digest mismatch.
+        let mut stale_digest = recipe.clone();
+        stale_digest.recorded_drill.as_mut().unwrap().recipe_digest = "0".repeat(64);
+        let stale_path = root.join("stale-digest.json");
+        fs::write(&stale_path, serde_json::to_vec(&stale_digest).unwrap()).unwrap();
+        assert_eq!(
+            sign_drill_recipe(&stale_path, &key_path, &root.join("out-stale.json"))
+                .unwrap_err()
+                .code,
+            "invalid_recipe"
+        );
+
+        // Invalid --public-key hex is rejected upfront.
+        assert_eq!(
+            preflight_pinned(&signed, &root, None, false, None, Some("not-hex"))
+                .unwrap_err()
+                .code,
+            "invalid_hash"
+        );
+
+        // Safetensors Role::Template digest binds observation.template_sha256 cleanly.
+        let tpl_file = recipe
+            .model
+            .files
+            .iter()
+            .find(|f| f.role == Role::Template)
+            .unwrap();
+        let tpl_sha = tpl_file.sha256.clone().unwrap();
+        let mut tpl_recipe = recipe.clone();
+        tpl_recipe.recorded_drill.as_mut().unwrap().observation = Some(DrillObservation {
+            observed_at_unix: 100,
+            runtime_source: "retained".into(),
+            runtime_license: "MIT".into(),
+            task: "prompt".into(),
+            isolation: Isolation::NoInterface,
+            outbound_attempts: OutboundAttempts::NoneObserved,
+            evidence_sha256: sha(b"log"),
+            runtime_sha256: None,
+            template_sha256: Some(tpl_sha),
+            signer_public_key_hex: None,
+            signature_hex: None,
+        });
+        assert_eq!(
+            preflight(&tpl_recipe, &root).unwrap().offline_readiness,
+            "task_passed"
+        );
+        tpl_recipe
+            .recorded_drill
+            .as_mut()
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap()
+            .template_sha256 = Some("f".repeat(64));
+        assert_eq!(
+            preflight(&tpl_recipe, &root).unwrap().offline_readiness,
+            "stale"
+        );
+        #[cfg(unix)]
+        {
+            let link_parent = root.join("link-parent");
+            std::os::unix::fs::symlink(&root, &link_parent).unwrap();
+            assert_eq!(
+                directory_available(&link_parent.join("sub"))
+                    .unwrap_err()
+                    .code,
+                "unsafe_path"
+            );
+        }
 
         let mut tampered = signed.clone();
         tampered

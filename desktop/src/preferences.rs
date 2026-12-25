@@ -280,17 +280,30 @@ fn schedule_panel(ui: &mut Ui, panel: &mut SchedulePreview, submit: &mut Option<
         row(ui, "Watches", &report.watch_count.to_string());
         row(ui, "Preview digest", &report.preview);
         note(ui, &report.window_advice);
-        let install_cmd = format!(
-            "modelprepper schedule install --config \"{}\" --preview {}",
-            report.config, report.preview
-        );
-        note(ui, "Run this command to install the schedule:");
-        ui.horizontal_wrapped(|ui| {
-            ui.add(Label::new(RichText::new(&install_cmd).monospace()).selectable(true));
-            if ui.button("Copy install command").clicked() {
-                ui.ctx().copy_text(install_cmd);
-            }
-        });
+        let bin = report
+            .command
+            .first()
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("modelprepper");
+        if let Some(install_cmd) = format_schedule_install_cmd(bin, &report.config, &report.preview)
+        {
+            note(ui, "Run this command to install the schedule:");
+            ui.horizontal_wrapped(|ui| {
+                ui.add(Label::new(RichText::new(&install_cmd).monospace()).selectable(true));
+                if ui.button("Copy install command").clicked() {
+                    ui.ctx().copy_text(install_cmd);
+                }
+            });
+        } else {
+            note(
+                ui,
+                "Path contains control characters; pass these arguments directly without a shell:",
+            );
+            row(ui, "Executable", bin);
+            row(ui, "Configuration", &report.config);
+            row(ui, "Preview digest", &report.preview);
+        }
         ui.collapsing("Paths and proposed files", |ui| {
             if let Some(cli) = report.command.first() {
                 row(ui, "CLI", cli);
@@ -850,6 +863,32 @@ fn resource_dir(exe: &Path) -> PathBuf {
     exe.parent().unwrap_or(exe).to_path_buf()
 }
 
+fn quote_shell_arg(arg: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("'{}'", arg.replace('\'', "''"))
+    }
+    #[cfg(not(windows))]
+    {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+fn format_schedule_install_cmd(bin: &str, config: &str, preview: &str) -> Option<String> {
+    if [bin, config, preview]
+        .iter()
+        .any(|part| part.chars().any(char::is_control))
+    {
+        return None;
+    }
+    Some(format!(
+        "{} schedule install --config {} --preview {}",
+        quote_shell_arg(bin),
+        quote_shell_arg(config),
+        quote_shell_arg(preview)
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -947,5 +986,24 @@ mod tests {
         let updated = cli::read_text(&path).unwrap();
         assert!(try_save(&path).is_err());
         assert_eq!(updated, cli::read_text(&path).unwrap());
+    }
+
+    #[test]
+    fn schedule_install_command_quotes_shell_metacharacters_and_rejects_controls() {
+        let cmd = format_schedule_install_cmd(
+            "/opt/My CLI/modelprepper",
+            "/tmp/$(touch pwned)/a'b/config.toml",
+            "deadbeef",
+        )
+        .unwrap();
+        assert!(cmd.contains("'/opt/My CLI/modelprepper'"));
+        #[cfg(not(windows))]
+        assert!(cmd.contains("'/tmp/$(touch pwned)/a'\\''b/config.toml'"));
+        #[cfg(windows)]
+        assert!(cmd.contains("'/tmp/$(touch pwned)/a''b/config.toml'"));
+        assert!(cmd.contains("'deadbeef'"));
+        assert!(
+            format_schedule_install_cmd("modelprepper", "/tmp/bad\nconfig.toml", "aa").is_none()
+        );
     }
 }

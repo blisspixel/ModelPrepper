@@ -406,7 +406,7 @@ impl Desktop {
             Job::Review(_) => "Requesting evidence from Hugging Face",
             _ => "Reading local storage",
         };
-        let path = std::path::PathBuf::from(&self.forms.config);
+        let path = std::path::PathBuf::from(self.forms.config.trim());
         if !path.is_absolute() {
             self.error = Some("Enter the full path to a configuration file.".into());
             return;
@@ -872,8 +872,7 @@ impl Desktop {
                             self.navigate(Page::Report(Box::new(Report::Review(review))));
                         } else {
                             self.navigate(Page::RetryLocal(review.plan_id.clone()));
-                            submit =
-                                Some(Job::CheckLocal(review, self.forms.local.as_str().into()));
+                            submit = Some(Job::CheckLocal(review, self.forms.local.trim().into()));
                         }
                     }
                 }

@@ -281,6 +281,13 @@ pub(crate) struct ReleaseHttp {
 }
 
 impl ReleaseHttp {
+    pub(crate) fn routed(proxy: Option<&str>) -> Result<Self> {
+        Ok(Self {
+            agent: crate::network::agent(crate::network::route(proxy)?, 120),
+            test_origin: None,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(origin: &str, _version: &str) -> Self {
         Self {
@@ -345,7 +352,12 @@ impl ReleaseHttp {
         }
     }
 
-    fn get_bytes(&self, url: &Url, accept: Option<&str>, limit: u64) -> Result<(u16, Vec<u8>)> {
+    pub(crate) fn get_bytes(
+        &self,
+        url: &Url,
+        accept: Option<&str>,
+        limit: u64,
+    ) -> Result<(u16, Vec<u8>)> {
         let mut response = self.open(url, accept)?;
         let status = response.status().as_u16();
         if accept.is_some() && matches!(status, 403 | 429) {

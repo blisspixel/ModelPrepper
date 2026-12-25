@@ -543,6 +543,7 @@ pub(super) fn check_bundle_paths<'a>(mut paths: impl Iterator<Item = &'a str>) -
             || name.eq_ignore_ascii_case(super::parity::PARITY_TMP)
             || name.eq_ignore_ascii_case(super::signing::BUNDLE_SIG_NAME)
             || name.eq_ignore_ascii_case(super::signing::BUNDLE_SIG_TMP)
+            || name.eq_ignore_ascii_case(super::view::VIEW_MANIFEST)
             || name
                 .get(..SIDECAR_TMP.len())
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SIDECAR_TMP))
@@ -887,23 +888,26 @@ fn seed_unstaged_from_custody(
     };
     let mut stmt = match catalog
         .db
-        .prepare("SELECT volume_label, relative_dir, manifest FROM custody ORDER BY plan_id")
+        .prepare(
+            "SELECT volume_label, repo_id, resolved_revision, relative_dir, manifest FROM custody ORDER BY plan_id",
+        )
     {
         Ok(s) => s,
         Err(_) => return Ok((0, 0)),
     };
-    let rows: Vec<(String, String, String)> =
-        match stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))) {
-            Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
-            Err(_) => return Ok((0, 0)),
-        };
+    let rows: Vec<(String, String, String, String, String)> = match stmt.query_map([], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    }) {
+        Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
+        Err(_) => return Ok((0, 0)),
+    };
     drop(stmt);
     drop(catalog);
     if rows.is_empty() {
         return Ok((0, 0));
     }
     let mut by_digest: BTreeMap<(u64, String), Vec<PathBuf>> = BTreeMap::new();
-    for (volume_label, relative_dir, manifest) in rows {
+    for (volume_label, repo_id, revision, relative_dir, manifest) in rows {
         let Some(vol) = status
             .volumes
             .iter()
@@ -911,10 +915,14 @@ fn seed_unstaged_from_custody(
         else {
             continue;
         };
+        let Ok(base) =
+            super::scrub::validated_bundle_dir(&vol.path, &repo_id, &revision, &relative_dir)
+        else {
+            continue;
+        };
         let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&manifest) else {
             continue;
         };
-        let base = vol.path.join(&relative_dir);
         for entry in entries {
             let (Some(path), Some(size), Some(sha256)) = (
                 entry.get("path").and_then(serde_json::Value::as_str),
@@ -923,6 +931,13 @@ fn seed_unstaged_from_custody(
             ) else {
                 continue;
             };
+            if crate::validation::validate_file_path(path).is_err() {
+                continue;
+            }
+            if !matches!(crate::verify::metadata_nofollow(&base, path), Ok(Some(meta)) if meta.is_file())
+            {
+                continue;
+            }
             by_digest
                 .entry((size, sha256.to_owned()))
                 .or_default()

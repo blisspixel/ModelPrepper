@@ -3,14 +3,14 @@
 //! modifying the portable bundle manifest or ordinary model files.
 use super::{
     adoption, check_path, db, identities, is_link_or_reparse, open_catalog, report,
-    scrub::{record_verification, verify_copy_dir},
+    scrub::{record_verification, validated_bundle_dir, verify_copy_dir_with_manifest},
     seal,
     watch::unix_now,
 };
-use crate::{Config, Error, Result, verify};
+use crate::{Config, Error, Result, integrity::hex, verify};
 use rusqlite::OptionalExtension;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -24,7 +24,8 @@ const DIGEST_LEN: usize = 32;
 const MAX_K: usize = 16;
 const MAX_M: usize = 8;
 const MIN_SHARD_BYTES: usize = 256;
-const MAX_SHARD_BYTES: usize = 65_536;
+const DEFAULT_MAX_SHARD_BYTES: usize = 65_536;
+const MAX_SHARD_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_SHARDS: u64 = 1_048_576;
 
 /// GF(2^8) tables with primitive polynomial 0x11D (x^8 + x^4 + x^3 + x^2 + 1).
@@ -241,11 +242,21 @@ fn choose_params(total_bytes: u64, redundancy_percent: u8) -> (u8, u8, usize) {
     let m =
         ((u32::from(k) * u32::from(redundancy_percent)).div_ceil(100)).clamp(1, MAX_M as u32) as u8;
     let mut shard = MIN_SHARD_BYTES;
-    while shard < MAX_SHARD_BYTES
+    while shard < DEFAULT_MAX_SHARD_BYTES
         && (shard as u64)
             .saturating_mul(u64::from(k))
             .saturating_mul(1024)
             < total_bytes
+    {
+        shard *= 2;
+    }
+    // Keep shard sizes identical for bundles <= 64 GiB; scale up to 4 MiB only when needed
+    // so larger models stay within MAX_TOTAL_SHARDS.
+    while shard < MAX_SHARD_BYTES
+        && total_bytes
+            .div_ceil((shard as u64).saturating_mul(u64::from(k)))
+            .saturating_mul(u64::from(k))
+            > MAX_TOTAL_SHARDS
     {
         shard *= 2;
     }
@@ -269,13 +280,56 @@ fn build_file_layout(bundle_dir: &Path, bundle: &seal::PublishedBundle) -> (Vec<
     (layout, offset)
 }
 
-fn read_logical_range(layout: &[LogicalFile], offset: u64, buf: &mut [u8]) -> Result<()> {
+fn read_full_or_eof(reader: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut done = 0usize;
+    while done < buf.len() {
+        match reader.read(&mut buf[done..]) {
+            Ok(0) => break,
+            Ok(n) => done += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(done)
+}
+
+fn reject_symlink_or_non_file(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_link_or_reparse(&meta) || !meta.is_file() {
+                return Err(Error::new(
+                    "unsafe_vault_path",
+                    "parity file path must not be a symlink, reparse point, or directory",
+                ));
+            }
+            Ok(Some(meta))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(super::io(e)),
+    }
+}
+
+fn read_logical_range(
+    bundle_dir: &Path,
+    layout: &[LogicalFile],
+    offset: u64,
+    buf: &mut [u8],
+) -> Result<()> {
     buf.fill(0);
     let end = offset.saturating_add(buf.len() as u64);
     for file in layout {
         let f_end = file.start.saturating_add(file.size);
         if f_end <= offset || file.start >= end {
             continue;
+        }
+        let meta = verify::metadata_nofollow(bundle_dir, &file.path)?;
+        if let Some(meta) = meta
+            && !meta.is_file()
+        {
+            return Err(Error::new(
+                "unsafe_vault_path",
+                format!("{} is not a regular file", file.path),
+            ));
         }
         let ov_start = offset.max(file.start);
         let ov_end = end.min(f_end);
@@ -289,7 +343,9 @@ fn read_logical_range(layout: &[LogicalFile], offset: u64, buf: &mut [u8]) -> Re
         if fh.seek(SeekFrom::Start(file_off)).is_err() {
             continue;
         }
-        let _ = fh.read(&mut buf[dst_off..dst_off + want]);
+        if read_full_or_eof(&mut fh, &mut buf[dst_off..dst_off + want]).is_err() {
+            buf[dst_off..dst_off + want].fill(0);
+        }
     }
     Ok(())
 }
@@ -399,6 +455,17 @@ fn load_and_verify_sidecar(
             "parity sidecar does not match this custody bundle",
         ));
     }
+    let stripe_span = (header.shard_bytes as u64)
+        .checked_mul(u64::from(header.k))
+        .ok_or_else(|| Error::new("parity_corrupted", "parity stripe span overflows"))?;
+    if expected_payload_bytes == 0
+        || header.stripe_count != expected_payload_bytes.div_ceil(stripe_span)
+    {
+        return Err(Error::new(
+            "parity_corrupted",
+            "parity sidecar stripe count does not match bundle payload size",
+        ));
+    }
     // Verify trailing SHA-256 over all bytes preceding the final 32-byte trailer.
     file.rewind().map_err(super::io)?;
     let mut hasher = Sha256::new();
@@ -431,16 +498,39 @@ fn custody_bundle_location(
     config: &Config,
     plan_id: &str,
     require_writable: bool,
-) -> Result<(super::Catalog, String, PathBuf, seal::PublishedBundle)> {
+) -> Result<(
+    super::Catalog,
+    String,
+    String,
+    String,
+    PathBuf,
+    seal::PublishedBundle,
+)> {
     let catalog = open_catalog(config, false)?;
     let owner = identities(&catalog, config)?;
     let status = report(&catalog, config)?;
-    let (volume_label, repo_id, revision, relative_dir): (String, String, String, String) = catalog
+    let (volume_label, repo_id, revision, relative_dir, provenance, manifest): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = catalog
         .db
         .query_row(
-            "SELECT volume_label, repo_id, resolved_revision, relative_dir FROM custody WHERE plan_id = ?1",
+            "SELECT volume_label, repo_id, resolved_revision, relative_dir, provenance, manifest FROM custody WHERE plan_id = ?1",
             [plan_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()
         .map_err(db)?
@@ -457,8 +547,7 @@ fn custody_bundle_location(
         ));
     }
     vol.require_identity(&owner.vault_id)?;
-    let bundle_dir = vol.path.join(&relative_dir);
-    check_path(&bundle_dir)?;
+    let bundle_dir = validated_bundle_dir(&vol.path, &repo_id, &revision, &relative_dir)?;
     let bundle = seal::read_published_bundle(&bundle_dir.join(seal::BUNDLE_NAME))?;
     if bundle.bundle_id != plan_id
         || !bundle.repo_id.eq_ignore_ascii_case(&repo_id)
@@ -469,7 +558,14 @@ fn custody_bundle_location(
             "bundle identity does not match catalog record",
         ));
     }
-    Ok((catalog, volume_label, bundle_dir, bundle))
+    Ok((
+        catalog,
+        volume_label,
+        provenance,
+        manifest,
+        bundle_dir,
+        bundle,
+    ))
 }
 
 /// Generate a Reed-Solomon parity sidecar for one verified custody copy.
@@ -484,13 +580,17 @@ pub fn parity_create(
             "redundancy percent must be between 5 and 50",
         ));
     }
-    let (_catalog, volume_label, bundle_dir, bundle) =
+    let (_catalog, volume_label, provenance, manifest, bundle_dir, bundle) =
         custody_bundle_location(config, plan_id, true)?;
-    verify_copy_dir(
+    verify_copy_dir_with_manifest(
         &bundle_dir,
         plan_id,
         &bundle.repo_id,
         &bundle.resolved_revision,
+        "custody",
+        &provenance,
+        Some(&manifest),
+        true,
     )?;
     let (layout, total_payload_bytes) = build_file_layout(&bundle_dir, &bundle);
     if total_payload_bytes == 0 {
@@ -502,6 +602,15 @@ pub fn parity_create(
     let (k, m, shard_bytes) = choose_params(total_payload_bytes, redundancy_percent);
     let stripe_span = (shard_bytes as u64).saturating_mul(u64::from(k));
     let stripe_count = total_payload_bytes.div_ceil(stripe_span);
+    if !stripe_count
+        .checked_mul(u64::from(k))
+        .is_some_and(|total_shards| total_shards <= MAX_TOTAL_SHARDS)
+    {
+        return Err(Error::new(
+            "invalid_arguments",
+            "bundle exceeds maximum supported parity payload size",
+        ));
+    }
     let header = ParityHeader {
         plan_id: plan_id.to_owned(),
         k,
@@ -515,7 +624,8 @@ pub fn parity_create(
     let final_path = bundle_dir.join(PARITY_SIDECAR);
     check_path(&tmp_path)?;
     check_path(&final_path)?;
-    if tmp_path.exists() {
+    reject_symlink_or_non_file(&final_path)?;
+    if reject_symlink_or_non_file(&tmp_path)?.is_some() {
         fs::remove_file(&tmp_path).map_err(super::io)?;
     }
 
@@ -542,7 +652,7 @@ pub fn parity_create(
     for stripe in 0..stripe_count {
         for (s, shard) in data_shards.iter_mut().enumerate() {
             let offset = stripe.saturating_mul(stripe_span) + (s as u64) * (shard_bytes as u64);
-            read_logical_range(&layout, offset, shard)?;
+            read_logical_range(&bundle_dir, &layout, offset, shard)?;
             let digest = Sha256::digest(shard.as_slice());
             let pos = (stripe as usize * k_usize + s) * DIGEST_LEN;
             digest_buf[pos..pos + DIGEST_LEN].copy_from_slice(&digest);
@@ -603,7 +713,7 @@ pub fn parity_create(
 
 /// Verify a custody copy against its Reed-Solomon parity sidecar without mutating disk.
 pub fn parity_verify(config: &Config, plan_id: &str) -> Result<ParityReport> {
-    let (_catalog, volume_label, bundle_dir, bundle) =
+    let (_catalog, volume_label, _provenance, _manifest, bundle_dir, bundle) =
         custody_bundle_location(config, plan_id, false)?;
     let (layout, total_payload_bytes) = build_file_layout(&bundle_dir, &bundle);
     let sidecar_path = bundle_dir.join(PARITY_SIDECAR);
@@ -630,7 +740,7 @@ pub fn parity_verify(config: &Config, plan_id: &str) -> Result<ParityReport> {
                 .map_err(super::io)?;
             let offset =
                 stripe.saturating_mul(stripe_span) + (s as u64) * (header.shard_bytes as u64);
-            read_logical_range(&layout, offset, &mut shard_buf)?;
+            read_logical_range(&bundle_dir, &layout, offset, &mut shard_buf)?;
             if Sha256::digest(&shard_buf).as_slice() != expected_digest {
                 stripe_damaged += 1;
                 damaged_shards += 1;
@@ -672,7 +782,7 @@ pub fn parity_verify(config: &Config, plan_id: &str) -> Result<ParityReport> {
 /// the repaired bundle against `modelprepper-bundle.json` SHA-256 and SHA-512.
 pub fn parity_repair(config: &Config, plan_id: &str) -> Result<ParityRepairReport> {
     let now = unix_now()?;
-    let (catalog, volume_label, bundle_dir, bundle) =
+    let (catalog, volume_label, provenance, manifest, bundle_dir, bundle) =
         custody_bundle_location(config, plan_id, true)?;
     let (layout, total_payload_bytes) = build_file_layout(&bundle_dir, &bundle);
     let sidecar_path = bundle_dir.join(PARITY_SIDECAR);
@@ -706,7 +816,7 @@ pub fn parity_repair(config: &Config, plan_id: &str) -> Result<ParityRepairRepor
                 .map_err(super::io)?;
             let offset = stripe.saturating_mul(stripe_span) + (s as u64) * (shard_bytes as u64);
             let mut buf = vec![0u8; shard_bytes];
-            read_logical_range(&layout, offset, &mut buf)?;
+            read_logical_range(&bundle_dir, &layout, offset, &mut buf)?;
             if Sha256::digest(&buf).as_slice() == expected_digest {
                 surviving_data.push((s, buf));
             } else {
@@ -746,49 +856,134 @@ pub fn parity_repair(config: &Config, plan_id: &str) -> Result<ParityRepairRepor
             repaired_shards += 1;
         }
     }
+    repairs.sort_by_key(|(rs, _, _)| *rs);
 
-    // Phase 2: rewrite only affected files atomically.
+    // Phase 2: stream reconstruction of only affected files, verifying SHA-256 and
+    // recorded SHA-512 before renaming over the live custody file.
     let mut repaired_files = Vec::new();
+    let mut chunk_buf = vec![0u8; 64 * 1024];
     for file in &layout {
         let f_end = file.start.saturating_add(file.size);
-        let touches_file = repairs
+        let file_repairs: Vec<(u64, u64, &[u8])> = repairs
             .iter()
-            .any(|(rs, re, _)| *rs < f_end && *re > file.start);
-        if !touches_file {
+            .filter_map(|(rs, re, buf)| {
+                if *rs >= f_end || *re <= file.start {
+                    return None;
+                }
+                let ov_start = (*rs).max(file.start);
+                let ov_end = (*re).min(f_end);
+                let src_off = (ov_start - *rs) as usize;
+                let len = (ov_end - ov_start) as usize;
+                Some((
+                    ov_start - file.start,
+                    ov_end - file.start,
+                    &buf[src_off..src_off + len],
+                ))
+            })
+            .collect();
+        if file_repairs.is_empty() {
             continue;
         }
-        let mut contents = vec![0u8; file.size as usize];
-        if let Ok(mut existing) = File::open(&file.full_path) {
-            let _ = existing.read(&mut contents);
-        }
-        for (rs, re, buf) in &repairs {
-            if *rs >= f_end || *re <= file.start {
-                continue;
-            }
-            let ov_start = (*rs).max(file.start);
-            let ov_end = (*re).min(f_end);
-            let dst_off = (ov_start - file.start) as usize;
-            let src_off = (ov_start - *rs) as usize;
-            let len = (ov_end - ov_start) as usize;
-            contents[dst_off..dst_off + len].copy_from_slice(&buf[src_off..src_off + len]);
+        let expected_file = bundle
+            .files
+            .iter()
+            .find(|f| f.path == file.path)
+            .ok_or_else(|| {
+                Error::new("parity_unrecoverable", "repaired file missing from bundle")
+            })?;
+        let existing_meta = verify::metadata_nofollow(&bundle_dir, &file.path)?;
+        if let Some(meta) = &existing_meta
+            && !meta.is_file()
+        {
+            return Err(Error::new(
+                "unsafe_vault_path",
+                format!("{} is not a regular file", file.path),
+            ));
         }
         if let Some(parent) = file.full_path.parent() {
-            fs::create_dir_all(parent).map_err(super::io)?;
-            adoption::sync_dir(parent)?;
+            super::create_dir_all_synced(&bundle_dir, parent)?;
         }
         let partial = adoption::partial_path(&file.full_path);
         check_path(&partial)?;
-        if partial.exists() {
+        reject_symlink_or_non_file(&file.full_path)?;
+        if reject_symlink_or_non_file(&partial)?.is_some() {
             fs::remove_file(&partial).map_err(super::io)?;
         }
+        let mut existing = if existing_meta.is_some() {
+            Some(File::open(&file.full_path).map_err(super::io)?)
+        } else {
+            None
+        };
         let mut out = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&partial)
             .map_err(super::io)?;
-        out.write_all(&contents).map_err(super::io)?;
-        out.sync_all().map_err(super::io)?;
+
+        let write_result: Result<(String, String)> = (|| {
+            let mut h256 = Sha256::new();
+            let mut h512 = Sha512::new();
+            let mut pos = 0u64;
+            let mut r_idx = 0usize;
+            while pos < file.size {
+                let want = (file.size - pos).min(chunk_buf.len() as u64) as usize;
+                let chunk = &mut chunk_buf[..want];
+                if let Some(fh) = existing.as_mut() {
+                    let read_n = read_full_or_eof(fh, chunk).map_err(super::io)?;
+                    if read_n < want {
+                        chunk[read_n..].fill(0);
+                    }
+                } else {
+                    chunk.fill(0);
+                }
+                let chunk_end = pos + want as u64;
+                while r_idx < file_repairs.len() && file_repairs[r_idx].1 <= pos {
+                    r_idx += 1;
+                }
+                let mut scan = r_idx;
+                while scan < file_repairs.len() && file_repairs[scan].0 < chunk_end {
+                    let (rs, re, bytes) = file_repairs[scan];
+                    let ov_start = rs.max(pos);
+                    let ov_end = re.min(chunk_end);
+                    let dst_off = (ov_start - pos) as usize;
+                    let src_off = (ov_start - rs) as usize;
+                    let len = (ov_end - ov_start) as usize;
+                    chunk[dst_off..dst_off + len].copy_from_slice(&bytes[src_off..src_off + len]);
+                    scan += 1;
+                }
+                out.write_all(chunk).map_err(super::io)?;
+                h256.update(&*chunk);
+                h512.update(&*chunk);
+                pos = chunk_end;
+            }
+            out.flush().map_err(super::io)?;
+            out.sync_all().map_err(super::io)?;
+            Ok((hex(&h256.finalize()), hex(&h512.finalize())))
+        })();
         drop(out);
+        drop(existing);
+        let (actual_256, actual_512) = match write_result {
+            Ok(digests) => digests,
+            Err(err) => {
+                let _ = fs::remove_file(&partial);
+                return Err(err);
+            }
+        };
+        if actual_256 != expected_file.sha256
+            || expected_file
+                .sha512
+                .as_deref()
+                .is_some_and(|exp| actual_512 != exp)
+        {
+            let _ = fs::remove_file(&partial);
+            return Err(Error::new(
+                "parity_unrecoverable",
+                format!(
+                    "reconstructed {} failed manifest hash verification; original file left untouched",
+                    file.path
+                ),
+            ));
+        }
         fs::rename(&partial, &file.full_path).map_err(super::io)?;
         if let Some(parent) = file.full_path.parent() {
             adoption::sync_dir(parent)?;
@@ -796,11 +991,15 @@ pub fn parity_repair(config: &Config, plan_id: &str) -> Result<ParityRepairRepor
         repaired_files.push(file.path.clone());
     }
 
-    let verified_bytes = verify_copy_dir(
+    let verified_bytes = verify_copy_dir_with_manifest(
         &bundle_dir,
         plan_id,
         &bundle.repo_id,
         &bundle.resolved_revision,
+        "custody",
+        &provenance,
+        Some(&manifest),
+        true,
     )?;
     record_verification(
         &catalog,
@@ -1094,12 +1293,222 @@ mod tests {
             size: 100,
         }];
         let mut buf = vec![1u8; 64];
-        read_logical_range(&layout, 0, &mut buf).unwrap();
+        read_logical_range(&root, &layout, 0, &mut buf).unwrap();
         assert!(buf.iter().all(|&b| b == 0));
 
         // Swap matrix is its own inverse and exercises the pivot-swap branch.
         let swap_mat = vec![vec![0u8, 1u8], vec![1u8, 0u8]];
         let inv = invert_matrix(2, swap_mat.clone()).unwrap();
         assert_eq!(inv, swap_mat);
+
+        // Bundles > 64 GiB scale shard size above 65_536 while staying within MAX_TOTAL_SHARDS.
+        let (big_k, _big_m, big_shard) = choose_params(100 * 1024 * 1024 * 1024, 10);
+        assert!(big_shard > DEFAULT_MAX_SHARD_BYTES);
+        assert!(
+            (100_u64 * 1024 * 1024 * 1024).div_ceil((big_shard as u64) * u64::from(big_k))
+                * u64::from(big_k)
+                <= MAX_TOTAL_SHARDS
+        );
+
+        // Tampered stripe_count (valid trailer, valid total_payload_bytes) is rejected.
+        let bad_stripes = ParityHeader {
+            plan_id: "a".repeat(64),
+            k: 4,
+            m: 2,
+            shard_bytes: 256,
+            stripe_count: 1,
+            total_payload_bytes: 4096,
+        };
+        let bad_len = sidecar_expected_len(4, 2, 256, 1).unwrap() as usize;
+        let mut bad_sc = vec![0u8; bad_len];
+        bad_sc[..HEADER_LEN].copy_from_slice(&encode_header(&bad_stripes));
+        let bad_digest = Sha256::digest(&bad_sc[..bad_len - DIGEST_LEN]);
+        bad_sc[bad_len - DIGEST_LEN..].copy_from_slice(&bad_digest);
+        let bad_sc_path = root.join("bad-stripes.bin");
+        fs::write(&bad_sc_path, &bad_sc).unwrap();
+        assert_eq!(
+            load_and_verify_sidecar(&bad_sc_path, &"a".repeat(64), 4096)
+                .unwrap_err()
+                .code,
+            "parity_corrupted"
+        );
+    }
+
+    #[test]
+    fn parity_repair_streams_multichunk_and_rejects_symlinks_and_bad_relative_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let primary = root.join("primary");
+        let mut config = Config::default_for(root.join("catalog"), primary.clone());
+        config.storage.min_free_bytes = 1024;
+        crate::vault::initialize(&config).unwrap();
+
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        let large_payload: Vec<u8> = (0..(200 * 1024)).map(|i| (i * 37 % 251) as u8).collect();
+        fs::write(src.join("big.bin"), &large_payload).unwrap();
+        let imported = crate::vault::import_baseline(
+            &config,
+            &src,
+            "example/big",
+            "0123456789abcdef0123456789abcdef01234567",
+            "primary",
+        )
+        .unwrap();
+        parity_create(&config, &imported.plan_id, 20).unwrap();
+
+        let big_path = imported.path.join("big.bin");
+        let mut damaged = large_payload.clone();
+        damaged[100_000] ^= 0xFF;
+        fs::write(&big_path, &damaged).unwrap();
+        let repaired = parity_repair(&config, &imported.plan_id).unwrap();
+        assert_eq!(repaired.status, "repaired");
+        assert_eq!(fs::read(&big_path).unwrap(), large_payload);
+
+        #[cfg(unix)]
+        {
+            let target = root.join("outside.bin");
+            fs::write(&target, &large_payload).unwrap();
+            fs::remove_file(&big_path).unwrap();
+            std::os::unix::fs::symlink(&target, &big_path).unwrap();
+            assert_eq!(
+                parity_verify(&config, &imported.plan_id).unwrap_err().code,
+                "unsafe_path"
+            );
+            assert_eq!(
+                parity_repair(&config, &imported.plan_id).unwrap_err().code,
+                "unsafe_path"
+            );
+        }
+
+        let catalog = open_catalog(&config, false).unwrap();
+        catalog
+            .db
+            .execute(
+                "UPDATE custody SET relative_dir = '../../outside' WHERE plan_id = ?1",
+                [&imported.plan_id],
+            )
+            .unwrap();
+        drop(catalog);
+        assert_eq!(
+            parity_verify(&config, &imported.plan_id).unwrap_err().code,
+            "unsafe_vault_path"
+        );
+
+        // reject_symlink_or_non_file rejects directories and parity_create refuses dir at tmp/sidecar.
+        let dir_target = root.join("not-a-file");
+        fs::create_dir_all(&dir_target).unwrap();
+        assert_eq!(
+            reject_symlink_or_non_file(&dir_target).unwrap_err().code,
+            "unsafe_vault_path"
+        );
+        let dir2 = tempfile::tempdir().unwrap();
+        let root2 = fs::canonicalize(dir2.path()).unwrap();
+        let mut cfg2 = Config::default_for(root2.join("catalog"), root2.join("primary"));
+        cfg2.storage.min_free_bytes = 1024;
+        crate::vault::initialize(&cfg2).unwrap();
+        let src2 = root2.join("src");
+        fs::create_dir_all(&src2).unwrap();
+        fs::write(src2.join("a.bin"), vec![7u8; 4096]).unwrap();
+        let imp2 = crate::vault::import_baseline(
+            &cfg2,
+            &src2,
+            "example/p2",
+            "0123456789abcdef0123456789abcdef01234567",
+            "primary",
+        )
+        .unwrap();
+        fs::create_dir_all(imp2.path.join(PARITY_TMP)).unwrap();
+        assert_eq!(
+            parity_create(&cfg2, &imp2.plan_id, 20).unwrap_err().code,
+            "unsafe_vault_path"
+        );
+        fs::remove_dir_all(imp2.path.join(PARITY_TMP)).unwrap();
+        fs::create_dir_all(imp2.path.join(PARITY_SIDECAR)).unwrap();
+        assert_eq!(
+            parity_create(&cfg2, &imp2.plan_id, 20).unwrap_err().code,
+            "unsafe_vault_path"
+        );
+        fs::remove_dir_all(imp2.path.join(PARITY_SIDECAR)).unwrap();
+        // Verify parity_repair refuses renaming when reconstructed bytes fail bundle manifest hash.
+        let created2 = parity_create(&cfg2, &imp2.plan_id, 20).unwrap();
+        let orig_bytes = fs::read(imp2.path.join("a.bin")).unwrap();
+        let mut bad_bytes = orig_bytes.clone();
+        bad_bytes[0] ^= 0xFF;
+        fs::write(imp2.path.join("a.bin"), &bad_bytes).unwrap();
+        let bp = imp2.path.join(seal::BUNDLE_NAME);
+        let mut bun: serde_json::Value = serde_json::from_slice(&fs::read(&bp).unwrap()).unwrap();
+        bun["files"][0]["sha256"] = serde_json::json!("0".repeat(64));
+        fs::write(&bp, serde_json::to_vec(&bun).unwrap()).unwrap();
+        assert!(created2.sidecar_path.is_file());
+        assert_eq!(
+            parity_repair(&cfg2, &imp2.plan_id).unwrap_err().code,
+            "parity_unrecoverable"
+        );
+        // Original file was left untouched because verification failed before rename.
+        assert_eq!(fs::read(imp2.path.join("a.bin")).unwrap(), bad_bytes);
+
+        // Additional header parameter guards and zero-payload check.
+        assert_eq!(
+            load_and_verify_sidecar(&created2.sidecar_path, &imp2.plan_id, 0)
+                .unwrap_err()
+                .code,
+            "parity_corrupted"
+        );
+        let good_hdr = ParityHeader {
+            plan_id: "a".repeat(64),
+            k: 4,
+            m: 2,
+            shard_bytes: 256,
+            stripe_count: 1,
+            total_payload_bytes: 512,
+        };
+        let mut h_k17 = encode_header(&good_hdr);
+        h_k17[76] = 17;
+        assert_eq!(decode_header(&h_k17).unwrap_err().code, "parity_corrupted");
+        let mut h_s128 = encode_header(&good_hdr);
+        h_s128[78..82].copy_from_slice(&128_u32.to_le_bytes());
+        assert_eq!(decode_header(&h_s128).unwrap_err().code, "parity_corrupted");
+        let mut h_zero = encode_header(&good_hdr);
+        h_zero[82..90].copy_from_slice(&0_u64.to_le_bytes());
+        assert_eq!(decode_header(&h_zero).unwrap_err().code, "parity_corrupted");
+        let mut h_many = encode_header(&good_hdr);
+        h_many[82..90].copy_from_slice(&MAX_TOTAL_SHARDS.to_le_bytes());
+        assert_eq!(decode_header(&h_many).unwrap_err().code, "parity_corrupted");
+
+        // Complete deletion and truncation of a single-shard-recoverable payload repair cleanly.
+        let small_dir = tempfile::tempdir().unwrap();
+        let sr = fs::canonicalize(small_dir.path()).unwrap();
+        let mut scfg = Config::default_for(sr.join("catalog"), sr.join("primary"));
+        scfg.storage.min_free_bytes = 1024;
+        crate::vault::initialize(&scfg).unwrap();
+        let ssrc = sr.join("src");
+        fs::create_dir_all(&ssrc).unwrap();
+        let pa: Vec<u8> = (0..1024).map(|i| (i * 13 % 251) as u8).collect();
+        let pb = vec![0x42u8; 256];
+        fs::write(ssrc.join("a.bin"), &pa).unwrap();
+        fs::write(ssrc.join("b.bin"), &pb).unwrap();
+        let simp = crate::vault::import_baseline(
+            &scfg,
+            &ssrc,
+            "example/small",
+            "0123456789abcdef0123456789abcdef01234567",
+            "primary",
+        )
+        .unwrap();
+        parity_create(&scfg, &simp.plan_id, 50).unwrap();
+        let b_path = simp.path.join("b.bin");
+        fs::remove_file(&b_path).unwrap();
+        assert_eq!(
+            parity_repair(&scfg, &simp.plan_id).unwrap().status,
+            "repaired"
+        );
+        assert_eq!(fs::read(&b_path).unwrap(), pb);
+        fs::write(&b_path, &pb[..100]).unwrap();
+        assert_eq!(
+            parity_repair(&scfg, &simp.plan_id).unwrap().status,
+            "repaired"
+        );
+        assert_eq!(fs::read(&b_path).unwrap(), pb);
     }
 }

@@ -208,6 +208,34 @@ test('config, schema, and unknown failures do not become presence', () => {
   assert.equal(missing.view.failureKind, 'missing_config');
   assert.equal(missing.view.volumes.length, 0);
 
+  const cfgNotFound = finish(ready(), '', 1_100, 1, JSON.stringify({
+    schema_version: 1,
+    error: { code: 'config_not_found', message: 'config file does not exist' },
+  }));
+  assert.equal(cfgNotFound.view.chip, 'config');
+  assert.equal(cfgNotFound.view.failureKind, 'missing_config');
+
+  const uninit = finish(ready(), '', 1_100, 1, JSON.stringify({
+    schema_version: 1,
+    error: { code: 'vault_not_initialized', message: 'vault not initialized' },
+  }));
+  assert.equal(uninit.view.chip, 'blocked');
+  assert.equal(uninit.view.failureKind, 'blocked');
+
+  const overlap = finish(ready(), '', 1_100, 1, JSON.stringify({
+    schema_version: 1,
+    error: { code: 'overlapping_vault_paths', message: 'paths overlap' },
+  }));
+  assert.equal(overlap.view.chip, 'invalid');
+  assert.equal(overlap.view.failureKind, 'invalid_config');
+
+  const badFs = finish(ready(), '', 1_100, 1, JSON.stringify({
+    schema_version: 1,
+    error: { code: 'unsupported_catalog_filesystem', message: 'unsupported fs' },
+  }));
+  assert.equal(badFs.view.chip, 'invalid');
+  assert.equal(badFs.view.failureKind, 'invalid_config');
+
   const invalid = finish(ready(), '', 1_100, 1, fixture('invalid-config.json'));
   assert.equal(invalid.view.chip, 'invalid');
   assert.equal(invalid.view.failureKind, 'invalid_config');
@@ -266,7 +294,7 @@ test('an oversized status body is not parsed', () => {
   assert.equal(first.view.volumes.length, 0);
 });
 
-test('too many rows are malformed instead of a partial list', () => {
+test('too many volumes are malformed while extra preserved rows truncate cleanly', () => {
   const volume = {
     label: 'primary',
     volume_id: 'volume',
@@ -284,6 +312,43 @@ test('too many rows are malformed instead of a partial list', () => {
   const done = finish(ready(), JSON.stringify(tooMany), 1_100);
   assert.equal(done.view.failureKind, 'malformed');
   assert.equal(done.view.volumes.length, 0);
+
+  const manyPreserved = {
+    schema_version: 1,
+    state: 'ready',
+    vault_id: '8397c2c3aaaaaaaaaaaaaaaaaaaaaaaa',
+    volumes: [volume],
+    preserved: Array.from({ length: 70 }, (_, idx) => ({
+      repo_id: `org/model-${idx}`,
+      resolved_revision: '0123456789abcdef0123456789abcdef01234567',
+      provenance: 'local-baseline',
+      volume_label: 'primary',
+    })),
+  };
+  const ok = finish(ready(), JSON.stringify(manyPreserved), 1_200);
+  assert.equal(ok.view.chip, 'present');
+  assert.equal(ok.view.preserved.length, 64);
+
+  const bidi = {
+    schema_version: 1,
+    state: 'ready',
+    vault_id: '8397c2c3aaaaaaaaaaaaaaaaaaaaaaaa',
+    volumes: [{
+      label: 'primary\u202e\u2028fake\u0085label',
+      volume_id: 'volume',
+      path: '/vault/\u2066models\u2069',
+      state: 'mounted',
+      available_bytes: 1,
+    }],
+    preserved: [],
+  };
+  const sanitized = finish(ready(), JSON.stringify(bidi), 1_300);
+  assert.equal(sanitized.view.chip, 'present');
+  assert.equal(sanitized.view.volumes[0].label.includes('\u202e'), false);
+  assert.equal(sanitized.view.volumes[0].label.includes('\u2028'), false);
+  assert.equal(sanitized.view.volumes[0].label.includes('\u0085'), false);
+  assert.equal(sanitized.view.volumes[0].path.includes('\u2066'), false);
+  assert.equal(sanitized.view.volumes[0].path.includes('\u2069'), false);
 });
 
 test('a missing executable is not a disk failure', () => {

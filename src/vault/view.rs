@@ -2,14 +2,18 @@
 //! CoW reflink friendly on Btrfs/XFS with independent inodes). Never mutates the
 //! sealed custody bundle, never follows symlinks, and never executes a runtime.
 use super::{
-    adoption, check_path, db, identities, open_catalog, report, scrub::verify_copy_dir, seal,
+    adoption,
+    backup::canonical_managed_path,
+    check_path, db, identities, open_catalog, report,
+    scrub::{validated_bundle_dir, verify_copy_dir_with_manifest},
+    seal,
 };
 use crate::{Config, Error, Result, verify};
 use rusqlite::OptionalExtension;
 use serde::Serialize;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub const VIEW_MANIFEST: &str = "modelprepper-view.json";
 
@@ -51,6 +55,15 @@ pub fn export_view(config: &Config, plan_id: &str, output_dir: &Path) -> Result<
             "use an absolute path for --output",
         ));
     }
+    if output_dir
+        .components()
+        .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+    {
+        return Err(Error::new(
+            "unsafe_path",
+            "view export path must not contain '.' or '..' components",
+        ));
+    }
     check_path(output_dir)?;
     if output_dir.exists() {
         return Err(Error::new(
@@ -58,22 +71,30 @@ pub fn export_view(config: &Config, plan_id: &str, output_dir: &Path) -> Result<
             "view export destination already exists; choose a new directory",
         ));
     }
+    let candidate = canonical_managed_path(output_dir)?;
     for managed in std::iter::once(&config.catalog_path)
+        .chain(std::iter::once(&config.stage_dir()))
         .chain(config.volumes.iter().map(|v| &v.path))
-        .chain(config.transfer.stage_path.iter())
     {
-        if crate::config::paths_overlap(output_dir, managed) {
+        if crate::config::paths_overlap(&candidate, &canonical_managed_path(managed)?) {
             return Err(Error::new(
                 "overlapping_vault_paths",
                 "view export destination must be outside the catalog, staging folder, and vault volumes",
             ));
         }
     }
+    let output_parent = output_dir
+        .parent()
+        .ok_or_else(|| Error::new("unsafe_path", "choose a valid output directory"))?;
+    check_path(output_parent)?;
+    fs::create_dir_all(output_parent).map_err(super::io)?;
+    check_path(output_parent)?;
 
     let catalog = open_catalog(config, false)?;
     let owner = identities(&catalog, config)?;
     let status = report(&catalog, config)?;
-    let (volume_label, repo_id, revision, relative_dir, provenance): (
+    let (volume_label, repo_id, revision, relative_dir, provenance, manifest): (
+        String,
         String,
         String,
         String,
@@ -82,10 +103,19 @@ pub fn export_view(config: &Config, plan_id: &str, output_dir: &Path) -> Result<
     ) = catalog
         .db
         .query_row(
-            "SELECT volume_label, repo_id, resolved_revision, relative_dir, provenance
+            "SELECT volume_label, repo_id, resolved_revision, relative_dir, provenance, manifest
              FROM custody WHERE plan_id = ?1",
             [plan_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()
         .map_err(db)?
@@ -97,18 +127,47 @@ pub fn export_view(config: &Config, plan_id: &str, output_dir: &Path) -> Result<
         .find(|v| v.label == volume_label && v.state == "mounted")
         .ok_or_else(|| Error::new("volume_unavailable", "custody volume is not mounted"))?;
     vol.require_identity(&owner.vault_id)?;
-    let source_dir = vol.path.join(&relative_dir);
-    verify_copy_dir(&source_dir, plan_id, &repo_id, &revision)?;
+    let source_dir = validated_bundle_dir(&vol.path, &repo_id, &revision, &relative_dir)?;
+    verify_copy_dir_with_manifest(
+        &source_dir,
+        plan_id,
+        &repo_id,
+        &revision,
+        "custody",
+        &provenance,
+        Some(&manifest),
+        true,
+    )?;
     let bundle = seal::read_published_bundle(&source_dir.join(seal::BUNDLE_NAME))?;
+    if bundle
+        .files
+        .iter()
+        .any(|f| f.path.eq_ignore_ascii_case(VIEW_MANIFEST))
+    {
+        return Err(Error::new(
+            "destination_conflict",
+            "bundle payload conflicts with modelprepper-view.json",
+        ));
+    }
 
-    fs::create_dir_all(output_dir).map_err(super::io)?;
+    let stage_temp = tempfile::Builder::new()
+        .prefix(".modelprepper-view-")
+        .tempdir_in(output_parent)
+        .map_err(super::io)?;
+    let stage_root = stage_temp.path().to_path_buf();
     let mut logical_bytes = 0u64;
     let mut allocated_sum: Option<u64> = Some(0);
     let mut file_names = Vec::with_capacity(bundle.files.len());
     for file in &bundle.files {
-        verify::metadata_nofollow(&source_dir, &file.path)?;
+        let meta = verify::metadata_nofollow(&source_dir, &file.path)?;
+        if !matches!(meta, Some(m) if m.is_file()) {
+            return Err(Error::new(
+                "unsafe_vault_path",
+                format!("{} is not a regular file", file.path),
+            ));
+        }
         let src = verify::local_path(&source_dir, &file.path);
-        let dst = verify::local_path(output_dir, &file.path);
+        let dst = verify::local_path(&stage_root, &file.path);
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent).map_err(super::io)?;
         }
@@ -128,7 +187,7 @@ pub fn export_view(config: &Config, plan_id: &str, output_dir: &Path) -> Result<
         output.sync_all().map_err(super::io)?;
         let mut perms = output.metadata().map_err(super::io)?.permissions();
         perms.set_readonly(true);
-        let _ = output.set_permissions(perms);
+        output.set_permissions(perms).map_err(super::io)?;
         drop(output);
         logical_bytes = logical_bytes.saturating_add(copied);
         #[cfg(unix)]
@@ -162,11 +221,24 @@ pub fn export_view(config: &Config, plan_id: &str, output_dir: &Path) -> Result<
     let mut mf = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(output_dir.join(VIEW_MANIFEST))
+        .open(stage_root.join(VIEW_MANIFEST))
         .map_err(super::io)?;
     mf.write_all(&manifest_bytes).map_err(super::io)?;
     mf.sync_all().map_err(super::io)?;
-    adoption::sync_dir(output_dir)?;
+    let mut mf_perms = mf.metadata().map_err(super::io)?.permissions();
+    mf_perms.set_readonly(true);
+    mf.set_permissions(mf_perms).map_err(super::io)?;
+    drop(mf);
+    adoption::sync_dir(&stage_root)?;
+    if output_dir.exists() {
+        return Err(Error::new(
+            "output_exists",
+            "view export destination already exists; choose a new directory",
+        ));
+    }
+    fs::rename(&stage_root, output_dir).map_err(super::io)?;
+    let _ = stage_temp.keep();
+    adoption::sync_dir(output_parent)?;
 
     Ok(ViewExport {
         schema_version: 1,
@@ -252,6 +324,24 @@ mod tests {
                 .unwrap_err()
                 .code,
             "plan_not_found"
+        );
+        let dot_view = dir.path().join("a").join("..").join("b");
+        assert!(
+            dot_view
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        );
+        assert_eq!(
+            export_view(&config, &imported.plan_id, &dot_view)
+                .unwrap_err()
+                .code,
+            "unsafe_path"
+        );
+        assert_eq!(
+            export_view(&config, &imported.plan_id, &config.stage_dir().join("view"))
+                .unwrap_err()
+                .code,
+            "overlapping_vault_paths"
         );
     }
 }

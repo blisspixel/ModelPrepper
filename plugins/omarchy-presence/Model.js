@@ -65,7 +65,16 @@ function sanitize(text) {
     var index
     for (index = 0; index < raw.length; index++) {
         var code = raw.charCodeAt(index)
-        out += (code < 32 || code === 127) ? " " : raw.charAt(index)
+        var isCtrl = code < 32
+            || (code >= 127 && code <= 159)
+            || code === 0x061C
+            || code === 0x200E
+            || code === 0x200F
+            || code === 0x2028
+            || code === 0x2029
+            || (code >= 0x202A && code <= 0x202E)
+            || (code >= 0x2066 && code <= 0x2069)
+        out += isCtrl ? " " : raw.charAt(index)
     }
     return out
 }
@@ -174,8 +183,12 @@ function classifyError(error) {
         ? clipMessage(error.message)
         : (code || "status failed")
     if (code === "writer_busy") return makeFailure("writer_busy", "busy", message, code)
-    if (code === "invalid_config" || code === "unsafe_vault_path" || code === "volume_configuration_changed") {
+    if (code === "vault_not_initialized") return makeFailure("blocked", "blocked", message, code)
+    if (code === "invalid_config" || code === "unsafe_vault_path" || code === "volume_configuration_changed" || code === "overlapping_vault_paths" || code === "unsupported_catalog_filesystem") {
         return makeFailure("invalid_config", "invalid", message, code)
+    }
+    if (code === "config_not_found") {
+        return makeFailure("missing_config", "config", message, code)
     }
     if (code === "input_read_failed") {
         if (isMissing(message)) return makeFailure("missing_config", "config", message, code)
@@ -234,8 +247,8 @@ function projectSnapshot(value) {
     if (vaultState === null || vaultId === null || !Array.isArray(value.volumes) || !Array.isArray(value.preserved)) {
         return { failure: makeFailure("malformed", "malformed", "status is missing vault, volumes, or custody rows", "") }
     }
-    if (value.volumes.length > MAX_VOLUMES || value.preserved.length > MAX_PRESERVED) {
-        return { failure: makeFailure("malformed", "malformed", "status listed more rows than the panel can show", "") }
+    if (value.volumes.length > MAX_VOLUMES) {
+        return { failure: makeFailure("malformed", "malformed", "status listed more volumes than the panel can show", "") }
     }
     var volumes = []
     var index
@@ -259,7 +272,9 @@ function projectSnapshot(value) {
         })
     }
     var preserved = []
-    for (index = 0; index < value.preserved.length; index++) {
+    var preservedTotal = value.preserved.length
+    var preservedLimit = preservedTotal > MAX_PRESERVED ? MAX_PRESERVED : preservedTotal
+    for (index = 0; index < preservedLimit; index++) {
         var row = value.preserved[index]
         if (!row || typeof row !== "object" || Array.isArray(row)) {
             return { failure: makeFailure("malformed", "malformed", "a custody row was not an object", "") }
@@ -286,7 +301,8 @@ function projectSnapshot(value) {
             vaultState: cleanState,
             vaultId: shortId(vaultId),
             volumes: volumes,
-            preserved: preserved
+            preserved: preserved,
+            preservedTotal: preservedTotal
         }
     }
 }

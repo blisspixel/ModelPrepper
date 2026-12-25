@@ -714,21 +714,29 @@ fn same_volume_donors(
 ) -> std::collections::BTreeMap<(u64, String), PathBuf> {
     let mut map = std::collections::BTreeMap::new();
     let Ok(mut stmt) = catalog.db.prepare(
-        "SELECT relative_dir, manifest FROM custody WHERE volume_label = ?1 ORDER BY plan_id",
+        "SELECT repo_id, resolved_revision, relative_dir, manifest FROM custody WHERE volume_label = ?1 ORDER BY plan_id",
     ) else {
         return map;
     };
     let Ok(rows) = stmt.query_map([volume_label], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
     }) else {
         return map;
     };
     for row in rows.flatten() {
-        let (rel, manifest) = row;
+        let (repo_id, revision, rel, manifest) = row;
+        let Ok(dir) = super::scrub::validated_bundle_dir(volume_path, &repo_id, &revision, &rel)
+        else {
+            continue;
+        };
         let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&manifest) else {
             continue;
         };
-        let dir = volume_path.join(rel);
         for entry in entries {
             let (Some(path), Some(size), Some(sha)) = (
                 entry.get("path").and_then(serde_json::Value::as_str),
@@ -737,8 +745,14 @@ fn same_volume_donors(
             ) else {
                 continue;
             };
-            map.entry((size, sha.to_owned()))
-                .or_insert_with(|| verify::local_path(&dir, path));
+            if crate::validation::validate_file_path(path).is_err() {
+                continue;
+            }
+            let donor = verify::local_path(&dir, path);
+            if super::check_path(&donor).is_err() {
+                continue;
+            }
+            map.entry((size, sha.to_owned())).or_insert(donor);
         }
     }
     map
@@ -751,6 +765,7 @@ fn copy_one_from_path(
     min_free_bytes: u64,
     progress: &mut dyn FnMut(&str, u64, u64),
 ) -> Result<()> {
+    super::check_path(donor_path)?;
     if matched_sha256(donor_path, file)?.is_none() {
         return Err(Error::new("hash_mismatch", "donor digest mismatch"));
     }
@@ -759,8 +774,27 @@ fn copy_one_from_path(
     if let Some(parent) = to.parent() {
         super::create_dir_all_synced(staging, parent)?;
     }
+    if let Ok(meta) = fs::symlink_metadata(&to) {
+        if super::is_link_or_reparse(&meta) || !meta.is_file() {
+            return Err(Error::new(
+                "unsafe_vault_path",
+                "staging target must not be a symlink, reparse point, or directory",
+            ));
+        }
+        if matched_sha256(&to, file)?.is_some() {
+            progress(&file.path, file.size_bytes, file.size_bytes);
+            return Ok(());
+        }
+    }
     let partial = partial_path(&to);
-    if partial.exists() {
+    super::check_path(&partial)?;
+    if let Ok(meta) = fs::symlink_metadata(&partial) {
+        if super::is_link_or_reparse(&meta) || !meta.is_file() {
+            return Err(Error::new(
+                "unsafe_vault_path",
+                "partial staging path must not be a symlink, reparse point, or directory",
+            ));
+        }
         fs::remove_file(&partial).map_err(io)?;
     }
     super::seal::reservation_fits(
@@ -774,19 +808,32 @@ fn copy_one_from_path(
         .create_new(true)
         .open(&partial)
         .map_err(io)?;
-    let copied = std::io::copy(
+    let copied = match std::io::copy(
         &mut input.take(file.size_bytes.saturating_add(1)),
         &mut output,
-    )
-    .map_err(io)?;
+    ) {
+        Ok(n) => n,
+        Err(e) => {
+            drop(output);
+            let _ = fs::remove_file(&partial);
+            return Err(io(e));
+        }
+    };
     if copied != file.size_bytes {
         drop(output);
         let _ = fs::remove_file(&partial);
         return Err(Error::new("size_mismatch", "donor size changed"));
     }
-    output.sync_all().map_err(io)?;
+    if let Err(e) = output.sync_all() {
+        drop(output);
+        let _ = fs::remove_file(&partial);
+        return Err(io(e));
+    }
     drop(output);
-    fs::rename(&partial, &to).map_err(io)?;
+    if let Err(e) = fs::rename(&partial, &to) {
+        let _ = fs::remove_file(&partial);
+        return Err(io(e));
+    }
     if let Some(parent) = to.parent() {
         sync_dir(parent)?;
     }

@@ -13,6 +13,7 @@ use std::{
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
 };
+use zeroize::Zeroizing;
 
 #[derive(Debug, Serialize)]
 pub struct CatalogBackup {
@@ -33,10 +34,11 @@ const ENC_SALT_LEN: usize = 16;
 const ENC_NONCE_LEN: usize = 12;
 const ENC_TAG_LEN: usize = 16;
 const PASSPHRASE_FILE_CAP: u64 = 4096;
+const MAX_ENCRYPTED_SNAPSHOT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Read a backup passphrase from either a regular non-symlink file or an environment variable.
 /// Never accepts passphrases directly on command-line arguments.
-pub fn read_passphrase(file: Option<&Path>, env_var: Option<&str>) -> Result<Vec<u8>> {
+pub fn read_passphrase(file: Option<&Path>, env_var: Option<&str>) -> Result<Zeroizing<Vec<u8>>> {
     if file.is_some() && env_var.is_some() {
         return Err(Error::new(
             "invalid_arguments",
@@ -53,13 +55,19 @@ pub fn read_passphrase(file: Option<&Path>, env_var: Option<&str>) -> Result<Vec
                 "passphrase file must be a regular file within 4 KiB",
             ));
         }
-        let mut bytes = Vec::new();
+        let mut bytes = Zeroizing::new(Vec::new());
         use std::io::Read;
         fs::File::open(path)
             .map_err(io)?
             .take(PASSPHRASE_FILE_CAP + 1)
             .read_to_end(&mut bytes)
             .map_err(io)?;
+        if bytes.len() as u64 > PASSPHRASE_FILE_CAP {
+            return Err(Error::new(
+                "invalid_passphrase",
+                "passphrase file exceeds 4 KiB limit",
+            ));
+        }
         bytes
     } else if let Some(name) = env_var {
         let value = std::env::var(name).map_err(|_| {
@@ -68,7 +76,7 @@ pub fn read_passphrase(file: Option<&Path>, env_var: Option<&str>) -> Result<Vec
                 format!("environment variable {name} is not set"),
             )
         })?;
-        value.into_bytes()
+        Zeroizing::new(value.into_bytes())
     } else {
         return Err(Error::new(
             "passphrase_required",
@@ -88,16 +96,20 @@ pub fn read_passphrase(file: Option<&Path>, env_var: Option<&str>) -> Result<Vec
     Ok(trimmed)
 }
 
-fn derive_backup_key(passphrase: &[u8], salt: &[u8], iterations: u32) -> Result<[u8; 32]> {
+fn derive_backup_key(
+    passphrase: &[u8],
+    salt: &[u8],
+    iterations: u32,
+) -> Result<Zeroizing<[u8; 32]>> {
     let iter = std::num::NonZeroU32::new(iterations)
         .ok_or_else(|| Error::new("invalid_snapshot", "invalid PBKDF2 iteration count"))?;
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     aws_lc_rs::pbkdf2::derive(
         aws_lc_rs::pbkdf2::PBKDF2_HMAC_SHA256,
         iter,
         salt,
         passphrase,
-        &mut key,
+        key.as_mut(),
     );
     Ok(key)
 }
@@ -121,17 +133,25 @@ fn encrypt_snapshot_bytes(plaintext: &[u8], passphrase: &[u8]) -> Result<Vec<u8>
     header[44..52].copy_from_slice(&(plaintext.len() as u64).to_le_bytes());
 
     let key_bytes = derive_backup_key(passphrase, &salt, ENC_ITERATIONS)?;
-    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key_bytes)
+    let unbound = UnboundKey::new(&CHACHA20_POLY1305, key_bytes.as_ref())
         .map_err(|_| Error::new("crypto_failed", "failed to initialize AEAD cipher"))?;
     let key = LessSafeKey::new(unbound);
     let mut in_out = Vec::with_capacity(plaintext.len() + ENC_TAG_LEN);
     in_out.extend_from_slice(plaintext);
-    key.seal_in_place_append_tag(
-        Nonce::assume_unique_for_key(nonce_bytes),
-        Aad::from(&header[..]),
-        &mut in_out,
-    )
-    .map_err(|_| Error::new("crypto_failed", "failed to encrypt catalog snapshot"))?;
+    if key
+        .seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce_bytes),
+            Aad::from(&header[..]),
+            &mut in_out,
+        )
+        .is_err()
+    {
+        zeroize::Zeroize::zeroize(&mut in_out);
+        return Err(Error::new(
+            "crypto_failed",
+            "failed to encrypt catalog snapshot",
+        ));
+    }
 
     let mut out = Vec::with_capacity(ENC_HEADER_LEN + in_out.len());
     out.extend_from_slice(&header);
@@ -139,7 +159,7 @@ fn encrypt_snapshot_bytes(plaintext: &[u8], passphrase: &[u8]) -> Result<Vec<u8>
     Ok(out)
 }
 
-fn decrypt_snapshot_bytes(envelope: &[u8], passphrase: &[u8]) -> Result<Vec<u8>> {
+fn decrypt_snapshot_bytes(envelope: &[u8], passphrase: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
     if envelope.len() < ENC_HEADER_LEN + ENC_TAG_LEN || &envelope[0..8] != ENC_MAGIC {
         return Err(Error::new(
@@ -166,11 +186,11 @@ fn decrypt_snapshot_bytes(envelope: &[u8], passphrase: &[u8]) -> Result<Vec<u8>>
         ));
     }
     let key_bytes = derive_backup_key(passphrase, salt, iterations)?;
-    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key_bytes)
+    let unbound = UnboundKey::new(&CHACHA20_POLY1305, key_bytes.as_ref())
         .map_err(|_| Error::new("crypto_failed", "failed to initialize AEAD cipher"))?;
     let key = LessSafeKey::new(unbound);
-    let mut buf = envelope[ENC_HEADER_LEN..].to_vec();
-    let plain = key
+    let mut buf = Zeroizing::new(envelope[ENC_HEADER_LEN..].to_vec());
+    let plain_len = key
         .open_in_place(
             Nonce::assume_unique_for_key(nonce_bytes),
             Aad::from(header),
@@ -181,8 +201,10 @@ fn decrypt_snapshot_bytes(envelope: &[u8], passphrase: &[u8]) -> Result<Vec<u8>>
                 "decryption_failed",
                 "could not decrypt catalog snapshot; check passphrase and file integrity",
             )
-        })?;
-    Ok(plain.to_vec())
+        })?
+        .len();
+    buf.truncate(plain_len);
+    Ok(buf)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -264,10 +286,17 @@ pub fn backup_catalog_with_options(
     }
     require_unused(&output)?;
     filesystem::admit(&directory, filesystem::Purpose::Catalog)?;
-    // SQLite may create sidecars. Keep all intermediate files together and private.
+    // SQLite may create sidecars. For encrypted backups, stage the plaintext snapshot
+    // inside the private catalog directory so unencrypted pages never touch external media.
+    let encrypted = passphrase.is_some();
+    let stage_parent = if encrypted {
+        config.catalog_path.as_path()
+    } else {
+        directory.as_path()
+    };
     let work = tempfile::Builder::new()
         .prefix(".modelprepper-backup-")
-        .tempdir_in(&directory)
+        .tempdir_in(stage_parent)
         .map_err(io)?;
     let temporary = tempfile::NamedTempFile::new_in(work.path()).map_err(io)?;
     let mut snapshot =
@@ -300,12 +329,18 @@ pub fn backup_catalog_with_options(
     }
     snapshot.close().map_err(|(_, e)| db(e))?;
     temporary.as_file().sync_all().map_err(io)?;
-    let encrypted = passphrase.is_some();
-    let (final_temp, size_bytes, sha256) = if let Some(pass) = passphrase {
+    let (out_work, final_temp, size_bytes, sha256) = if let Some(pass) = passphrase {
         use std::io::Write;
-        let plaintext = fs::read(temporary.path()).map_err(io)?;
+        let plaintext = Zeroizing::new(fs::read(temporary.path()).map_err(io)?);
         let ciphertext = encrypt_snapshot_bytes(&plaintext, pass)?;
-        let mut enc_temp = tempfile::NamedTempFile::new_in(work.path()).map_err(io)?;
+        drop(plaintext);
+        drop(temporary);
+        drop(work);
+        let enc_work = tempfile::Builder::new()
+            .prefix(".modelprepper-backup-")
+            .tempdir_in(&directory)
+            .map_err(io)?;
+        let mut enc_temp = tempfile::NamedTempFile::new_in(enc_work.path()).map_err(io)?;
         enc_temp.write_all(&ciphertext).map_err(io)?;
         enc_temp.as_file().sync_all().map_err(io)?;
         let len = ciphertext.len() as u64;
@@ -315,7 +350,7 @@ pub fn backup_catalog_with_options(
             crate::inventory::HashAlgorithm::Sha256,
             |_| {},
         )?;
-        (enc_temp, len, hash.sha256)
+        (enc_work, enc_temp, len, hash.sha256)
     } else {
         let len = temporary.as_file().metadata().map_err(io)?.len();
         let hash = hash_exact(
@@ -324,7 +359,7 @@ pub fn backup_catalog_with_options(
             crate::inventory::HashAlgorithm::Sha256,
             |_| {},
         )?;
-        (temporary, len, hash.sha256)
+        (work, temporary, len, hash.sha256)
     };
     require_unused(&output)?;
     final_temp.persist_noclobber(&output).map_err(|e| {
@@ -334,6 +369,7 @@ pub fn backup_catalog_with_options(
             io(e.error)
         }
     })?;
+    drop(out_work);
     sync_directory(&directory)?;
     Ok(CatalogBackup {
         schema_version: 1,
@@ -391,6 +427,16 @@ pub fn restore_catalog_snapshot_with_options(
     expected_sha256: Option<&str>,
     passphrase: Option<&[u8]>,
     mut progress: impl FnMut(u64, u64),
+) -> Result<CatalogRestore> {
+    restore_catalog_snapshot_inner(config, snapshot, expected_sha256, passphrase, &mut progress)
+}
+
+fn restore_catalog_snapshot_inner(
+    config: &Config,
+    snapshot: &Path,
+    expected_sha256: Option<&str>,
+    passphrase: Option<&[u8]>,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> Result<CatalogRestore> {
     config.validate()?;
     super::validate_locations(config)?;
@@ -453,115 +499,170 @@ pub fn restore_catalog_snapshot_with_options(
         Err(error) => return Err(io(error)),
     };
     if !catalog_dir_exists {
-        let pre_dir = tempfile::Builder::new()
-            .prefix(".modelprepper-restore-")
-            .tempdir()
-            .map_err(io)?;
-        let (_pre_staged, _pre_bytes, _pre_hash) = stage_and_validate_snapshot(
-            &canonical_snapshot,
-            pre_dir.path(),
-            config,
-            expected_sha256,
-            passphrase,
-            &mut progress,
-        )?;
         fs::create_dir_all(&config.catalog_path).map_err(io)?;
         sync_directory(&config.catalog_path)?;
     }
 
-    let lock_path = config.catalog_path.join("writer.lock");
-    check_path(&lock_path)?;
-    let lock_file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(io)?;
-    let _writer = WriterLock::acquire(lock_file)
-        .map_err(|_| Error::new("writer_busy", "another process owns the vault writer lock"))?;
-    check_path(&config.catalog_path)?;
-    require_no_catalog(&database)?;
-    super::only_entries(&config.catalog_path, &["writer.lock"])?;
-
-    let work = tempfile::Builder::new()
-        .prefix(".modelprepper-restore-")
-        .tempdir_in(&config.catalog_path)
-        .map_err(io)?;
-    let mut noop_progress = |_, _| {};
-    let progress_cb: &mut dyn FnMut(u64, u64) = if catalog_dir_exists {
-        &mut progress
-    } else {
-        &mut noop_progress
-    };
-    let (staged, size_bytes, hash_sha256) = stage_and_validate_snapshot(
-        &canonical_snapshot,
-        work.path(),
-        config,
-        expected_sha256,
-        passphrase,
-        progress_cb,
-    )?;
-
-    staged.persist_noclobber(&database).map_err(|e| {
-        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
-            Error::new(
-                "catalog_exists",
-                "catalog restoration is only for a missing database",
-            )
-        } else {
-            io(e.error)
+    let cleanup_created_dir = |created: bool| {
+        if created {
+            let _ = fs::remove_file(config.catalog_path.join("writer.lock"));
+            let _ = fs::remove_dir(&config.catalog_path);
         }
-    })?;
-    drop(work);
-    sync_directory(&config.catalog_path)?;
-
-    // Keep the writer lock held through validation, schema migration, and pending registration.
-    let connection =
-        Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(db)?;
-    super::harden_sqlite(&connection)?;
-    let version: u32 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(db)?;
-    if !matches!(version, 1..=12) {
-        return Err(Error::new(
-            "unsupported_catalog_schema",
-            "catalog schema is not supported",
-        ));
-    }
-    connection
-        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
-        .map_err(db)?;
-    super::migrate_catalog_schema(&connection, version)?;
-    let catalog = super::Catalog {
-        db: connection,
-        _writer,
     };
-    super::register::finish_pending(&catalog, config)?;
-    let ownership = identities(&catalog, config)?;
-    let custody_count: i64 = catalog
-        .db
-        .query_row("SELECT COUNT(*) FROM custody", [], |r| r.get(0))
-        .map_err(db)?;
-    let replica_count: i64 = catalog
-        .db
-        .query_row("SELECT COUNT(*) FROM replicas", [], |r| r.get(0))
-        .map_err(db)?;
-    Ok(CatalogRestore {
-        schema_version: 1,
-        vault_id: ownership.vault_id,
-        snapshot: canonical_snapshot,
-        catalog_path: config.catalog_path.clone(),
-        size_bytes,
-        sha256: hash_sha256,
-        custody_count: u64::try_from(custody_count).unwrap_or(0),
-        replica_count: u64::try_from(replica_count).unwrap_or(0),
-        network_contact: false,
-        transfer_authorized: false,
-    })
+
+    let result = (|| -> Result<CatalogRestore> {
+        let lock_path = config.catalog_path.join("writer.lock");
+        check_path(&lock_path)?;
+        let lock_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(io)?;
+        let _writer = WriterLock::acquire(lock_file)
+            .map_err(|_| Error::new("writer_busy", "another process owns the vault writer lock"))?;
+        check_path(&config.catalog_path)?;
+        require_no_catalog(&database)?;
+        super::only_entries(&config.catalog_path, &["writer.lock"])?;
+
+        // Stage, decrypt, validate, and migrate strictly inside the private catalog directory
+        // before publishing catalog.sqlite3 atomically.
+        let work = tempfile::Builder::new()
+            .prefix(".modelprepper-restore-")
+            .tempdir_in(&config.catalog_path)
+            .map_err(io)?;
+        let (staged, size_bytes, hash_sha256) = stage_and_validate_snapshot(
+            &canonical_snapshot,
+            work.path(),
+            config,
+            expected_sha256,
+            passphrase,
+            &mut *progress,
+        )?;
+        let (custody_count, replica_count) = {
+            let staged_conn =
+                Connection::open_with_flags(staged.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)
+                    .map_err(db)?;
+            super::harden_sqlite(&staged_conn)?;
+            let version: u32 = staged_conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(db)?;
+            if !matches!(version, 1..=12) {
+                return Err(Error::new(
+                    "unsupported_catalog_schema",
+                    "catalog schema is not supported",
+                ));
+            }
+            staged_conn
+                .execute_batch(
+                    "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+                )
+                .map_err(db)?;
+            super::migrate_catalog_schema(&staged_conn, version)?;
+            let custody_rows: Vec<(String, String, String)> = {
+                let mut stmt = staged_conn
+                    .prepare("SELECT repo_id, resolved_revision, relative_dir FROM custody")
+                    .map_err(|_| {
+                        Error::new("invalid_snapshot", "snapshot is missing custody table")
+                    })?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(db)?
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(db)?
+            };
+            for (repo_id, revision, rel) in &custody_rows {
+                if !super::adoption::valid_relative_dir(repo_id, revision, rel)
+                    || !super::restore::safe_relative(rel)
+                {
+                    return Err(Error::new(
+                        "invalid_snapshot",
+                        "snapshot contains an invalid custody relative_dir",
+                    ));
+                }
+            }
+            let replica_rows: Vec<(String, String, String)> = {
+                let mut stmt = staged_conn
+                    .prepare(
+                        "SELECT c.repo_id, c.resolved_revision, r.relative_dir
+                         FROM replicas r JOIN custody c ON c.plan_id = r.plan_id",
+                    )
+                    .map_err(|_| {
+                        Error::new("invalid_snapshot", "snapshot is missing replicas table")
+                    })?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(db)?
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(db)?
+            };
+            for (repo_id, revision, rel) in &replica_rows {
+                if !super::adoption::valid_relative_dir(repo_id, revision, rel)
+                    || !super::restore::safe_relative(rel)
+                {
+                    return Err(Error::new(
+                        "invalid_snapshot",
+                        "snapshot contains an invalid replica relative_dir",
+                    ));
+                }
+            }
+            let total_replicas: i64 = staged_conn
+                .query_row("SELECT COUNT(*) FROM replicas", [], |r| r.get(0))
+                .map_err(db)?;
+            staged_conn.close().map_err(|(_, e)| db(e))?;
+            staged.as_file().sync_all().map_err(io)?;
+            (
+                custody_rows.len() as u64,
+                u64::try_from(total_replicas).unwrap_or(0),
+            )
+        };
+
+        staged.persist_noclobber(&database).map_err(|e| {
+            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+                Error::new(
+                    "catalog_exists",
+                    "catalog restoration is only for a missing database",
+                )
+            } else {
+                io(e.error)
+            }
+        })?;
+        drop(work);
+        sync_directory(&config.catalog_path)?;
+
+        let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(db)?;
+        super::harden_sqlite(&connection)?;
+        connection
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+            )
+            .map_err(db)?;
+        let catalog = super::Catalog {
+            db: connection,
+            _writer,
+        };
+        super::register::finish_pending(&catalog, config)?;
+        let ownership = identities(&catalog, config)?;
+        Ok(CatalogRestore {
+            schema_version: 1,
+            vault_id: ownership.vault_id,
+            snapshot: canonical_snapshot,
+            catalog_path: config.catalog_path.clone(),
+            size_bytes,
+            sha256: hash_sha256,
+            custody_count,
+            replica_count,
+            network_contact: false,
+            transfer_authorized: false,
+        })
+    })();
+    if result.is_err() && !database.exists() {
+        cleanup_created_dir(!catalog_dir_exists);
+    }
+    result
 }
 
-fn canonical_managed_path(path: &Path) -> Result<PathBuf> {
+pub(super) fn canonical_managed_path(path: &Path) -> Result<PathBuf> {
     match fs::canonicalize(path) {
         Ok(canonical) => Ok(canonical),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -648,6 +749,12 @@ fn stage_and_validate_snapshot(
                 "snapshot is encrypted (MPENC001); provide --passphrase-file or --passphrase-env",
             ));
         };
+        if size_bytes > MAX_ENCRYPTED_SNAPSHOT_BYTES {
+            return Err(Error::new(
+                "invalid_snapshot",
+                "encrypted catalog snapshot exceeds 256 MiB limit",
+            ));
+        }
         let envelope = fs::read(staged.path()).map_err(io)?;
         let plaintext = decrypt_snapshot_bytes(&envelope, pass)?;
         let mut plain_temp = tempfile::NamedTempFile::new_in(stage_dir).map_err(io)?;
@@ -994,7 +1101,7 @@ mod restore_tests {
         let pass_file = root.join("pass.txt");
         fs::write(&pass_file, "correct horse battery staple\n").unwrap();
         let pass = read_passphrase(Some(&pass_file), None).unwrap();
-        assert_eq!(pass, b"correct horse battery staple");
+        assert_eq!(pass.as_slice(), b"correct horse battery staple");
         assert_eq!(
             read_passphrase(Some(&pass_file), Some("X"))
                 .unwrap_err()
@@ -1102,7 +1209,10 @@ mod restore_tests {
         );
         let crlf_pass = root.join("crlf.txt");
         fs::write(&crlf_pass, b"secret\r\n").unwrap();
-        assert_eq!(read_passphrase(Some(&crlf_pass), None).unwrap(), b"secret");
+        assert_eq!(
+            read_passphrase(Some(&crlf_pass), None).unwrap().as_slice(),
+            b"secret"
+        );
         assert_eq!(
             restore_catalog_snapshot_with_options(
                 &config,
@@ -1178,6 +1288,99 @@ mod restore_tests {
             "overlapping_vault_paths"
         );
         fs::remove_file(&overlap_snap).unwrap();
+
+        // Encrypted backup stages plaintext strictly inside catalog_path, not output dir.
+        let clean_out = root.join("enc-clean");
+        fs::create_dir_all(&clean_out).unwrap();
+        let enc_only =
+            backup_catalog_with_options(&config, &clean_out.join("cat.mpenc"), None, Some(&pass))
+                .unwrap();
+        assert!(enc_only.encrypted);
+        assert_eq!(fs::read_dir(&clean_out).unwrap().count(), 1);
+
+        // Bad snapshots (missing custody table or bad relative_dir) fail before creating
+        // catalog.sqlite3 and clean up a newly created catalog directory.
+        let fresh_cfg = Config::default_for(root.join("fresh-cat"), root.join("primary"));
+        let bad_missing_custody = root.join("no-custody.sqlite3");
+        {
+            let plain = root.join("plain-src.sqlite3");
+            let _ = backup_catalog_with_options(&config, &plain, None, None).unwrap();
+            let conn = Connection::open(&plain).unwrap();
+            conn.execute("DROP TABLE replicas", []).unwrap();
+            conn.execute("DROP TABLE custody", []).unwrap();
+            drop(conn);
+            fs::copy(&plain, &bad_missing_custody).unwrap();
+        }
+        assert!(!fresh_cfg.catalog_path.exists());
+        assert_eq!(
+            restore_catalog_snapshot_with_options(
+                &fresh_cfg,
+                &bad_missing_custody,
+                None,
+                None,
+                |_, _| {}
+            )
+            .unwrap_err()
+            .code,
+            "invalid_snapshot"
+        );
+        assert!(!fresh_cfg.catalog_path.exists());
+
+        let bad_rel_snap = root.join("bad-rel.sqlite3");
+        {
+            let _ = backup_catalog_with_options(&config, &bad_rel_snap, None, None).unwrap();
+            let conn = Connection::open(&bad_rel_snap).unwrap();
+            conn.execute(
+                "INSERT INTO custody (plan_id, repo_id, resolved_revision, provenance, volume_label, relative_dir, manifest)
+                 VALUES (?1, 'o/r', ?2, 'local-baseline', 'primary', '../../escape', '[]')",
+                rusqlite::params!["a".repeat(64), "0".repeat(40)],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            restore_catalog_snapshot_with_options(&fresh_cfg, &bad_rel_snap, None, None, |_, _| {})
+                .unwrap_err()
+                .code,
+            "invalid_snapshot"
+        );
+        assert!(!fresh_cfg.catalog_path.exists());
+
+        // Invalid replicas.relative_dir fails before publishing and cleans up created dir.
+        let bad_rep_snap = root.join("bad-rep.sqlite3");
+        {
+            let _ = backup_catalog_with_options(&config, &bad_rep_snap, None, None).unwrap();
+            let conn = Connection::open(&bad_rep_snap).unwrap();
+            let pid = "b".repeat(64);
+            conn.execute(
+                "INSERT INTO custody (plan_id, repo_id, resolved_revision, provenance, volume_label, relative_dir, manifest)
+                 VALUES (?1, 'o/r', ?2, 'local-baseline', 'primary', ?3, '[]')",
+                rusqlite::params![&pid, "0".repeat(40), format!("preserved/o/r/{}", "0".repeat(40))],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO replicas (plan_id, volume_label, relative_dir, manifest)
+                 VALUES (?1, 'backup', '../../bad', '[]')",
+                rusqlite::params![&pid],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            restore_catalog_snapshot_with_options(&fresh_cfg, &bad_rep_snap, None, None, |_, _| {})
+                .unwrap_err()
+                .code,
+            "invalid_snapshot"
+        );
+        assert!(!fresh_cfg.catalog_path.exists());
+
+        #[cfg(unix)]
+        {
+            let sym_pass = root.join("sym-pass.txt");
+            std::os::unix::fs::symlink(&crlf_pass, &sym_pass).unwrap();
+            assert_eq!(
+                read_passphrase(Some(&sym_pass), None).unwrap_err().code,
+                "unsafe_vault_path"
+            );
+        }
     }
 }
 

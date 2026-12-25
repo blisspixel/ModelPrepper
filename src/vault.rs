@@ -311,6 +311,20 @@ pub(crate) fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+#[cfg(target_os = "macos")]
+fn is_macos_system_symlink(path: &Path) -> bool {
+    let expected: &[&str] = match path.to_str() {
+        Some("/var") => &["private/var", "/private/var"],
+        Some("/tmp") => &["private/tmp", "/private/tmp"],
+        Some("/etc") => &["private/etc", "/private/etc"],
+        _ => return false,
+    };
+    fs::read_link(path)
+        .ok()
+        .and_then(|target| target.to_str().map(|s| expected.contains(&s)))
+        .unwrap_or(false)
+}
+
 pub(crate) fn check_path(path: &Path) -> Result<()> {
     let mut current = PathBuf::new();
     for component in path.components() {
@@ -321,6 +335,10 @@ pub(crate) fn check_path(path: &Path) -> Result<()> {
         match fs::symlink_metadata(&current) {
             Ok(metadata) => {
                 if is_link_or_reparse(&metadata) {
+                    #[cfg(target_os = "macos")]
+                    if current != path && is_macos_system_symlink(&current) {
+                        continue;
+                    }
                     return Err(Error::new(
                         "unsafe_vault_path",
                         "symlinks and reparse points cannot own vault paths",

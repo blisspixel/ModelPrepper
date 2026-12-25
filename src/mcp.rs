@@ -643,10 +643,23 @@ fn tool_ok(id: Value, report: Value) -> Value {
     )
 }
 
+fn redacted_error_message(error: &Error) -> String {
+    match error.code {
+        "input_read_failed" | "vault_io_failed" => {
+            if let Some((_, detail)) = error.message.rsplit_once(": ") {
+                format!("local file operation failed: {detail}")
+            } else {
+                "local file operation failed".into()
+            }
+        }
+        _ => error.message.clone(),
+    }
+}
+
 fn tool_err(id: Value, error: &Error) -> Value {
     let mut err_obj = serde_json::Map::new();
     err_obj.insert("code".into(), json!(error.code));
-    err_obj.insert("message".into(), json!(error.message));
+    err_obj.insert("message".into(), json!(redacted_error_message(error)));
     err_obj.insert("retry".into(), json!(error.retry_class()));
     if let Some(secs) = error.retry_after_seconds {
         err_obj.insert("retry_after_seconds".into(), json!(secs));
@@ -1088,6 +1101,26 @@ mod tests {
         assert_eq!(
             transient["result"]["structuredContent"]["error"]["retry"],
             "transient"
+        );
+        let redacted = tool_err(
+            json!(11),
+            &Error::new(
+                "input_read_failed",
+                "/secret/host/path/.modelprepper-volume.json: Permission denied",
+            ),
+        );
+        let msg = redacted["result"]["structuredContent"]["error"]["message"]
+            .as_str()
+            .unwrap();
+        assert!(!msg.contains("/secret/host/path"));
+        assert!(msg.contains("Permission denied"));
+        let generic_io = tool_err(
+            json!(12),
+            &Error::new("vault_io_failed", "generic failure without colon"),
+        );
+        assert_eq!(
+            generic_io["result"]["structuredContent"]["error"]["message"],
+            "local file operation failed"
         );
         assert_eq!(
             transient["result"]["structuredContent"]["error"]["retry_after_seconds"],

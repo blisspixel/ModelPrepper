@@ -2,15 +2,18 @@
 //! Never contacts the network, never deletes damaged files automatically, and
 //! keeps writer-lock and symlink protections active throughout.
 use super::{
-    Catalog, adoption, check_path, db, identities, is_link_or_reparse, open_catalog, report, seal,
-    watch::unix_now,
+    Catalog, adoption, check_path, create_dir_all_synced, db, identities, is_link_or_reparse,
+    open_catalog, report, restore, seal, watch::unix_now,
 };
-use crate::{Config, Error, Result, integrity::hash_exact, inventory::HashAlgorithm, verify};
+use crate::{
+    Config, Error, Result, filesystem, integrity::hash_exact, inventory::HashAlgorithm, verify,
+};
 use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct ScrubEntry {
@@ -63,9 +66,36 @@ struct CopyCandidate {
     volume_label: String,
     repo_id: String,
     resolved_revision: String,
+    provenance: String,
     relative_dir: String,
     manifest: String,
     last_verified_at: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct CatalogManifestEntry {
+    path: String,
+    sha256: String,
+    size_bytes: u64,
+}
+
+pub(super) fn validated_bundle_dir(
+    vol_path: &Path,
+    repo_id: &str,
+    revision: &str,
+    relative_dir: &str,
+) -> Result<PathBuf> {
+    if !adoption::valid_relative_dir(repo_id, revision, relative_dir)
+        || !restore::safe_relative(relative_dir)
+    {
+        return Err(Error::new(
+            "unsafe_vault_path",
+            "catalog relative_dir is invalid",
+        ));
+    }
+    let dir = vol_path.join(relative_dir);
+    check_path(&dir)?;
+    Ok(dir)
 }
 
 /// Best-effort record into `verification_history` (schema 12).
@@ -120,14 +150,14 @@ pub fn scrub(config: &Config, max_bytes: Option<u64>, oldest_first: bool) -> Res
     };
     let sql = format!(
         "SELECT q.copy_kind, q.plan_id, q.volume_label, q.repo_id, q.resolved_revision,
-                q.relative_dir, q.manifest, h.last_verified_at
+                q.provenance, q.relative_dir, q.manifest, h.last_verified_at
          FROM (
              SELECT 'custody' AS copy_kind, plan_id, volume_label, repo_id, resolved_revision,
-                    relative_dir, manifest
+                    provenance, relative_dir, manifest
              FROM custody
              UNION ALL
              SELECT 'replica' AS copy_kind, r.plan_id, r.volume_label, c.repo_id,
-                    c.resolved_revision, r.relative_dir, r.manifest
+                    c.resolved_revision, c.provenance, r.relative_dir, r.manifest
              FROM replicas r JOIN custody c ON c.plan_id = r.plan_id
          ) q
          LEFT JOIN verification_history h
@@ -143,9 +173,10 @@ pub fn scrub(config: &Config, max_bytes: Option<u64>, oldest_first: bool) -> Res
                 volume_label: r.get(2)?,
                 repo_id: r.get(3)?,
                 resolved_revision: r.get(4)?,
-                relative_dir: r.get(5)?,
-                manifest: r.get(6)?,
-                last_verified_at: r.get(7)?,
+                provenance: r.get(5)?,
+                relative_dir: r.get(6)?,
+                manifest: r.get(7)?,
+                last_verified_at: r.get(8)?,
             })
         })
         .map_err(db)?
@@ -198,27 +229,40 @@ pub fn scrub(config: &Config, max_bytes: Option<u64>, oldest_first: bool) -> Res
             budget_reached = true;
             break;
         }
-        let copy_dir = vol.path.join(&row.relative_dir);
-        let result = verify_copy_dir(
-            &copy_dir,
-            &row.plan_id,
+        let result = validated_bundle_dir(
+            &vol.path,
             &row.repo_id,
             &row.resolved_revision,
-        );
+            &row.relative_dir,
+        )
+        .and_then(|copy_dir| {
+            verify_copy_dir_with_manifest(
+                &copy_dir,
+                &row.plan_id,
+                &row.repo_id,
+                &row.resolved_revision,
+                &row.copy_kind,
+                &row.provenance,
+                Some(&row.manifest),
+                false,
+            )
+        });
         checked_copies += 1;
         match result {
             Ok(verified_len) => {
                 verified_copies += 1;
                 bytes_verified = bytes_verified.saturating_add(verified_len);
-                record_verification(
-                    &catalog,
-                    &row.copy_kind,
-                    &row.plan_id,
-                    &row.volume_label,
-                    "verified",
-                    "all bundle SHA-256 and recorded SHA-512 digests matched",
-                    now,
-                )?;
+                if !config.inspect_only {
+                    record_verification(
+                        &catalog,
+                        &row.copy_kind,
+                        &row.plan_id,
+                        &row.volume_label,
+                        "verified",
+                        "all bundle SHA-256 and recorded SHA-512 digests matched",
+                        now,
+                    )?;
+                }
                 entries.push(ScrubEntry {
                     copy_kind: row.copy_kind,
                     plan_id: row.plan_id,
@@ -232,15 +276,17 @@ pub fn scrub(config: &Config, max_bytes: Option<u64>, oldest_first: bool) -> Res
             }
             Err(error) => {
                 damaged_copies += 1;
-                record_verification(
-                    &catalog,
-                    &row.copy_kind,
-                    &row.plan_id,
-                    &row.volume_label,
-                    "damaged",
-                    &error.message,
-                    now,
-                )?;
+                if !config.inspect_only {
+                    record_verification(
+                        &catalog,
+                        &row.copy_kind,
+                        &row.plan_id,
+                        &row.volume_label,
+                        "damaged",
+                        &error.message,
+                        now,
+                    )?;
+                }
                 entries.push(ScrubEntry {
                     copy_kind: row.copy_kind,
                     plan_id: row.plan_id,
@@ -290,30 +336,52 @@ pub fn repair(
     }
     let now = unix_now()?;
     let catalog = open_catalog(config, false)?;
-    let _owner = identities(&catalog, config)?;
+    let owner = identities(&catalog, config)?;
     let status = report(&catalog, config)?;
-    let (custody_vol, repo_id, revision, custody_rel): (String, String, String, String) = catalog
+    let (custody_vol, repo_id, revision, custody_rel, provenance, custody_manifest): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = catalog
         .db
         .query_row(
-            "SELECT volume_label, repo_id, resolved_revision, relative_dir FROM custody WHERE plan_id = ?1",
+            "SELECT volume_label, repo_id, resolved_revision, relative_dir, provenance, manifest FROM custody WHERE plan_id = ?1",
             [plan_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()
         .map_err(db)?
         .ok_or_else(|| Error::new("plan_not_found", "no custody record found for this plan"))?;
 
-    let (direction, source_label, source_rel, target_label, target_rel, target_kind) = if let Some(
-        replica_label,
-    ) =
-        to_replica
-    {
-        let replica_rel: String = catalog
+    let (
+        direction,
+        source_label,
+        source_rel,
+        source_manifest,
+        source_kind,
+        target_label,
+        target_rel,
+        target_manifest,
+        target_kind,
+    ) = if let Some(replica_label) = to_replica {
+        let (replica_rel, replica_manifest): (String, String) = catalog
             .db
             .query_row(
-                "SELECT relative_dir FROM replicas WHERE plan_id = ?1 AND volume_label = ?2",
+                "SELECT relative_dir, manifest FROM replicas WHERE plan_id = ?1 AND volume_label = ?2",
                 params![plan_id, replica_label],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(db)?
@@ -327,18 +395,21 @@ pub fn repair(
             "custody_to_replica",
             custody_vol,
             custody_rel,
+            custody_manifest,
+            "custody",
             replica_label.to_owned(),
             replica_rel,
+            replica_manifest,
             "replica",
         )
     } else {
-        let replica_row: (String, String) = if let Some(label) = from_replica {
-            let rel: String = catalog
+        let replica_row: (String, String, String) = if let Some(label) = from_replica {
+            let (rel, manifest): (String, String) = catalog
                 .db
                 .query_row(
-                    "SELECT relative_dir FROM replicas WHERE plan_id = ?1 AND volume_label = ?2",
+                    "SELECT relative_dir, manifest FROM replicas WHERE plan_id = ?1 AND volume_label = ?2",
                     params![plan_id, label],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .map_err(db)?
@@ -348,30 +419,33 @@ pub fn repair(
                         "no replica recorded on the named donor volume",
                     )
                 })?;
-            (label.to_owned(), rel)
+            (label.to_owned(), rel, manifest)
         } else {
             catalog
-                    .db
-                    .query_row(
-                        "SELECT volume_label, relative_dir FROM replicas WHERE plan_id = ?1 ORDER BY volume_label LIMIT 1",
-                        [plan_id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
+                .db
+                .query_row(
+                    "SELECT volume_label, relative_dir, manifest FROM replicas WHERE plan_id = ?1 ORDER BY volume_label LIMIT 1",
+                    [plan_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(db)?
+                .ok_or_else(|| {
+                    Error::new(
+                        "replica_not_found",
+                        "no replica available to repair primary custody",
                     )
-                    .optional()
-                    .map_err(db)?
-                    .ok_or_else(|| {
-                        Error::new(
-                            "replica_not_found",
-                            "no replica available to repair primary custody",
-                        )
-                    })?
+                })?
         };
         (
             "replica_to_custody",
             replica_row.0,
             replica_row.1,
+            replica_row.2,
+            "replica",
             custody_vol,
             custody_rel,
+            custody_manifest,
             "custody",
         )
     };
@@ -391,10 +465,23 @@ pub fn repair(
                 "target volume must be mounted and writable",
             )
         })?;
-    let source_dir = source_vol.path.join(&source_rel);
-    let target_dir = target_vol.path.join(&target_rel);
+    source_vol.require_identity(&owner.vault_id)?;
+    target_vol.require_identity(&owner.vault_id)?;
+    filesystem::admit(&target_vol.path, filesystem::Purpose::Payload)?;
+    let source_dir = validated_bundle_dir(&source_vol.path, &repo_id, &revision, &source_rel)?;
+    let target_dir = validated_bundle_dir(&target_vol.path, &repo_id, &revision, &target_rel)?;
     // Fully verify the donor before touching any target bytes.
-    verify_copy_dir(&source_dir, plan_id, &repo_id, &revision).map_err(|e| {
+    verify_copy_dir_with_manifest(
+        &source_dir,
+        plan_id,
+        &repo_id,
+        &revision,
+        source_kind,
+        &provenance,
+        Some(&source_manifest),
+        false,
+    )
+    .map_err(|e| {
         Error::new(
             "donor_damaged",
             format!(
@@ -406,7 +493,8 @@ pub fn repair(
     let donor_bundle_bytes =
         seal::read_capped(&source_dir.join(seal::BUNDLE_NAME), seal::BUNDLE_CAP)?;
     let donor_bundle = seal::parse_published_bundle(&donor_bundle_bytes)?;
-    fs::create_dir_all(&target_dir).map_err(super::io)?;
+    check_path(&target_dir)?;
+    create_dir_all_synced(&target_vol.path, &target_dir)?;
     let mut repaired_files = Vec::new();
     for file in &donor_bundle.files {
         let src_path = verify::local_path(&source_dir, &file.path);
@@ -415,19 +503,38 @@ pub fn repair(
         if file_matches_bundle(&dst_path, file)? {
             continue;
         }
-        atomic_copy_file(&src_path, &dst_path)?;
+        atomic_copy_file(&target_vol.path, &src_path, &dst_path)?;
         repaired_files.push(file.path.clone());
     }
     let target_bundle_path = target_dir.join(seal::BUNDLE_NAME);
-    let needs_bundle = match fs::read(&target_bundle_path) {
-        Ok(existing) => existing != donor_bundle_bytes,
+    check_path(&target_bundle_path)?;
+    let needs_bundle = match fs::symlink_metadata(&target_bundle_path) {
+        Ok(meta) => {
+            if is_link_or_reparse(&meta) || !meta.is_file() {
+                true
+            } else {
+                match seal::read_capped(&target_bundle_path, seal::BUNDLE_CAP) {
+                    Ok(existing) => existing != donor_bundle_bytes,
+                    Err(_) => true,
+                }
+            }
+        }
         Err(_) => true,
     };
     if needs_bundle {
-        seal::write_staged_manifest(&target_bundle_path, &donor_bundle_bytes)?;
+        atomic_write_bytes(&target_bundle_path, &donor_bundle_bytes)?;
         repaired_files.push(seal::BUNDLE_NAME.to_owned());
     }
-    let verified_bytes = verify_copy_dir(&target_dir, plan_id, &repo_id, &revision)?;
+    let verified_bytes = verify_copy_dir_with_manifest(
+        &target_dir,
+        plan_id,
+        &repo_id,
+        &revision,
+        target_kind,
+        &provenance,
+        Some(&target_manifest),
+        false,
+    )?;
     record_verification(
         &catalog,
         target_kind,
@@ -455,63 +562,148 @@ pub fn repair(
     })
 }
 
+#[cfg(test)]
 pub(super) fn verify_copy_dir(
     directory: &Path,
     plan_id: &str,
     repo_id: &str,
     revision: &str,
 ) -> Result<u64> {
+    verify_copy_dir_with_manifest(
+        directory, plan_id, repo_id, revision, "custody", "", None, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_copy_dir_with_manifest(
+    directory: &Path,
+    plan_id: &str,
+    repo_id: &str,
+    revision: &str,
+    copy_kind: &str,
+    provenance: &str,
+    manifest_json: Option<&str>,
+    require_bundle_manifest: bool,
+) -> Result<u64> {
     check_path(directory)?;
+    let catalog_files: Option<Vec<CatalogManifestEntry>> = match manifest_json {
+        Some(json) => {
+            let entries: Vec<CatalogManifestEntry> = serde_json::from_str(json).map_err(|_| {
+                Error::new("invalid_manifest", "catalog manifest JSON is malformed")
+            })?;
+            if entries.is_empty() {
+                return Err(Error::new("invalid_manifest", "catalog manifest is empty"));
+            }
+            for entry in &entries {
+                crate::validation::validate_file_path(&entry.path)?;
+                crate::validation::validate_hex(&entry.sha256, 64)?;
+            }
+            Some(entries)
+        }
+        None => None,
+    };
     let bundle_path = directory.join(seal::BUNDLE_NAME);
-    let bundle = seal::read_published_bundle(&bundle_path)?;
-    if bundle.bundle_id != plan_id
-        || !bundle.repo_id.eq_ignore_ascii_case(repo_id)
-        || bundle.resolved_revision != revision
-    {
-        return Err(Error::new(
-            "bundle_identity_mismatch",
-            "bundle identity does not match catalog record",
-        ));
-    }
-    let sizes = crate::integrity::map_bounded(&bundle.files, 4, |file| {
-        verify::metadata_nofollow(directory, &file.path)?;
-        let path = verify::local_path(directory, &file.path);
-        let meta = fs::symlink_metadata(&path).map_err(|_| {
-            Error::new(
-                "file_missing",
-                format!("{} is missing from bundle", file.path),
-            )
-        })?;
-        if is_link_or_reparse(&meta) || !meta.is_file() || meta.len() != file.size_bytes {
-            return Err(Error::new(
-                "hash_mismatch",
-                format!("{} size or file type mismatch", file.path),
-            ));
+    let has_bundle = match fs::symlink_metadata(&bundle_path) {
+        Ok(meta) => {
+            if is_link_or_reparse(&meta) || !meta.is_file() {
+                return Err(Error::new(
+                    "unsafe_vault_path",
+                    "bundle manifest must be a regular file",
+                ));
+            }
+            true
         }
-        let hashed = hash_exact(
-            File::open(&path).map_err(super::io)?,
-            file.size_bytes,
-            HashAlgorithm::Sha256,
-            |_| {},
-        )?;
-        if hashed.sha256 != file.sha256 {
-            return Err(Error::new(
-                "hash_mismatch",
-                format!("{} SHA-256 mismatch", file.path),
-            ));
-        }
-        if let Some(expected_sha512) = file.sha512.as_deref()
-            && hashed.sha512 != expected_sha512
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(super::io(e)),
+    };
+    let allow_manifestless_adopted = !require_bundle_manifest
+        && copy_kind == "custody"
+        && provenance == adoption::PROVENANCE_LOCAL_UPSTREAM
+        && catalog_files.is_some();
+    if has_bundle || !allow_manifestless_adopted {
+        let bundle = seal::read_published_bundle(&bundle_path)?;
+        if bundle.bundle_id != plan_id
+            || !bundle.repo_id.eq_ignore_ascii_case(repo_id)
+            || bundle.resolved_revision != revision
         {
             return Err(Error::new(
-                "hash_mismatch",
-                format!("{} SHA-512 mismatch", file.path),
+                "bundle_identity_mismatch",
+                "bundle identity does not match catalog record",
             ));
         }
-        Ok(file.size_bytes)
+        if let Some(expected) = &catalog_files {
+            let cat_map: BTreeMap<&str, (u64, &str)> = expected
+                .iter()
+                .map(|e| (e.path.as_str(), (e.size_bytes, e.sha256.as_str())))
+                .collect();
+            let bun_map: BTreeMap<&str, (u64, &str)> = bundle
+                .files
+                .iter()
+                .map(|e| (e.path.as_str(), (e.size_bytes, e.sha256.as_str())))
+                .collect();
+            if cat_map != bun_map {
+                return Err(Error::new(
+                    "bundle_identity_mismatch",
+                    "bundle manifest files do not match catalog record",
+                ));
+            }
+        }
+        let sizes = crate::integrity::map_bounded(&bundle.files, 4, |file| {
+            verify_one_file(
+                directory,
+                &file.path,
+                file.size_bytes,
+                &file.sha256,
+                file.sha512.as_deref(),
+            )
+        })?;
+        return Ok(sizes.into_iter().fold(0u64, |acc, s| acc.saturating_add(s)));
+    }
+    let expected = catalog_files.expect("checked above");
+    let sizes = crate::integrity::map_bounded(&expected, 4, |file| {
+        verify_one_file(directory, &file.path, file.size_bytes, &file.sha256, None)
     })?;
-    let total = sizes.into_iter().fold(0u64, |acc, s| acc.saturating_add(s));
-    Ok(total)
+    Ok(sizes.into_iter().fold(0u64, |acc, s| acc.saturating_add(s)))
+}
+
+fn verify_one_file(
+    directory: &Path,
+    rel_path: &str,
+    size_bytes: u64,
+    sha256: &str,
+    sha512: Option<&str>,
+) -> Result<u64> {
+    verify::metadata_nofollow(directory, rel_path)?;
+    let path = verify::local_path(directory, rel_path);
+    let meta = fs::symlink_metadata(&path)
+        .map_err(|_| Error::new("file_missing", format!("{rel_path} is missing from bundle")))?;
+    if is_link_or_reparse(&meta) || !meta.is_file() || meta.len() != size_bytes {
+        return Err(Error::new(
+            "hash_mismatch",
+            format!("{rel_path} size or file type mismatch"),
+        ));
+    }
+    let hashed = hash_exact(
+        File::open(&path).map_err(super::io)?,
+        size_bytes,
+        HashAlgorithm::Sha256,
+        |_| {},
+    )?;
+    if hashed.sha256 != sha256 {
+        return Err(Error::new(
+            "hash_mismatch",
+            format!("{rel_path} SHA-256 mismatch"),
+        ));
+    }
+    if let Some(expected_sha512) = sha512
+        && hashed.sha512 != expected_sha512
+    {
+        return Err(Error::new(
+            "hash_mismatch",
+            format!("{rel_path} SHA-512 mismatch"),
+        ));
+    }
+    Ok(size_bytes)
 }
 
 fn file_matches_bundle(path: &Path, file: &seal::PublishedFile) -> Result<bool> {
@@ -542,14 +734,60 @@ fn file_matches_bundle(path: &Path, file: &seal::PublishedFile) -> Result<bool> 
     Ok(true)
 }
 
-fn atomic_copy_file(src: &Path, dst: &Path) -> Result<()> {
+fn reject_non_regular_if_present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_link_or_reparse(&meta) || !meta.is_file() {
+                return Err(Error::new(
+                    "unsafe_vault_path",
+                    "repair destination must not be a symlink, reparse point, or directory",
+                ));
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(super::io(e)),
+    }
+}
+
+fn atomic_write_bytes(dst: &Path, bytes: &[u8]) -> Result<()> {
+    let partial = adoption::partial_path(dst);
+    check_path(&partial)?;
+    check_path(dst)?;
+    reject_non_regular_if_present(dst)?;
+    if reject_non_regular_if_present(&partial)? {
+        fs::remove_file(&partial).map_err(super::io)?;
+    }
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .map_err(super::io)?;
+    let res = output.write_all(bytes).and_then(|()| output.sync_all());
+    drop(output);
+    if let Err(e) = res {
+        let _ = fs::remove_file(&partial);
+        return Err(super::io(e));
+    }
+    fs::rename(&partial, dst).map_err(|e| {
+        let _ = fs::remove_file(&partial);
+        super::io(e)
+    })?;
     if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent).map_err(super::io)?;
         adoption::sync_dir(parent)?;
+    }
+    Ok(())
+}
+
+fn atomic_copy_file(volume_root: &Path, src: &Path, dst: &Path) -> Result<()> {
+    if let Some(parent) = dst.parent() {
+        create_dir_all_synced(volume_root, parent)?;
     }
     let partial = adoption::partial_path(dst);
     check_path(&partial)?;
-    if partial.exists() {
+    check_path(dst)?;
+    reject_non_regular_if_present(dst)?;
+    if reject_non_regular_if_present(&partial)? {
         fs::remove_file(&partial).map_err(super::io)?;
     }
     let mut input = File::open(src).map_err(super::io)?;
@@ -558,17 +796,26 @@ fn atomic_copy_file(src: &Path, dst: &Path) -> Result<()> {
         .create_new(true)
         .open(&partial)
         .map_err(super::io)?;
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = input.read(&mut buf).map_err(super::io)?;
-        if n == 0 {
-            break;
+    let copy_res = (|| -> std::io::Result<()> {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = input.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            output.write_all(&buf[..n])?;
         }
-        output.write_all(&buf[..n]).map_err(super::io)?;
-    }
-    output.sync_all().map_err(super::io)?;
+        output.sync_all()
+    })();
     drop(output);
-    fs::rename(&partial, dst).map_err(super::io)?;
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&partial);
+        return Err(super::io(e));
+    }
+    fs::rename(&partial, dst).map_err(|e| {
+        let _ = fs::remove_file(&partial);
+        super::io(e)
+    })?;
     if let Some(parent) = dst.parent() {
         adoption::sync_dir(parent)?;
     }
@@ -638,7 +885,8 @@ mod tests {
         assert_eq!(detected.damaged_copies, 1);
         assert!(damaged_file.exists());
         let scrub_text = crate::present::render_scrub(&detected, 80);
-        assert!(scrub_text.contains("damage_detected") && scrub_text.contains("damaged"));
+        assert!(scrub_text.contains("damage_detected"));
+        assert!(scrub_text.contains("damaged"));
         let brief = crate::vault::brief(&config).unwrap();
         assert_eq!(brief.damaged_copies, 1);
         let brief_text = crate::present::render_brief(&brief, false, 80);
@@ -650,7 +898,8 @@ mod tests {
         assert_eq!(healed.direction, "replica_to_custody");
         assert_eq!(healed.repaired_files, vec!["model.bin"]);
         let repair_text = crate::present::render_repair(&healed, 80);
-        assert!(repair_text.contains("repaired") && repair_text.contains("model.bin"));
+        assert!(repair_text.contains("repaired"));
+        assert!(repair_text.contains("model.bin"));
         assert_eq!(fs::read(&damaged_file).unwrap(), b"0123456789abcdef");
 
         // Now corrupt the backup replica and verify repair refuses a damaged donor,
@@ -763,6 +1012,236 @@ mod tests {
         assert_eq!(
             repair(&config, &plan_id, None, None).unwrap().status,
             "repaired"
+        );
+
+        // inspect_only scrub succeeds without mutating verification_history.
+        let mut ro_config = config.clone();
+        ro_config.inspect_only = true;
+        assert!(scrub(&ro_config, None, true).unwrap().ok);
+
+        // validated_bundle_dir rejects traversal and absolute paths.
+        assert_eq!(
+            validated_bundle_dir(
+                &primary,
+                "example/model",
+                "0123456789abcdef0123456789abcdef01234567",
+                "../../outside"
+            )
+            .unwrap_err()
+            .code,
+            "unsafe_vault_path"
+        );
+        assert_eq!(
+            validated_bundle_dir(
+                &primary,
+                "example/model",
+                "0123456789abcdef0123456789abcdef01234567",
+                "/tmp/outside"
+            )
+            .unwrap_err()
+            .code,
+            "unsafe_vault_path"
+        );
+
+        // Manifestless upstream-verified local-source adoption is healthy in scrub,
+        // while a tampered bundle.json whose files differ from SQLite is flagged damaged.
+        let bundle_path = primary.join(&rel).join(seal::BUNDLE_NAME);
+        let orig_bundle = fs::read(&bundle_path).unwrap();
+        fs::remove_file(&bundle_path).unwrap();
+        let catalog = open_catalog(&config, false).unwrap();
+        let orig_prov: String = catalog
+            .db
+            .query_row(
+                "SELECT provenance FROM custody WHERE plan_id = ?1",
+                [&plan_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        catalog
+            .db
+            .execute(
+                "UPDATE custody SET provenance = ?1 WHERE plan_id = ?2",
+                params![adoption::PROVENANCE_LOCAL_UPSTREAM, &plan_id],
+            )
+            .unwrap();
+        drop(catalog);
+        let adopted_scrub = scrub(&config, None, true).unwrap();
+        assert!(
+            adopted_scrub
+                .entries
+                .iter()
+                .find(|e| e.copy_kind == "custody")
+                .unwrap()
+                .status
+                == "verified"
+        );
+        let catalog = open_catalog(&config, false).unwrap();
+        catalog
+            .db
+            .execute(
+                "UPDATE custody SET provenance = ?1 WHERE plan_id = ?2",
+                params![orig_prov, &plan_id],
+            )
+            .unwrap();
+        drop(catalog);
+        let mut tampered_bundle: serde_json::Value = serde_json::from_slice(&orig_bundle).unwrap();
+        tampered_bundle["files"][0]["sha256"] = serde_json::json!("f".repeat(64));
+        fs::write(&bundle_path, serde_json::to_vec(&tampered_bundle).unwrap()).unwrap();
+        let tampered_scrub = scrub(&config, None, true).unwrap();
+        assert_eq!(tampered_scrub.damaged_copies, 1);
+        fs::write(&bundle_path, orig_bundle).unwrap();
+
+        // Malformed/empty catalog manifest and non-regular target checks.
+        assert_eq!(
+            verify_copy_dir_with_manifest(
+                &primary.join(&rel),
+                &plan_id,
+                "example/model",
+                "0123456789abcdef0123456789abcdef01234567",
+                "custody",
+                "",
+                Some("not-json"),
+                false,
+            )
+            .unwrap_err()
+            .code,
+            "invalid_manifest"
+        );
+        assert_eq!(
+            verify_copy_dir_with_manifest(
+                &primary.join(&rel),
+                &plan_id,
+                "example/model",
+                "0123456789abcdef0123456789abcdef01234567",
+                "custody",
+                "",
+                Some("[]"),
+                false,
+            )
+            .unwrap_err()
+            .code,
+            "invalid_manifest"
+        );
+        let non_reg_dir = backup.join("dir-target");
+        fs::create_dir_all(&non_reg_dir).unwrap();
+        assert_eq!(
+            reject_non_regular_if_present(&non_reg_dir)
+                .unwrap_err()
+                .code,
+            "unsafe_vault_path"
+        );
+        assert!(!reject_non_regular_if_present(&backup.join("absent")).unwrap());
+        #[cfg(unix)]
+        {
+            let sym_bundle = backup.join("sym-bundle");
+            std::os::unix::fs::symlink(&damaged_file, &sym_bundle).unwrap();
+            assert_eq!(
+                reject_non_regular_if_present(&sym_bundle).unwrap_err().code,
+                "unsafe_vault_path"
+            );
+            let saved_bundle = fs::read(&bundle_path).unwrap();
+            fs::remove_file(&bundle_path).unwrap();
+            std::os::unix::fs::symlink(backup.join(&rel).join(seal::BUNDLE_NAME), &bundle_path)
+                .unwrap();
+            assert_eq!(
+                verify_copy_dir_with_manifest(
+                    &primary.join(&rel),
+                    &plan_id,
+                    "example/model",
+                    "0123456789abcdef0123456789abcdef01234567",
+                    "custody",
+                    "",
+                    None,
+                    true,
+                )
+                .unwrap_err()
+                .code,
+                "unsafe_vault_path"
+            );
+            fs::remove_file(&bundle_path).unwrap();
+            fs::write(&bundle_path, &saved_bundle).unwrap();
+        }
+
+        // Deleted target bundle manifest is restored atomically via atomic_write_bytes.
+        fs::remove_file(&bundle_path).unwrap();
+        let restored = repair(&config, &plan_id, Some("backup"), None).unwrap();
+        assert_eq!(restored.status, "repaired");
+        assert!(
+            restored
+                .repaired_files
+                .contains(&seal::BUNDLE_NAME.to_owned())
+        );
+        assert!(bundle_path.is_file());
+        // Stale partial file is cleared safely before atomic_write_bytes.
+        let partial_b = adoption::partial_path(&bundle_path);
+        fs::write(&partial_b, b"stale").unwrap();
+        atomic_write_bytes(&bundle_path, &fs::read(&bundle_path).unwrap()).unwrap();
+        assert!(!partial_b.exists());
+
+        // Invalid repo_id inside valid_relative_dir check, modified bundle repair,
+        // stale payload .partial cleanup, and SHA-512 mismatch detection.
+        assert_eq!(
+            validated_bundle_dir(
+                &primary,
+                "../bad",
+                "0123456789abcdef0123456789abcdef01234567",
+                "preserved/../bad/0123456789abcdef0123456789abcdef01234567"
+            )
+            .unwrap_err()
+            .code,
+            "unsafe_vault_path"
+        );
+        let orig_bundle_bytes = fs::read(&bundle_path).unwrap();
+        let mut modified_bundle = orig_bundle_bytes.clone();
+        modified_bundle.push(b'\n');
+        fs::write(&bundle_path, &modified_bundle).unwrap();
+        fs::remove_file(&damaged_file).unwrap();
+        fs::write(adoption::partial_path(&damaged_file), b"stale-part").unwrap();
+        let healed_mod = repair(&config, &plan_id, Some("backup"), None).unwrap();
+        assert_eq!(healed_mod.status, "repaired");
+        assert!(
+            healed_mod
+                .repaired_files
+                .contains(&seal::BUNDLE_NAME.to_owned())
+        );
+        assert_eq!(fs::read(&bundle_path).unwrap(), orig_bundle_bytes);
+        assert!(!adoption::partial_path(&damaged_file).exists());
+        let mut bad_sha512: serde_json::Value = serde_json::from_slice(&orig_bundle_bytes).unwrap();
+        bad_sha512["files"][0]["sha512"] = serde_json::json!("0".repeat(128));
+        fs::write(&bundle_path, serde_json::to_vec(&bad_sha512).unwrap()).unwrap();
+        assert_eq!(
+            verify_copy_dir(
+                &primary.join(&rel),
+                &plan_id,
+                "example/model",
+                "0123456789abcdef0123456789abcdef01234567"
+            )
+            .unwrap_err()
+            .code,
+            "hash_mismatch"
+        );
+        fs::write(&bundle_path, &orig_bundle_bytes).unwrap();
+        assert_eq!(
+            verify_copy_dir(
+                &primary.join(&rel),
+                &plan_id,
+                "other/model",
+                "0123456789abcdef0123456789abcdef01234567"
+            )
+            .unwrap_err()
+            .code,
+            "bundle_identity_mismatch"
+        );
+        assert_eq!(
+            verify_copy_dir(
+                &primary.join(&rel),
+                &plan_id,
+                "example/model",
+                "fedcba9876543210fedcba9876543210fedcba98"
+            )
+            .unwrap_err()
+            .code,
+            "bundle_identity_mismatch"
         );
     }
 }
