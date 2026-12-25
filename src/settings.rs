@@ -907,6 +907,10 @@ pub fn apply_preset(config_path: &Path, name: &str) -> Result<PresetChange> {
 pub(crate) fn remove_in_toml(text: &str, table: &str, field: &str) -> String {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let is_header = |line: &str| -> bool {
+        let clean = strip_comment(line).trim();
+        clean.starts_with('[') && clean.ends_with(']')
+    };
     let header_name = |line: &str| -> Option<String> {
         let clean = strip_comment(line).trim();
         let inner = clean.strip_prefix('[')?.strip_suffix(']')?;
@@ -922,7 +926,7 @@ pub(crate) fn remove_in_toml(text: &str, table: &str, field: &str) -> String {
         return text.to_owned();
     };
     let end = (start + 1..lines.len())
-        .find(|&i| header_name(&lines[i]).is_some())
+        .find(|&i| is_header(&lines[i]))
         .unwrap_or(lines.len());
     let mut removed = false;
     for i in (start + 1..end).rev() {
@@ -1614,5 +1618,87 @@ mod tests {
         let rendered = crate::present::render_preset_change(&preset, false, 80);
         assert!(rendered.contains("prepared"));
         assert!(rendered.contains("Automatic deletion remains disabled"));
+    }
+
+    #[test]
+    fn remove_in_toml_and_size_helpers_cover_edge_cases() {
+        let missing_table = "[storage]\ndefault_volume = \"primary\"\n";
+        assert_eq!(
+            remove_in_toml(missing_table, "retention", "stash_cap_bytes"),
+            missing_table
+        );
+
+        let missing_field = "[retention]\nmode = \"keep-all\"\n";
+        assert_eq!(
+            remove_in_toml(missing_field, "retention", "stash_cap_bytes"),
+            missing_field
+        );
+
+        let crlf_with_array = concat!(
+            "[retention]\r\n",
+            "# keep comment\r\n",
+            "mode = \"make-room\"\r\n",
+            "stash_cap_bytes = \"10 GB\"\r\n",
+            "[[volumes]]\r\n",
+            "stash_cap_bytes = \"leave-me\"\r\n",
+            "[other]\r\n",
+            "stash_cap_bytes = \"leave-me-too\"\r\n",
+        );
+        let cleaned = remove_in_toml(crlf_with_array, "retention", "stash_cap_bytes");
+        assert!(cleaned.contains("# keep comment\r\n"));
+        assert!(!cleaned.contains("\"10 GB\""));
+        assert!(cleaned.contains("\"leave-me\""));
+        assert!(cleaned.contains("\"leave-me-too\""));
+
+        assert_eq!(parse_size("1.5 GB", false).unwrap(), 1_500_000_000);
+        assert_eq!(parse_size(".5 GB", false).unwrap(), 500_000_000);
+        assert_eq!(parse_size("2 KiB", false).unwrap(), 2048);
+        assert_eq!(parse_size("3 MiB", false).unwrap(), 3 << 20);
+        assert_eq!(parse_size("4 GiB", false).unwrap(), 4 << 30);
+        assert_eq!(parse_size("1 TiB", false).unwrap(), 1 << 40);
+        assert_eq!(parse_size("1 PiB", false).unwrap(), 1 << 50);
+        assert_eq!(parse_size("1 KB", false).unwrap(), 1_000);
+        assert_eq!(parse_size("1 MB", false).unwrap(), 1_000_000);
+        assert_eq!(parse_size("1 TB", false).unwrap(), 1_000_000_000_000);
+        assert_eq!(parse_size("1 PB", false).unwrap(), 1_000_000_000_000_000);
+        for bad in [
+            "",
+            "1.5 B",
+            "1.2345678901 GB",
+            "1..2 GB",
+            ".",
+            "10 XB",
+            "GB",
+        ] {
+            assert!(
+                parse_size(bad, false).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+        assert_eq!(format_size(UNLIMITED), "unlimited");
+        assert_eq!(format_size(512), "512 B");
+        assert_eq!(format_size(1_500_000_000), "1.5 GB");
+        assert_eq!(format_size(2_000_000_000), "2 GB");
+        assert_eq!(exact_size(UNLIMITED + 1), None);
+        assert_eq!(exact_size(12345), None);
+        assert_eq!(exact_size(2_000_000_000).as_deref(), Some("2 GB"));
+
+        #[derive(Debug, Deserialize, Serialize, PartialEq)]
+        struct OptWrap {
+            #[serde(default, with = "opt_size")]
+            cap: Option<u64>,
+        }
+        let int_w: OptWrap = toml::from_str("cap = 1024\n").unwrap();
+        assert_eq!(int_w.cap, Some(1024));
+        assert!(toml::to_string(&int_w).unwrap().contains("1024"));
+        let str_w: OptWrap = toml::from_str("cap = \"2 GB\"\n").unwrap();
+        assert_eq!(str_w.cap, Some(2_000_000_000));
+        assert!(toml::to_string(&str_w).unwrap().contains("\"2 GB\""));
+        let none_w: OptWrap = toml::from_str("").unwrap();
+        assert_eq!(none_w.cap, None);
+        assert_eq!(toml::to_string(&none_w).unwrap(), "");
+        assert!(toml::from_str::<OptWrap>("cap = -1\n").is_err());
+        assert!(toml::from_str::<OptWrap>("cap = true\n").is_err());
+        assert!(toml::from_str::<OptWrap>("cap = \"nope\"\n").is_err());
     }
 }

@@ -131,9 +131,9 @@ pub fn parse_sysfs_u64(text: &str) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn read_host_gpu_vram() -> Option<u64> {
+fn read_host_gpu_vram_from(drm_dir: &std::path::Path) -> Option<u64> {
     use std::io::Read;
-    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+    let Ok(entries) = std::fs::read_dir(drm_dir) else {
         return None;
     };
     let mut best: Option<u64> = None;
@@ -158,6 +158,11 @@ fn read_host_gpu_vram() -> Option<u64> {
         }
     }
     best
+}
+
+#[cfg(target_os = "linux")]
+fn read_host_gpu_vram() -> Option<u64> {
+    read_host_gpu_vram_from(std::path::Path::new("/sys/class/drm"))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -746,5 +751,35 @@ mod tests {
 
         let no_disk = assess_entry(entry, &probe(None), None, None, Some(d * 4));
         assert_eq!(no_disk.disk_fit, "unknown");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_host_gpu_vram_from_handles_sysfs_layouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(read_host_gpu_vram_from(&root.join("missing")), None);
+
+        let drm = root.join("drm");
+        std::fs::create_dir_all(drm.join("renderD128/device")).unwrap();
+        std::fs::write(drm.join("renderD128/device/mem_info_vram_total"), "99999").unwrap();
+        std::fs::create_dir_all(drm.join("card0-DP-1/device")).unwrap();
+        std::fs::write(drm.join("card0-DP-1/device/mem_info_vram_total"), "88888").unwrap();
+        std::fs::create_dir_all(drm.join("card0/device")).unwrap();
+        std::fs::write(drm.join("card0/device/mem_info_vram_total"), "not-a-num\n").unwrap();
+        std::fs::create_dir_all(drm.join("card1")).unwrap();
+        std::fs::create_dir_all(drm.join("card2/device")).unwrap();
+        std::fs::write(drm.join("card2/device/mem_info_vram_total"), "0\n").unwrap();
+        assert_eq!(read_host_gpu_vram_from(&drm), None);
+
+        std::fs::create_dir_all(drm.join("card3/device")).unwrap();
+        std::fs::write(drm.join("card3/device/mem_info_vram_total"), "4294967296\n").unwrap();
+        std::fs::create_dir_all(drm.join("card4/device")).unwrap();
+        std::fs::write(
+            drm.join("card4/device/mem_info_vram_total"),
+            "17179869184\n",
+        )
+        .unwrap();
+        assert_eq!(read_host_gpu_vram_from(&drm), Some(17_179_869_184));
     }
 }
