@@ -11,9 +11,9 @@ Images under assets render actual command output from the native release executa
 
 Captures show the terminal text view: a verdict, the facts, and one next step. `MODELPREPPER_TEXT=1` selects that view when the capture pipe is not a terminal, and `NO_COLOR=1` keeps the image plain. `--json` remains the pipe default for scripts. Use a supported temporary filesystem with more than 2 GB free. The renderer previews and initializes a fresh temporary vault and removes it after capture. Set the platform temporary directory to a neutral path before producing public screenshots. Source fingerprint and output/image hashes are recorded in [the manifest](assets/captures.json). No capture claims model preservation or offline loading.
 
-The [desktop setup image](assets/desktop-setup.png) captures the real native window at 1080 by 760 on an isolated Linux Wayland display with a temporary home directory. It is separate from the CLI manifest. Recapture it after changing the setup view.
+The [desktop library (dark)](assets/desktop-library.png), [desktop library (light)](assets/desktop-library-light.png), [desktop settings](assets/desktop-settings.png), [desktop setup](assets/desktop-setup.png), [desktop tools](assets/desktop-tools.png), and [verification result](assets/desktop-verify.png) capture the real native `v0.26.0` window at 1120 by 800 logical pixels (2334 by 1668 rendered) in an isolated synthetic Linux session. They are separate from the CLI manifest.
 
-The [verification result](assets/desktop-verify.png) shows an isolated 1100 by 740 Wayland session using the five-file seal fixture. After the initial match, the test replaced the seven-byte weight file with different bytes of the same length and ran verification again. The source and commit are synthetic. No publisher or inference service was involved.
+The synthetic vault holds four local baseline entries, two volumes, two watches, a UTC download window, and a `make-room` retention setting. The verification view checks the two-file synthetic `Qwen/Qwen2.5-7B-Instruct` entry on `primary`. No live publisher or inference service was involved. Recapture after changing desktop views.
 
 ## Regenerate
 

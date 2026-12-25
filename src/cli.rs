@@ -272,6 +272,9 @@ pub enum SetupCommand {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
+        /// Print read-only MCP registration instructions for a harness (claude, codex, gemini, vscode, or generic) without editing external files.
+        #[arg(long)]
+        print_config: Option<String>,
     },
     /// List compiled offline languages and preview localized setup, review, and recovery notices.
     Languages {
@@ -649,12 +652,27 @@ pub enum LocalCopiesCommand {
         /// Vault configuration file (required only when --plan is provided).
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
-        /// Optional saved review plan id to compare against the recovery manifest.
+        /// Optional saved review plan id to compare against the recovery manifest or index.
         #[arg(long)]
         plan: Option<String>,
         /// Path to a local schema-1 recovery locator JSON manifest.
+        #[arg(long, conflicts_with = "index")]
+        manifest: Option<PathBuf>,
+        /// Path to a local schema-1 multi-locator recovery index JSON file (detects shared upstream origins).
+        #[arg(long, conflicts_with = "manifest")]
+        index: Option<PathBuf>,
+    },
+    /// Print read-only runner hand-off commands for a sealed copy without moving or modifying the vault.
+    Runner {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Custody plan id to hand off.
         #[arg(long)]
-        manifest: PathBuf,
+        plan: String,
+        /// Target runner: llama-cpp, ollama, lm-studio, jan, or vllm.
+        #[arg(long)]
+        target: String,
     },
     /// Inspect GGUF structure in a saved bundle offline, without running it.
     InspectGguf {
@@ -1186,6 +1204,11 @@ pub enum SettingsAction {
         /// New value.
         value: String,
     },
+    /// Apply a named non-policy preset (currently `prepared`).
+    Preset {
+        /// Preset name (`prepared`).
+        name: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -1588,6 +1611,12 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
                     crate::present::render_setting_change(change, view.color, view.columns)
                 })
             }
+            Some(SettingsAction::Preset { name }) => {
+                let change = crate::settings::apply_preset(&config, &name)?;
+                show(&view, &change, true, |change| {
+                    crate::present::render_preset_change(change, view.color, view.columns)
+                })
+            }
         },
         SetupCommand::Brief { config } => {
             let report = crate::vault::brief(&located_config(&config)?)?;
@@ -1655,10 +1684,39 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
                 crate::present::render_update(report, view.color, view.columns)
             })
         }
-        SetupCommand::Mcp { .. } => Err(Error::new(
-            "mcp_stdio_only",
-            "run `modelprepper mcp` directly over stdio",
-        )),
+        SetupCommand::Mcp {
+            config,
+            print_config,
+        } => {
+            if let Some(harness) = print_config {
+                let cfg_opt = if config.exists() {
+                    Some(config.as_path())
+                } else {
+                    None
+                };
+                let snippet = crate::mcp::print_harness_config(&harness, cfg_opt)?;
+                if view.text {
+                    let cmd = snippet["command"].as_str().unwrap_or("");
+                    let json_pretty = serde_json::to_string_pretty(&snippet["config"])
+                        .unwrap_or_else(|_| "{}".into());
+                    let note = snippet["note"].as_str().unwrap_or("");
+                    Ok(CommandOutput::Text {
+                        body: format!(
+                            "MCP config ({}):\n  {cmd}\n\n{json_pretty}\n\n{note}",
+                            snippet["harness"].as_str().unwrap_or(&harness)
+                        ),
+                        ok: true,
+                    })
+                } else {
+                    Ok(CommandOutput::Json(snippet))
+                }
+            } else {
+                Err(Error::new(
+                    "mcp_stdio_only",
+                    "run `modelprepper mcp` directly over stdio",
+                ))
+            }
+        }
         SetupCommand::Languages { lang } => {
             let report = crate::i18n::languages_report(lang.as_deref());
             show(&view, &report, true, crate::present::render_languages)
@@ -1877,15 +1935,38 @@ fn execute_local_copies(cmd: LocalCopiesCommand, quiet: bool, view: View) -> Res
             config,
             plan,
             manifest,
+            index,
+        } => match (manifest, index) {
+            (Some(manifest), None) => {
+                let report = crate::locator::qualify_file(&manifest, &config, plan.as_deref())?;
+                let ok = report.coverage == "complete_digest_match";
+                show(
+                    &view,
+                    &report,
+                    ok,
+                    crate::present::render_locator_qualification,
+                )
+            }
+            (None, Some(index)) => {
+                let report = crate::locator::qualify_index_file(&index, &config, plan.as_deref())?;
+                let ok = report.complete_match_count > 0 && !report.false_redundancy;
+                show(&view, &report, ok, crate::present::render_locator_index)
+            }
+            _ => Err(Error::new(
+                "invalid_usage",
+                "provide either --manifest <file> or --index <file>",
+            )),
+        },
+        LocalCopiesCommand::Runner {
+            config,
+            plan,
+            target,
         } => {
-            let report = crate::locator::qualify_file(&manifest, &config, plan.as_deref())?;
-            let ok = report.coverage == "complete_digest_match";
-            show(
-                &view,
-                &report,
-                ok,
-                crate::present::render_locator_qualification,
-            )
+            let parsed = crate::runner::RunnerTarget::parse(&target)?;
+            let handoff = crate::runner::handoff(&located_config(&config)?, &plan, parsed)?;
+            show(&view, &handoff, true, |h| {
+                crate::present::render_runner_handoff(h, view.columns)
+            })
         }
         LocalCopiesCommand::InspectGguf {
             bundle,

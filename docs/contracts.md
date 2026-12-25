@@ -436,3 +436,15 @@ For a per-user systemd timer, `schedule status` exposes `last_trigger` and retai
 Ranged fetch starts at up to 1 MiB. A full segment completed in under five seconds can double the next allowance up to 256 MiB. An interrupted read with observed payload reduces the allowance toward half the bytes seen, down to 1 MiB. The per-request timeout, consecutive retry limit, checksums and weekly reservation rules remain in effect. Only complete committed ranges are reused.
 
 On Linux, the prepared `watch --require-data-uuid UUID` compares the mount ID of an open data directory with the exact mountpoint and UUID before opening the config or emitting a start event. The service also retains its systemd mount dependencies and pre-start check. This is a point-in-time check. It cannot authenticate cloned media or prevent a later physical disconnect.
+
+## Persistent retention preferences, runner hand-off, and recovery indexes
+
+`[retention]` in `config.toml` stores `mode` (`keep-all` or `make-room`), `keep_revisions` (minimum `1`), and optional `stash_cap_bytes` (`auto` removes the field and defaults to half of `max_stored_bytes`). `retention` stays outside `modelprepper.policy.v2` so changing it never invalidates approvals. `settings set retention|keep-revisions|stash-cap` and `settings preset prepared` update those non-policy settings atomically while keeping automatic deletion disabled. `retention-preview` reads `[retention]` as its default policy when CLI flags are omitted.
+
+`runner --plan <id> --target llama-cpp|ollama|lm-studio|jan|vllm` reads custody strictly read-only (`inspect_only`) and prints quoted hand-off commands and runner-specific warnings (including LM Studio moving files by default and Ollama duplicating blobs) with `status: "prepared_for_runner"`, `offline_task: "untested"`, `executed: false`, `network_contact: false`, and `vault_mutated: false`.
+
+`mcp --print-config claude|codex|gemini|vscode|generic` prints read-only stdio MCP registration snippets without editing external harness configuration files.
+
+`verify-locator --index <file>` evaluates a bounded schema-1 multi-locator index (up to 100 entries) against an optional retained review and flags `false_redundancy: true` whenever two or more complete digest matches share the same `upstream_origin` (or normalized `locator_uri` scheme and host when `upstream_origin` is omitted).
+
+`add --starter` probes Linux discrete GPU VRAM read-only from `/sys/class/drm/card*/device/mem_info_vram_total` when readable (`gpu_status: "unknown"` otherwise) and states via `device_summary` that archive eligibility is never restricted by local hardware.

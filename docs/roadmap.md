@@ -1,6 +1,13 @@
 # Roadmap
 
-The [v0.25.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.25.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, supports offline Reed-Solomon parity sidecars, BagIt sneakernet verification/import, owner Ed25519 signing, encrypted catalog snapshots, read-only runtime views, and pinned runtime-release inspection, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+The [v0.26.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.26.0) builds on `v0.25.1` security hardening and adds persisted `[retention]` settings (`settings preset prepared`), read-only `runner` hand-off and `mcp --print-config`, multi-locator `verify-locator --index` false-redundancy detection, Linux GPU VRAM probing in `add --starter`, and documented local trace/disk-encryption guidance. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+
+## Delivered in v0.26.0
+
+1. Persistent `[retention]` configuration, `settings set retention|keep-revisions|stash-cap`, and `settings preset prepared` ([#140](https://github.com/blisspixel/ModelPrepper/issues/140)): non-policy settings honored by `retention-preview` while keeping automatic deletion disabled.
+2. Read-only `modelprepper runner` hand-off generator (`llama-cpp`, `ollama`, `lm-studio`, `jan`, `vllm`) and `modelprepper mcp --print-config` ([#151](https://github.com/blisspixel/ModelPrepper/issues/151)): quoted commands and move/duplication warnings without executing runners or editing external harness configs, plus plugin manifest sync to `0.26.0`.
+3. Multi-locator recovery index and false-redundancy detection (`verify-locator --index`, [#134](https://github.com/blisspixel/ModelPrepper/issues/134)): groups complete digest matches by `upstream_origin` (or normalized scheme+host) and flags shared single points of failure.
+4. Offline Linux GPU VRAM detection and archive-first summary in `add --starter` ([#136](https://github.com/blisspixel/ModelPrepper/issues/136)), plus [local traces, disk encryption, and wiping](storage.md#local-traces-disk-encryption-and-wiping) documentation ([#137](https://github.com/blisspixel/ModelPrepper/issues/137)).
 
 ## Delivered in v0.25.0
 

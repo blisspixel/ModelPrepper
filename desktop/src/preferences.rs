@@ -60,6 +60,11 @@ pub struct Change {
 const WINDOW: &str = "download-window";
 const HOURS: &str = "Applies to new payload segments and retries. In-flight requests can finish. Source checks still run. Restart an active download to use a new setting.";
 const FREQUENCY: &str = "check-frequency";
+const RETENTION: &str = "retention";
+const KEEP_REVISIONS: &str = "keep-revisions";
+const STASH_CAP: &str = "stash-cap";
+const RETENTION_MODES: [(&str, &str); 2] = [("keep-all", "Keep all"), ("make-room", "Make room")];
+const RETENTION_HELP: &str = "Preference saved; automatic deletion remains disabled.";
 const TIMES: [(&str, &str); 4] = [
     ("hourly", "Hourly"),
     ("6h", "Every 6 hours"),
@@ -118,11 +123,30 @@ pub fn load(path: &Path) -> Result<Box<Settings>> {
             ),
             WINDOW => ("Download hours (UTC)", HOURS, None),
             FREQUENCY => ("Check frequency", SCHEDULE, None),
+            RETENTION => ("Retention mode", RETENTION_HELP, None),
+            KEEP_REVISIONS => ("Keep revisions", RETENTION_HELP, None),
+            STASH_CAP => ("Protected stash cap", RETENTION_HELP, None),
             _ => continue,
         };
         // Short display sizes may be rounded. Never feed a rounded value back to the editor.
         let current = if key == WINDOW {
             config.schedule.download_window_utc.clone()
+        } else if key == RETENTION {
+            config.retention.mode.clone()
+        } else if key == KEEP_REVISIONS {
+            config.retention.keep_revisions.to_string()
+        } else if key == STASH_CAP {
+            match config.retention.stash_cap_bytes {
+                None => "auto".to_owned(),
+                Some(bytes) => {
+                    let short = settings::format_size(bytes);
+                    if settings::parse_size(&short, false).ok() == Some(bytes) {
+                        short
+                    } else {
+                        bytes.to_string()
+                    }
+                }
+            }
         } else if let Some(bytes) = size {
             let short = settings::format_size(bytes);
             if settings::parse_size(&short, key == "weekly-cap").ok() == Some(bytes) {
@@ -332,6 +356,38 @@ fn validate(key: &str, input: &str) -> Result<String> {
             Ok(value.into())
         }
         FREQUENCY if TIMES.iter().any(|(name, _)| *name == value) => Ok(value.into()),
+        RETENTION => {
+            let mode = vault::RetentionMode::parse(value)?;
+            Ok(mode.as_str().into())
+        }
+        KEEP_REVISIONS => {
+            let count: usize = value.parse().map_err(|_| {
+                Error::new(
+                    "invalid_keep_revisions",
+                    "Enter a whole number of at least 1.",
+                )
+            })?;
+            if count == 0 {
+                return Err(Error::new(
+                    "invalid_keep_revisions",
+                    "Enter a whole number of at least 1.",
+                ));
+            }
+            Ok(count.to_string())
+        }
+        STASH_CAP => {
+            if value.eq_ignore_ascii_case("auto") {
+                return Ok("auto".into());
+            }
+            let bytes = settings::parse_size(value, false)?;
+            if bytes == 0 {
+                return Err(Error::new(
+                    "invalid_size",
+                    "Enter a size above zero or auto.",
+                ));
+            }
+            Ok(bytes.to_string())
+        }
         "quota" | "keep-free" | "weekly-cap" => {
             let weekly = key == "weekly-cap";
             let bytes = settings::parse_size(value, weekly)?;
@@ -487,12 +543,19 @@ pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
                         ui.radio_value(&mut edit.input, name.to_string(), label);
                     }
                 });
+            } else if field.key == RETENTION {
+                ui.horizontal_wrapped(|ui| {
+                    for (name, label) in RETENTION_MODES {
+                        ui.radio_value(&mut edit.input, name.to_string(), label);
+                    }
+                });
             } else {
                 let label = ui
-                    .label(if field.key == WINDOW {
-                        "Enter UTC hours such as 22:00-06:00, or always. The end time is excluded."
-                    } else {
-                        "New size, for example 400 GB or 1.5 TB"
+                    .label(match field.key {
+                        WINDOW => "Enter UTC hours such as 22:00-06:00, or always. The end time is excluded.",
+                        KEEP_REVISIONS => "Enter a whole number of at least 1.",
+                        STASH_CAP => "Enter a size such as 200 GB, or auto for half of quota.",
+                        _ => "New size, for example 400 GB or 1.5 TB",
                     })
                     .id;
                 ui.add(
@@ -516,7 +579,10 @@ pub fn show(ui: &mut Ui, settings: &Settings, submit: &mut Option<Job>) {
                     value.clone()
                 };
                 row(ui, "New value", &shown);
-                if !matches!(field.key, FREQUENCY | WINDOW) {
+                if !matches!(
+                    field.key,
+                    FREQUENCY | WINDOW | RETENTION | KEEP_REVISIONS | STASH_CAP
+                ) {
                     warning(ui, POLICY);
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -614,7 +680,7 @@ pub(crate) fn guide_section(ui: &mut Ui, preview: &mut bool, submit: &mut Option
     section(ui, "ABOUT");
     card(ui, |ui| {
         ui.label(concat!(
-            "Desktop preview ",
+            "ModelPrepper Desktop ",
             env!("CARGO_PKG_VERSION"),
             " (MIT license)"
         ));
@@ -941,7 +1007,7 @@ mod tests {
     fn saves_one_exact_setting_at_a_time_and_keeps_frequency_outside_policy() {
         let (_dir, path) = library();
         let mut screen = load(&path).unwrap();
-        assert_eq!(screen.fields.len(), 5);
+        assert_eq!(screen.fields.len(), 8);
         for (key, value, expected) in [
             ("quota", "123456789", "123456789"),
             ("keep-free", "0", "0"),
@@ -950,13 +1016,23 @@ mod tests {
             (WINDOW, "22:30-06:00", "22:30-06:00"),
             (WINDOW, "always", "always"),
             (FREQUENCY, "6h", "6h"),
+            (RETENTION, "make-room", "make-room"),
+            (KEEP_REVISIONS, "3", "3"),
+            (STASH_CAP, "200GB", "200000000000"),
+            (STASH_CAP, "auto", "auto"),
         ] {
             let before = snapshot(&path).unwrap().1.canonical_bytes().unwrap();
             screen = save(&path, change(&screen, key, value)).unwrap();
             let field = screen.fields.iter().find(|f| f.key == key).unwrap();
             assert_eq!(validate(key, &field.current).unwrap(), expected);
             let after = snapshot(&path).unwrap().1.canonical_bytes().unwrap();
-            assert_eq!(before != after, !matches!(key, FREQUENCY | WINDOW));
+            assert_eq!(
+                before != after,
+                !matches!(
+                    key,
+                    FREQUENCY | WINDOW | RETENTION | KEEP_REVISIONS | STASH_CAP
+                )
+            );
             assert!(screen.receipt.is_some());
         }
     }

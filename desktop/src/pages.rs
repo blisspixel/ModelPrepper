@@ -247,13 +247,18 @@ impl Desktop {
                     Some(n) => format!("{n} CPU threads"),
                     None => "CPU threads unknown".to_owned(),
                 };
+                let gpu = match report.hardware.gpu_vram_bytes {
+                    Some(vram) => format!("  /  {} VRAM", bytes(vram)),
+                    None => String::new(),
+                };
                 note(
                     ui,
                     &format!(
-                        "Dated {}  /  {ram}  /  {cpus}. Pick one to prefill the form, then preview offline.",
+                        "Dated {}  /  {ram}{gpu}  /  {cpus}. Pick one to prefill the form, then preview offline.",
                         report.starter_list_date
                     ),
                 );
+                note(ui, &report.device_summary);
                 let packs = modelprepper::fit::capability_packs_with(
                     report.hardware.clone(),
                     report.network_route,

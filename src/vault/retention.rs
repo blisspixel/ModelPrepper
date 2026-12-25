@@ -47,13 +47,16 @@ pub struct RetentionPolicy {
 }
 
 impl RetentionPolicy {
-    /// Default policy: `keep-all`, keep 2 revisions when `make-room` is previewed,
-    /// and reserve half of `max_stored_bytes` for the protected stash.
+    /// Default policy reads `[retention]` from config (defaulting to `keep-all`,
+    /// keep 2 revisions, and half of `max_stored_bytes` for the protected stash).
     pub fn default_for(config: &Config) -> Self {
         Self {
-            mode: RetentionMode::KeepAll,
-            keep_revisions: 2,
-            stash_cap_bytes: config.storage.max_stored_bytes / 2,
+            mode: RetentionMode::parse(&config.retention.mode).unwrap_or(RetentionMode::KeepAll),
+            keep_revisions: config.retention.keep_revisions.max(1),
+            stash_cap_bytes: config
+                .retention
+                .stash_cap_bytes
+                .unwrap_or(config.storage.max_stored_bytes / 2),
         }
     }
 
