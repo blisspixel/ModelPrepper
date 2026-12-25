@@ -174,6 +174,15 @@ pub enum SetupCommand {
         /// New snapshot file outside the catalog and managed volumes.
         #[arg(long)]
         output: PathBuf,
+        /// Encrypt the snapshot using PBKDF2-HMAC-SHA256 and ChaCha20-Poly1305.
+        #[arg(long)]
+        encrypt: bool,
+        /// Path to a regular file containing the encryption passphrase.
+        #[arg(long, conflicts_with = "passphrase_env")]
+        passphrase_file: Option<PathBuf>,
+        /// Name of an environment variable holding the encryption passphrase.
+        #[arg(long, conflicts_with = "passphrase_file")]
+        passphrase_env: Option<String>,
     },
     /// Restore a saved SQLite catalog snapshot into a missing catalog directory.
     CatalogRestore {
@@ -186,6 +195,12 @@ pub enum SetupCommand {
         /// Optional expected lowercase SHA-256 of the snapshot file.
         #[arg(long)]
         sha256: Option<String>,
+        /// Path to a regular file containing the decryption passphrase.
+        #[arg(long, conflicts_with = "passphrase_env")]
+        passphrase_file: Option<PathBuf>,
+        /// Name of an environment variable holding the decryption passphrase.
+        #[arg(long, conflicts_with = "passphrase_file")]
+        passphrase_env: Option<String>,
     },
     /// Inspect catalog, preserved copies, and disk identities offline.
     Status {
@@ -301,7 +316,7 @@ pub enum ReviewCommand {
     /// Preview a model offline, or show the dated starter list with --starter.
     Add {
         /// Hugging Face owner/model or official model page URL.
-        #[arg(required_unless_present = "starter")]
+        #[arg(required_unless_present_any = ["starter", "packs"])]
         source: Option<String>,
         /// Existing vault configuration file.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
@@ -316,8 +331,11 @@ pub enum ReviewCommand {
         #[arg(long, conflicts_with = "starter")]
         review: bool,
         /// Show the dated offline starter list with local hardware and disk fit.
-        #[arg(long, conflicts_with_all = ["source", "review", "select", "revision"])]
+        #[arg(long, conflicts_with_all = ["source", "review", "select", "revision", "packs"])]
         starter: bool,
+        /// Show dated hardware-tiered offline capability packs without approving downloads.
+        #[arg(long, conflicts_with_all = ["source", "review", "select", "revision", "starter"])]
+        packs: bool,
     },
     /// Resolve a public model to a pinned commit and inspect its license evidence.
     Resolve {
@@ -662,7 +680,7 @@ pub enum LocalCopiesCommand {
         #[arg(long)]
         max_bytes: Option<String>,
         /// Check previously unverified and oldest-verified copies first.
-        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        #[arg(long, num_args = 0..=1, default_missing_value = "true", default_value_t = true)]
         oldest_first: bool,
     },
     /// Repair a damaged custody copy from a verified replica, or heal a replica from custody.
@@ -684,6 +702,28 @@ pub enum LocalCopiesCommand {
     Parity {
         #[command(subcommand)]
         action: ParityAction,
+    },
+    /// Owner Ed25519 signing, verification, and OMS envelope inspection.
+    Sign {
+        #[command(subcommand)]
+        action: SignAction,
+    },
+    /// Export a read-only runtime view outside managed vault volumes.
+    ViewExport {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Custody plan id to project as a read-only runtime view.
+        #[arg(long)]
+        plan: String,
+        /// New absolute directory path outside the catalog, staging, and vault volumes.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Preview or inspect a pinned GitHub Releases runtime tag without downloading assets.
+    RuntimeRelease {
+        #[command(subcommand)]
+        action: RuntimeReleaseAction,
     },
     /// Export one verified sealed bundle as an RFC 8493 BagIt v1.0 directory.
     ExportBagit {
@@ -756,6 +796,9 @@ pub enum LocalCopiesCommand {
         /// Copy into the vault and leave the source in place. This is the default.
         #[arg(long)]
         copy: bool,
+        /// Reuse identical verified custody files on the same volume via copy_file_range.
+        #[arg(long)]
+        dedup: bool,
     },
     /// Download, verify and seal an approved revision.
     Fetch {
@@ -844,6 +887,85 @@ pub enum ParityAction {
         /// Custody plan id to repair.
         #[arg(long)]
         plan: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(term_width = 80)]
+pub enum SignAction {
+    /// Generate a fresh private Ed25519 owner signing key file.
+    Keygen {
+        /// New absolute path for the private key file.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Sign one verified custody bundle manifest with an owner Ed25519 key.
+    Bundle {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Custody plan id to sign.
+        #[arg(long)]
+        plan: String,
+        /// Absolute path to the private Ed25519 key file.
+        #[arg(long)]
+        key: PathBuf,
+    },
+    /// Verify an owner Ed25519 signature over a bundle manifest offline.
+    Verify {
+        /// Directory holding `modelprepper-bundle.json` and its signature sidecar.
+        #[arg(long)]
+        bundle: PathBuf,
+        /// Optional expected lowercase 64-hex Ed25519 public key.
+        #[arg(long)]
+        public_key: Option<String>,
+    },
+    /// Sign a readiness recipe's version 2 recorded drill observation offline.
+    Drill {
+        /// Input readiness recipe JSON file.
+        #[arg(long)]
+        recipe: PathBuf,
+        /// Absolute path to the private Ed25519 key file.
+        #[arg(long)]
+        key: PathBuf,
+        /// New absolute output path for the signed recipe JSON file.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Structurally inspect an OpenSSF Model Signing or Sigstore JSON envelope offline.
+    InspectOms {
+        /// Absolute path to the OMS or Sigstore JSON envelope file.
+        #[arg(long)]
+        envelope: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(term_width = 80)]
+pub enum RuntimeReleaseAction {
+    /// Preview the exact GitHub Releases API URL offline.
+    Preview {
+        /// GitHub repository in owner/name form.
+        #[arg(long)]
+        repo: String,
+        /// Exact pinned release tag.
+        #[arg(long)]
+        tag: String,
+    },
+    /// Inspect release assets from a saved JSON snapshot or one live tag query.
+    Inspect {
+        /// Vault configuration file used for proxy routing on live queries.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Optional saved GitHub Releases JSON snapshot path for offline inspection.
+        #[arg(long)]
+        snapshot: Option<PathBuf>,
+        /// GitHub repository in owner/name form.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Exact pinned release tag.
+        #[arg(long)]
+        tag: Option<String>,
     },
 }
 
@@ -1161,7 +1283,19 @@ pub(crate) fn execute_with(
             select,
             review,
             starter,
+            packs,
         }) => {
+            if packs {
+                let located = if config.exists() {
+                    Some(located_config(&config)?)
+                } else {
+                    None
+                };
+                let report = crate::fit::capability_packs(located.as_ref())?;
+                return show(&view, &report, true, |report| {
+                    crate::present::render_capability_packs(report, view.columns)
+                });
+            }
             if starter {
                 let located = if config.exists() {
                     Some(located_config(&config)?)
@@ -1290,8 +1424,27 @@ pub(crate) fn execute_with(
                 crate::present::render_registration(r, view.color, view.columns)
             })
         }
-        Command::Setup(SetupCommand::CatalogBackup { config, output }) => {
-            let snapshot = crate::vault::backup_catalog(&located_config(&config)?, &output)?;
+        Command::Setup(SetupCommand::CatalogBackup {
+            config,
+            output,
+            encrypt,
+            passphrase_file,
+            passphrase_env,
+        }) => {
+            let passphrase = if encrypt || passphrase_file.is_some() || passphrase_env.is_some() {
+                Some(crate::vault::read_passphrase(
+                    passphrase_file.as_deref(),
+                    passphrase_env.as_deref(),
+                )?)
+            } else {
+                None
+            };
+            let snapshot = crate::vault::backup_catalog_with_options(
+                &located_config(&config)?,
+                &output,
+                None,
+                passphrase.as_deref(),
+            )?;
             show(&view, &snapshot, true, |snapshot| {
                 crate::present::render_catalog_backup(snapshot, view.color, view.columns)
             })
@@ -1300,11 +1453,23 @@ pub(crate) fn execute_with(
             config,
             snapshot,
             sha256,
+            passphrase_file,
+            passphrase_env,
         }) => {
-            let report = crate::vault::restore_catalog_snapshot(
+            let passphrase = if passphrase_file.is_some() || passphrase_env.is_some() {
+                Some(crate::vault::read_passphrase(
+                    passphrase_file.as_deref(),
+                    passphrase_env.as_deref(),
+                )?)
+            } else {
+                None
+            };
+            let report = crate::vault::restore_catalog_snapshot_with_options(
                 &located_config(&config)?,
                 &snapshot,
                 sha256.as_deref(),
+                passphrase.as_deref(),
+                |_, _| {},
             )?;
             show(&view, &report, true, |report| {
                 crate::present::render_catalog_restore(report, view.color, view.columns)
@@ -1710,6 +1875,86 @@ pub(crate) fn execute_with(
                 })
             }
         },
+        Command::LocalCopies(LocalCopiesCommand::Sign { action }) => match action {
+            SignAction::Keygen { output } => {
+                let report = crate::vault::keygen(&output)?;
+                show(&view, &report, true, |r| {
+                    crate::present::render_keygen(r, view.columns)
+                })
+            }
+            SignAction::Bundle { config, plan, key } => {
+                let report = crate::vault::sign_bundle(&located_config(&config)?, &plan, &key)?;
+                show(&view, &report, true, |r| {
+                    crate::present::render_bundle_sign(r, view.columns)
+                })
+            }
+            SignAction::Verify { bundle, public_key } => {
+                let report = crate::vault::verify_bundle_signature(&bundle, public_key.as_deref())?;
+                show(&view, &report, report.ok, |r| {
+                    crate::present::render_bundle_verify_sig(r, view.columns)
+                })
+            }
+            SignAction::Drill {
+                recipe,
+                key,
+                output,
+            } => {
+                let report = crate::readiness::sign_drill_recipe(&recipe, &key, &output)?;
+                show(&view, &report, true, |r| {
+                    crate::present::render_drill_sign(r, view.columns)
+                })
+            }
+            SignAction::InspectOms { envelope } => {
+                let report = crate::vault::inspect_oms_envelope(&envelope)?;
+                show(&view, &report, true, |r| {
+                    crate::present::render_oms_inspection(r, view.columns)
+                })
+            }
+        },
+        Command::LocalCopies(LocalCopiesCommand::ViewExport {
+            config,
+            plan,
+            output,
+        }) => {
+            let report = crate::vault::export_view(&located_config(&config)?, &plan, &output)?;
+            show(&view, &report, true, |r| {
+                crate::present::render_view_export(r, view.columns)
+            })
+        }
+        Command::LocalCopies(LocalCopiesCommand::RuntimeRelease { action }) => match action {
+            RuntimeReleaseAction::Preview { repo, tag } => {
+                let report = crate::runtime_release::preview(&repo, &tag)?;
+                show(&view, &report, true, |r| {
+                    crate::present::render_runtime_release_preview(r, view.columns)
+                })
+            }
+            RuntimeReleaseAction::Inspect {
+                config,
+                snapshot,
+                repo,
+                tag,
+            } => {
+                let report = if let Some(snap) = snapshot {
+                    crate::runtime_release::inspect_snapshot(
+                        &snap,
+                        repo.as_deref(),
+                        tag.as_deref(),
+                    )?
+                } else {
+                    let (Some(r), Some(t)) = (repo.as_deref(), tag.as_deref()) else {
+                        return Err(Error::new(
+                            "invalid_arguments",
+                            "provide --snapshot or both --repo and --tag",
+                        ));
+                    };
+                    let loaded = config.as_deref().map(located_config).transpose()?;
+                    crate::runtime_release::inspect_live(loaded.as_ref(), r, t)?
+                };
+                show(&view, &report, true, |r| {
+                    crate::present::render_runtime_release(r, view.columns)
+                })
+            }
+        },
         Command::LocalCopies(LocalCopiesCommand::ExportBagit {
             config,
             plan,
@@ -1771,7 +2016,8 @@ pub(crate) fn execute_with(
             path,
             move_source,
             copy: _,
-        }) => adopt_local(&view, quiet, &config, &plan, &path, move_source),
+            dedup,
+        }) => adopt_local(&view, quiet, &config, &plan, &path, move_source, dedup),
         Command::LocalCopies(LocalCopiesCommand::Fetch {
             config,
             plan,
@@ -2281,6 +2527,7 @@ fn adopt_local(
     plan: &str,
     path: &Path,
     move_source: bool,
+    dedup: bool,
 ) -> Result<CommandOutput> {
     let loaded = located_config(config)?;
     let expected = crate::vault::show_proposal(&loaded, plan)
@@ -2288,11 +2535,12 @@ fn adopt_local(
         .unwrap_or(0);
     let mut progress =
         crate::present::ProgressLine::stderr(view.stderr_terminal, quiet, view.columns, expected);
-    let outcome = crate::vault::adopt(
+    let outcome = crate::vault::adopt_with_dedup(
         &loaded,
         plan,
         path,
         move_source,
+        dedup,
         &mut |phase, file, done, total| progress.update(phase, file, done, total),
     )?;
     match outcome {

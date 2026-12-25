@@ -192,6 +192,8 @@ mod tests {
             size_bytes: 1024,
             license_id: "mit".into(),
             excluded: vec!["model.bin".into()],
+            deduplicated_files: 0,
+            deduplicated_bytes: 0,
         };
         let labels = render(360., |ui| receipt(ui, &adopted));
         for text in [

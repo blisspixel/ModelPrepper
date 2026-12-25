@@ -56,18 +56,18 @@ The native desktop app wraps the same Rust library as the CLI for Linux x64/ARM6
 
 ## Install and build
 
-Current `v0.x` previews publish checksummed artifacts and GitHub build attestations as prereleases (`v0.24.0`). Clean-machine multi-OS and physical media drills remain tracked in [roadmap](docs/roadmap.md). See [installation](docs/installation.md) for checksum verification, offline archive flags, and catalog backup instructions before upgrading.
+Current `v0.x` previews publish checksummed artifacts and GitHub build attestations as prereleases (`v0.25.0`). Clean-machine multi-OS and physical media drills remain tracked in [roadmap](docs/roadmap.md). See [installation](docs/installation.md) for checksum verification, offline archive flags, and catalog backup instructions before upgrading.
 
 - **Windows PowerShell (CLI):**
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.24.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.25.0
 ```
 
 - **Linux / macOS Apple silicon (CLI):**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.24.0
+curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.25.0
 ```
 
 - **Build from source** with the [pinned Rust toolchain](rust-toolchain.toml):

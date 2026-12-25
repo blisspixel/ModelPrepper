@@ -27,6 +27,7 @@ pub mod plan;
 mod present;
 mod readiness;
 mod runtime;
+pub mod runtime_release;
 pub mod schedule;
 mod scout;
 pub mod settings;

@@ -109,6 +109,8 @@ pub struct RetentionPreviewReport {
     pub reclaimable_bytes: u64,
     pub unmeasured_count: usize,
     pub stash_over_cap: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allocated_total_bytes: Option<u64>,
     pub entries: Vec<RetentionEntry>,
     pub guidance: String,
 }
@@ -444,6 +446,8 @@ pub fn retention_preview(
             .into()
     };
 
+    let allocated_total_bytes = sum_custody_allocated_bytes(conn, config);
+
     Ok(RetentionPreviewReport {
         schema_version: 1,
         dry_run: true,
@@ -465,9 +469,43 @@ pub fn retention_preview(
         reclaimable_bytes,
         unmeasured_count,
         stash_over_cap,
+        allocated_total_bytes,
         entries,
         guidance,
     })
+}
+
+#[cfg(unix)]
+fn sum_custody_allocated_bytes(conn: &rusqlite::Connection, config: &Config) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let mut stmt = conn
+        .prepare("SELECT volume_label, relative_dir, manifest FROM custody")
+        .ok()?;
+    let rows: Vec<(String, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .ok()?
+        .collect::<std::result::Result<_, _>>()
+        .ok()?;
+    let mut total = 0u64;
+    for (label, rel, manifest) in rows {
+        let vol = config.volumes.iter().find(|v| v.label == label)?;
+        let entries: Vec<serde_json::Value> = serde_json::from_str(&manifest).ok()?;
+        let base = vol.path.join(rel);
+        for entry in entries {
+            let path = entry.get("path").and_then(serde_json::Value::as_str)?;
+            let meta = std::fs::symlink_metadata(crate::verify::local_path(&base, path)).ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            total = total.checked_add(meta.blocks().saturating_mul(512))?;
+        }
+    }
+    Some(total)
+}
+
+#[cfg(not(unix))]
+fn sum_custody_allocated_bytes(_conn: &rusqlite::Connection, _config: &Config) -> Option<u64> {
+    None
 }
 
 #[cfg(test)]

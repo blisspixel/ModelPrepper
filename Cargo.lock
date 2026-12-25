@@ -581,8 +581,9 @@ dependencies = [
 
 [[package]]
 name = "modelprepper"
-version = "0.24.0"
+version = "0.25.0"
 dependencies = [
+ "aws-lc-rs",
  "clap",
  "fs4",
  "rusqlite",

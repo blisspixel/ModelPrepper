@@ -1,37 +1,37 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-24T22:03:27+00:00",
+  "captured_at": "2026-12-25T00:58:41+00:00",
   "platform": "Linux",
-  "version": "modelprepper 0.24.0",
-  "source_digest": "642511c5268ae94736df94d59e641535c48f023913c68fb71b8b5a79fdbf9ebe",
+  "version": "modelprepper 0.25.0",
+  "source_digest": "1fa5e1056054421fefaf4a69f5b2dc6c5e3397d4f66a75b6c078b0f640c4c05e",
   "captures": [
     {
       "command": "modelprepper --help",
       "output": "cli-help.txt",
       "image": "cli-help.png",
-      "output_sha256": "96550135e7533e29527d628e123338f961b2a6b5029583e35dcb79854fe3c1e1",
-      "image_sha256": "26d24dafc03e01e29f36b31711006c649bc357dfd1556040a0407d1e93e68ead"
+      "output_sha256": "10e026a2c8a0b2605ffff07ae4843c6d6b2e63a8b7b4d7740e7d773c7a7d44c2",
+      "image_sha256": "50c9cef9b25ab55a47df9fa33cfcf47dab6ce90650f22cb19854115662cff591"
     },
     {
       "command": "modelprepper setup --root vault --config config.toml --reserve 1GB --budget 1GB",
       "output": "cli-setup.txt",
       "image": "cli-setup.png",
-      "output_sha256": "c08cbb6f31132e83894abd5b6d54885188c64e76b232dc237e5a08b0caaa73b3",
-      "image_sha256": "903e2f6e1a015d147d37c00313f388d0b0e2ebd5974c4661d3896067b6ba33a9"
+      "output_sha256": "7bda8c4cf48ad844cba6e8964a3388cc3c3ded7ce80c15a124d368238f418e41",
+      "image_sha256": "d9f2fb055338d79aef01c68ca997e1b0df3f17e524ae047df938227ee1734f2f"
     },
     {
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "0311484a1d314f710feecc8c45f69f6e2ad7f1dd9833b4b5c1bad132a81cc78c",
-      "image_sha256": "a75b6578260157501d17fd70941cbef990c66c46649d73ab8f4ebc486156edd8"
+      "output_sha256": "c28e6c4d7e2409f1e2f3215fef654a7bb385442f7714ea07c743e415b56b2f15",
+      "image_sha256": "1904ce7db76e4913d41126bb5794d6597779e52aa767d80b7be4a05cd8b2dbc1"
     },
     {
       "command": "modelprepper add Qwen/Qwen2.5-0.5B-Instruct --config config.toml",
       "output": "cli-add.txt",
       "image": "cli-add.png",
-      "output_sha256": "11386a34deba7f952b53e2e28e651bb15a0006e0ae4d4aad4e4e9383f262c2f2",
-      "image_sha256": "b2bfef97231837ddc90bc796011c8bbb7d8169ff814f10c9205188b289bb2483"
+      "output_sha256": "82fc2dd47a3730fa6e1d576367264aeeb7ca38b2532579314ce1ee0dd945ac59",
+      "image_sha256": "7a3d10cc1b9984278c850a6907e74ccc06bacbaa925a8680a05108a25403a867"
     }
   ]
 }

@@ -37,6 +37,15 @@ pub use interchange::{
 };
 mod scrub;
 pub use scrub::{RepairReport, ScrubEntry, ScrubReport, repair, scrub};
+mod signing;
+pub use signing::{
+    BUNDLE_SIG_NAME, BUNDLE_SIG_TMP, BundleSignatureReport, BundleSignatureVerifyReport,
+    KeygenReport, OmsInspectionReport, inspect_oms_envelope, keygen, sign_bundle,
+    verify_bundle_signature,
+};
+pub(crate) use signing::{load_ed25519_keypair, verify_ed25519};
+mod view;
+pub use view::{VIEW_MANIFEST, ViewExport, export_view};
 mod parity;
 pub use parity::{
     PARITY_SIDECAR, ParityCreateReport, ParityRepairReport, ParityReport, parity_create,
@@ -47,7 +56,8 @@ pub(crate) use register::lock_settings;
 pub use register::{VolumeRegistration, register_volume};
 mod measurement;
 pub use backup::{
-    CatalogBackup, CatalogRestore, backup_catalog, backup_catalog_for, restore_catalog_snapshot,
+    CatalogBackup, CatalogRestore, backup_catalog, backup_catalog_for, backup_catalog_with_options,
+    read_passphrase, restore_catalog_snapshot, restore_catalog_snapshot_with_options,
     restore_catalog_snapshot_with_progress,
 };
 pub use measurement::PayloadReads;
@@ -71,8 +81,8 @@ mod watch;
 pub use crate::filesystem::FilesystemRole;
 pub use crate::verify::{Verification, VerifiedFile};
 pub use adoption::{
-    Adoption, Outcome, PROVENANCE_LOCAL_UPSTREAM, adopt, copy_local, copy_local_with_progress,
-    verify_local, verify_local_with_progress,
+    Adoption, Outcome, PROVENANCE_LOCAL_UPSTREAM, adopt, adopt_with_dedup, copy_local,
+    copy_local_with_progress, verify_local, verify_local_with_progress,
 };
 pub(crate) use collection::{
     custody_matches, list_collections, read_collection, remove_collection, write_collection,

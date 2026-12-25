@@ -780,6 +780,7 @@ fn absent_optional_files_stay_out_of_the_copy_manifest_and_move() {
                 path: sample.download.clone(),
                 move_source: false,
                 copy: true,
+                dedup: false,
             }),
         },
         crate::cli::View {
@@ -1560,6 +1561,7 @@ fn adopt_preflight_and_helper_guards_cover_rejections_and_mismatches() {
         }],
         selected: Vec::new(),
         excluded: Vec::new(),
+        template_findings: Vec::new(),
         message: "extra".into(),
     };
     super::discard_staging_extras(&staging, &make_extra("nested/deep/stray.bin")).unwrap();
@@ -1685,4 +1687,68 @@ fn locator_declarations_do_not_authenticate_links_or_replace_local_byte_checks()
     ));
     assert_eq!(compare(&manifest).coverage, "complete_digest_match");
     assert!(status(&config).unwrap().preserved.is_empty());
+}
+
+#[test]
+fn adopt_with_dedup_reuses_same_volume_verified_donor_and_falls_back_on_damage() {
+    let (_dir, config) = setup();
+    let choice = crate::config::FileChoice::default();
+    let first = sample(true);
+    let plan1 = stored_with(&config, &first, &choice);
+    let first_out = super::adopt_with_dedup(
+        &config,
+        &plan1,
+        &first.download,
+        false,
+        true,
+        &mut |_, _, _, _| {},
+    )
+    .unwrap();
+    let first_path = match first_out {
+        Outcome::Recorded(a) => {
+            assert_eq!(a.deduplicated_files, 0);
+            a.path
+        }
+        Outcome::Mismatch(m) => panic!("unexpected mismatch: {m:?}"),
+    };
+
+    let mut second = sample(true);
+    second.inventory.source.resolved_revision = "fedcba9876543210fedcba9876543210fedcba98".into();
+    let plan2 = stored_with(&config, &second, &choice);
+    let second_out = super::adopt_with_dedup(
+        &config,
+        &plan2,
+        &second.download,
+        false,
+        true,
+        &mut |_, _, _, _| {},
+    )
+    .unwrap();
+    let second_path = match second_out {
+        Outcome::Recorded(a) => {
+            assert!(a.deduplicated_files > 0);
+            assert!(a.deduplicated_bytes > 0);
+            a.path
+        }
+        Outcome::Mismatch(m) => panic!("unexpected mismatch: {m:?}"),
+    };
+
+    let weight = first_path.join("model.safetensors");
+    let mut damaged = fs::read(&weight).unwrap();
+    damaged[0] ^= 0xFF;
+    fs::write(&weight, damaged).unwrap();
+    let _ = fs::remove_file(second_path.join("model.safetensors"));
+    let mut third = sample(true);
+    third.inventory.source.resolved_revision = "1111111122222222333333334444444455555555".into();
+    let plan3 = stored_with(&config, &third, &choice);
+    let third_out = super::adopt_with_dedup(
+        &config,
+        &plan3,
+        &third.download,
+        false,
+        true,
+        &mut |_, _, _, _| {},
+    )
+    .unwrap();
+    assert!(matches!(third_out, Outcome::Recorded(_)));
 }

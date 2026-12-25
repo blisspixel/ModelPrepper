@@ -21,6 +21,168 @@ pub struct CatalogBackup {
     pub output: PathBuf,
     pub size_bytes: u64,
     pub sha256: String,
+    #[serde(default)]
+    pub encrypted: bool,
+}
+
+const ENC_MAGIC: &[u8; 8] = b"MPENC001";
+const ENC_VERSION: u32 = 1;
+const ENC_ITERATIONS: u32 = 600_000;
+const ENC_HEADER_LEN: usize = 52;
+const ENC_SALT_LEN: usize = 16;
+const ENC_NONCE_LEN: usize = 12;
+const ENC_TAG_LEN: usize = 16;
+const PASSPHRASE_FILE_CAP: u64 = 4096;
+
+/// Read a backup passphrase from either a regular non-symlink file or an environment variable.
+/// Never accepts passphrases directly on command-line arguments.
+pub fn read_passphrase(file: Option<&Path>, env_var: Option<&str>) -> Result<Vec<u8>> {
+    if file.is_some() && env_var.is_some() {
+        return Err(Error::new(
+            "invalid_arguments",
+            "provide either --passphrase-file or --passphrase-env, not both",
+        ));
+    }
+    let raw = if let Some(path) = file {
+        check_path(path)?;
+        let meta = fs::symlink_metadata(path)
+            .map_err(|_| Error::new("invalid_passphrase", "passphrase file does not exist"))?;
+        if is_link_or_reparse(&meta) || !meta.is_file() || meta.len() > PASSPHRASE_FILE_CAP {
+            return Err(Error::new(
+                "invalid_passphrase",
+                "passphrase file must be a regular file within 4 KiB",
+            ));
+        }
+        let mut bytes = Vec::new();
+        use std::io::Read;
+        fs::File::open(path)
+            .map_err(io)?
+            .take(PASSPHRASE_FILE_CAP + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io)?;
+        bytes
+    } else if let Some(name) = env_var {
+        let value = std::env::var(name).map_err(|_| {
+            Error::new(
+                "invalid_passphrase",
+                format!("environment variable {name} is not set"),
+            )
+        })?;
+        value.into_bytes()
+    } else {
+        return Err(Error::new(
+            "passphrase_required",
+            "provide --passphrase-file or --passphrase-env",
+        ));
+    };
+    let mut trimmed = raw;
+    while matches!(trimmed.last(), Some(b'\n' | b'\r')) {
+        trimmed.pop();
+    }
+    if trimmed.is_empty() {
+        return Err(Error::new(
+            "invalid_passphrase",
+            "backup passphrase must not be empty",
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn derive_backup_key(passphrase: &[u8], salt: &[u8], iterations: u32) -> Result<[u8; 32]> {
+    let iter = std::num::NonZeroU32::new(iterations)
+        .ok_or_else(|| Error::new("invalid_snapshot", "invalid PBKDF2 iteration count"))?;
+    let mut key = [0u8; 32];
+    aws_lc_rs::pbkdf2::derive(
+        aws_lc_rs::pbkdf2::PBKDF2_HMAC_SHA256,
+        iter,
+        salt,
+        passphrase,
+        &mut key,
+    );
+    Ok(key)
+}
+
+fn encrypt_snapshot_bytes(plaintext: &[u8], passphrase: &[u8]) -> Result<Vec<u8>> {
+    use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+    use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+    let rng = SystemRandom::new();
+    let mut salt = [0u8; ENC_SALT_LEN];
+    let mut nonce_bytes = [0u8; ENC_NONCE_LEN];
+    rng.fill(&mut salt)
+        .map_err(|_| Error::new("crypto_failed", "system randomness unavailable"))?;
+    rng.fill(&mut nonce_bytes)
+        .map_err(|_| Error::new("crypto_failed", "system randomness unavailable"))?;
+    let mut header = [0u8; ENC_HEADER_LEN];
+    header[0..8].copy_from_slice(ENC_MAGIC);
+    header[8..12].copy_from_slice(&ENC_VERSION.to_le_bytes());
+    header[12..16].copy_from_slice(&ENC_ITERATIONS.to_le_bytes());
+    header[16..32].copy_from_slice(&salt);
+    header[32..44].copy_from_slice(&nonce_bytes);
+    header[44..52].copy_from_slice(&(plaintext.len() as u64).to_le_bytes());
+
+    let key_bytes = derive_backup_key(passphrase, &salt, ENC_ITERATIONS)?;
+    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key_bytes)
+        .map_err(|_| Error::new("crypto_failed", "failed to initialize AEAD cipher"))?;
+    let key = LessSafeKey::new(unbound);
+    let mut in_out = Vec::with_capacity(plaintext.len() + ENC_TAG_LEN);
+    in_out.extend_from_slice(plaintext);
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce_bytes),
+        Aad::from(&header[..]),
+        &mut in_out,
+    )
+    .map_err(|_| Error::new("crypto_failed", "failed to encrypt catalog snapshot"))?;
+
+    let mut out = Vec::with_capacity(ENC_HEADER_LEN + in_out.len());
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&in_out);
+    Ok(out)
+}
+
+fn decrypt_snapshot_bytes(envelope: &[u8], passphrase: &[u8]) -> Result<Vec<u8>> {
+    use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+    if envelope.len() < ENC_HEADER_LEN + ENC_TAG_LEN || &envelope[0..8] != ENC_MAGIC {
+        return Err(Error::new(
+            "decryption_failed",
+            "encrypted catalog snapshot header is invalid",
+        ));
+    }
+    let header = &envelope[..ENC_HEADER_LEN];
+    let version = u32::from_le_bytes(header[8..12].try_into().expect("4 bytes"));
+    let iterations = u32::from_le_bytes(header[12..16].try_into().expect("4 bytes"));
+    let salt = &header[16..32];
+    let nonce_bytes: [u8; ENC_NONCE_LEN] = header[32..44].try_into().expect("12 bytes");
+    let plaintext_len = u64::from_le_bytes(header[44..52].try_into().expect("8 bytes"));
+    let expected_len = (ENC_HEADER_LEN as u64)
+        .checked_add(plaintext_len)
+        .and_then(|n| n.checked_add(ENC_TAG_LEN as u64));
+    if version != ENC_VERSION
+        || !(10_000..=5_000_000).contains(&iterations)
+        || expected_len != Some(envelope.len() as u64)
+    {
+        return Err(Error::new(
+            "decryption_failed",
+            "encrypted catalog snapshot parameters are unsupported or tampered",
+        ));
+    }
+    let key_bytes = derive_backup_key(passphrase, salt, iterations)?;
+    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key_bytes)
+        .map_err(|_| Error::new("crypto_failed", "failed to initialize AEAD cipher"))?;
+    let key = LessSafeKey::new(unbound);
+    let mut buf = envelope[ENC_HEADER_LEN..].to_vec();
+    let plain = key
+        .open_in_place(
+            Nonce::assume_unique_for_key(nonce_bytes),
+            Aad::from(header),
+            &mut buf,
+        )
+        .map_err(|_| {
+            Error::new(
+                "decryption_failed",
+                "could not decrypt catalog snapshot; check passphrase and file integrity",
+            )
+        })?;
+    Ok(plain.to_vec())
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -48,6 +210,17 @@ pub fn backup_catalog_for(
     config: &Config,
     output: &Path,
     expected_vault: Option<&str>,
+) -> Result<CatalogBackup> {
+    backup_catalog_with_options(config, output, expected_vault, None)
+}
+
+/// Create a standalone catalog snapshot, optionally authenticated-encrypted with
+/// PBKDF2-HMAC-SHA256 + ChaCha20-Poly1305 (`MPENC001` envelope).
+pub fn backup_catalog_with_options(
+    config: &Config,
+    output: &Path,
+    expected_vault: Option<&str>,
+    passphrase: Option<&[u8]>,
 ) -> Result<CatalogBackup> {
     let catalog = open_catalog(config, false)?;
     let ownership = identities(&catalog, config)?;
@@ -127,15 +300,34 @@ pub fn backup_catalog_for(
     }
     snapshot.close().map_err(|(_, e)| db(e))?;
     temporary.as_file().sync_all().map_err(io)?;
-    let size_bytes = temporary.as_file().metadata().map_err(io)?.len();
-    let hash = hash_exact(
-        temporary.reopen().map_err(io)?,
-        size_bytes,
-        crate::inventory::HashAlgorithm::Sha256,
-        |_| {},
-    )?;
+    let encrypted = passphrase.is_some();
+    let (final_temp, size_bytes, sha256) = if let Some(pass) = passphrase {
+        use std::io::Write;
+        let plaintext = fs::read(temporary.path()).map_err(io)?;
+        let ciphertext = encrypt_snapshot_bytes(&plaintext, pass)?;
+        let mut enc_temp = tempfile::NamedTempFile::new_in(work.path()).map_err(io)?;
+        enc_temp.write_all(&ciphertext).map_err(io)?;
+        enc_temp.as_file().sync_all().map_err(io)?;
+        let len = ciphertext.len() as u64;
+        let hash = hash_exact(
+            enc_temp.reopen().map_err(io)?,
+            len,
+            crate::inventory::HashAlgorithm::Sha256,
+            |_| {},
+        )?;
+        (enc_temp, len, hash.sha256)
+    } else {
+        let len = temporary.as_file().metadata().map_err(io)?.len();
+        let hash = hash_exact(
+            temporary.reopen().map_err(io)?,
+            len,
+            crate::inventory::HashAlgorithm::Sha256,
+            |_| {},
+        )?;
+        (temporary, len, hash.sha256)
+    };
     require_unused(&output)?;
-    temporary.persist_noclobber(&output).map_err(|e| {
+    final_temp.persist_noclobber(&output).map_err(|e| {
         if e.error.kind() == std::io::ErrorKind::AlreadyExists {
             Error::new("output_exists", "choose a new backup file")
         } else {
@@ -148,7 +340,8 @@ pub fn backup_catalog_for(
         vault_id: ownership.vault_id,
         output,
         size_bytes,
-        sha256: hash.sha256,
+        sha256,
+        encrypted,
     })
 }
 
@@ -186,6 +379,17 @@ pub fn restore_catalog_snapshot_with_progress(
     config: &Config,
     snapshot: &Path,
     expected_sha256: Option<&str>,
+    progress: impl FnMut(u64, u64),
+) -> Result<CatalogRestore> {
+    restore_catalog_snapshot_with_options(config, snapshot, expected_sha256, None, progress)
+}
+
+/// Restore either a plaintext SQLite snapshot or an `MPENC001` authenticated-encrypted snapshot.
+pub fn restore_catalog_snapshot_with_options(
+    config: &Config,
+    snapshot: &Path,
+    expected_sha256: Option<&str>,
+    passphrase: Option<&[u8]>,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<CatalogRestore> {
     config.validate()?;
@@ -258,6 +462,7 @@ pub fn restore_catalog_snapshot_with_progress(
             pre_dir.path(),
             config,
             expected_sha256,
+            passphrase,
             &mut progress,
         )?;
         fs::create_dir_all(&config.catalog_path).map_err(io)?;
@@ -294,6 +499,7 @@ pub fn restore_catalog_snapshot_with_progress(
         work.path(),
         config,
         expected_sha256,
+        passphrase,
         progress_cb,
     )?;
 
@@ -404,6 +610,7 @@ fn stage_and_validate_snapshot(
     stage_dir: &Path,
     config: &Config,
     expected_sha256: Option<&str>,
+    passphrase: Option<&[u8]>,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(tempfile::NamedTempFile, u64, String)> {
     let mut staged = tempfile::NamedTempFile::new_in(stage_dir).map_err(io)?;
@@ -426,6 +633,27 @@ fn stage_and_validate_snapshot(
             "checksum_mismatch",
             "snapshot SHA-256 does not match the expected checksum",
         ));
+    }
+    let mut magic = [0u8; 8];
+    let is_encrypted = {
+        use std::io::Read;
+        let mut f = staged.reopen().map_err(io)?;
+        f.read_exact(&mut magic).is_ok() && &magic == ENC_MAGIC
+    };
+    if is_encrypted {
+        use std::io::Write;
+        let Some(pass) = passphrase else {
+            return Err(Error::new(
+                "passphrase_required",
+                "snapshot is encrypted (MPENC001); provide --passphrase-file or --passphrase-env",
+            ));
+        };
+        let envelope = fs::read(staged.path()).map_err(io)?;
+        let plaintext = decrypt_snapshot_bytes(&envelope, pass)?;
+        let mut plain_temp = tempfile::NamedTempFile::new_in(stage_dir).map_err(io)?;
+        plain_temp.write_all(&plaintext).map_err(io)?;
+        plain_temp.as_file().sync_all().map_err(io)?;
+        staged = plain_temp;
     }
 
     let inspect = Connection::open_with_flags(staged.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -761,6 +989,195 @@ mod restore_tests {
         let restored = restore_catalog_snapshot(&config, &snap, Some(&backup.sha256)).unwrap();
         assert_eq!(restored.sha256, backup.sha256);
         assert!(config.catalog_path.join("catalog.sqlite3").is_file());
+
+        // Encrypted catalog backup + restore round-trip and tamper/passphrase checks.
+        let pass_file = root.join("pass.txt");
+        fs::write(&pass_file, "correct horse battery staple\n").unwrap();
+        let pass = read_passphrase(Some(&pass_file), None).unwrap();
+        assert_eq!(pass, b"correct horse battery staple");
+        assert_eq!(
+            read_passphrase(Some(&pass_file), Some("X"))
+                .unwrap_err()
+                .code,
+            "invalid_arguments"
+        );
+        assert_eq!(
+            read_passphrase(None, None).unwrap_err().code,
+            "passphrase_required"
+        );
+        let empty_pass = root.join("empty.txt");
+        fs::write(&empty_pass, "\n").unwrap();
+        assert_eq!(
+            read_passphrase(Some(&empty_pass), None).unwrap_err().code,
+            "invalid_passphrase"
+        );
+        let enc_snap = root.join("encrypted.mpenc");
+        let enc_backup =
+            backup_catalog_with_options(&config, &enc_snap, None, Some(&pass)).unwrap();
+        assert!(enc_backup.encrypted);
+        assert!(fs::read(&enc_snap).unwrap().starts_with(ENC_MAGIC));
+
+        fs::remove_dir_all(&config.catalog_path).unwrap();
+        assert_eq!(
+            restore_catalog_snapshot_with_options(&config, &enc_snap, None, None, |_, _| {})
+                .unwrap_err()
+                .code,
+            "passphrase_required"
+        );
+        assert_eq!(
+            restore_catalog_snapshot_with_options(
+                &config,
+                &enc_snap,
+                None,
+                Some(b"wrong-pass"),
+                |_, _| {}
+            )
+            .unwrap_err()
+            .code,
+            "decryption_failed"
+        );
+        let mut tampered = fs::read(&enc_snap).unwrap();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xFF;
+        let bad_snap = root.join("tampered.mpenc");
+        fs::write(&bad_snap, &tampered).unwrap();
+        assert_eq!(
+            restore_catalog_snapshot_with_options(&config, &bad_snap, None, Some(&pass), |_, _| {})
+                .unwrap_err()
+                .code,
+            "decryption_failed"
+        );
+        assert_eq!(
+            decrypt_snapshot_bytes(b"short", &pass).unwrap_err().code,
+            "decryption_failed"
+        );
+        // Missing passphrase file, directory passphrase path, unset env var, and bad header fields.
+        assert_eq!(
+            read_passphrase(Some(&root.join("no-pass.txt")), None)
+                .unwrap_err()
+                .code,
+            "invalid_passphrase"
+        );
+        let pass_dir = root.join("pass-dir");
+        fs::create_dir_all(&pass_dir).unwrap();
+        assert_eq!(
+            read_passphrase(Some(&pass_dir), None).unwrap_err().code,
+            "invalid_passphrase"
+        );
+        assert_eq!(
+            read_passphrase(None, Some("MODELPREPPER_MISSING_TEST_ENV_VAR_XYZ"))
+                .unwrap_err()
+                .code,
+            "invalid_passphrase"
+        );
+        let mut bad_ver = fs::read(&enc_snap).unwrap();
+        bad_ver[8] = 9;
+        assert_eq!(
+            decrypt_snapshot_bytes(&bad_ver, &pass).unwrap_err().code,
+            "decryption_failed"
+        );
+        let mut bad_iter = fs::read(&enc_snap).unwrap();
+        bad_iter[12..16].copy_from_slice(&5_u32.to_le_bytes());
+        assert_eq!(
+            decrypt_snapshot_bytes(&bad_iter, &pass).unwrap_err().code,
+            "decryption_failed"
+        );
+        let mut bad_len = fs::read(&enc_snap).unwrap();
+        bad_len.pop();
+        assert_eq!(
+            decrypt_snapshot_bytes(&bad_len, &pass).unwrap_err().code,
+            "decryption_failed"
+        );
+        let mut bad_magic = fs::read(&enc_snap).unwrap();
+        bad_magic[0] = b'X';
+        assert_eq!(
+            decrypt_snapshot_bytes(&bad_magic, &pass).unwrap_err().code,
+            "decryption_failed"
+        );
+        let huge_pass = root.join("huge-pass.txt");
+        fs::write(&huge_pass, vec![b'a'; (PASSPHRASE_FILE_CAP + 1) as usize]).unwrap();
+        assert_eq!(
+            read_passphrase(Some(&huge_pass), None).unwrap_err().code,
+            "invalid_passphrase"
+        );
+        let crlf_pass = root.join("crlf.txt");
+        fs::write(&crlf_pass, b"secret\r\n").unwrap();
+        assert_eq!(read_passphrase(Some(&crlf_pass), None).unwrap(), b"secret");
+        assert_eq!(
+            restore_catalog_snapshot_with_options(
+                &config,
+                &enc_snap,
+                Some(&"0".repeat(64)),
+                Some(&pass),
+                |_, _| {}
+            )
+            .unwrap_err()
+            .code,
+            "checksum_mismatch"
+        );
+        let enc_restored = restore_catalog_snapshot_with_options(
+            &config,
+            &enc_snap,
+            Some(&enc_backup.sha256),
+            Some(&pass),
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(enc_restored.vault_id, backup.vault_id);
+        assert!(config.catalog_path.join("catalog.sqlite3").is_file());
+        assert_eq!(
+            backup_catalog_for(&config, &root.join("wv.sqlite3"), Some("wrong-vault"))
+                .unwrap_err()
+                .code,
+            "vault_changed"
+        );
+        // Restore validation guards: sidecar suffix, directory, symlink, and overlapping path.
+        assert_eq!(
+            restore_catalog_snapshot_with_options(
+                &config,
+                &root.join("snap.sqlite3-wal"),
+                None,
+                None,
+                |_, _| {}
+            )
+            .unwrap_err()
+            .code,
+            "invalid_snapshot"
+        );
+        let snap_dir = root.join("snap-dir");
+        fs::create_dir_all(&snap_dir).unwrap();
+        assert_eq!(
+            restore_catalog_snapshot_with_options(&config, &snap_dir, None, None, |_, _| {})
+                .unwrap_err()
+                .code,
+            "invalid_snapshot"
+        );
+        #[cfg(unix)]
+        {
+            let snap_link = root.join("snap-link.mpenc");
+            std::os::unix::fs::symlink(&enc_snap, &snap_link).unwrap();
+            assert_eq!(
+                restore_catalog_snapshot_with_options(
+                    &config,
+                    &snap_link,
+                    None,
+                    Some(&pass),
+                    |_, _| {}
+                )
+                .unwrap_err()
+                .code,
+                "unsafe_vault_path"
+            );
+        }
+        let overlap_snap = config.catalog_path.join("inside.sqlite3");
+        fs::write(&overlap_snap, b"x").unwrap();
+        assert_eq!(
+            restore_catalog_snapshot_with_options(&config, &overlap_snap, None, None, |_, _| {})
+                .unwrap_err()
+                .code,
+            "overlapping_vault_paths"
+        );
+        fs::remove_file(&overlap_snap).unwrap();
     }
 }
 

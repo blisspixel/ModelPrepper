@@ -617,6 +617,219 @@ pub(crate) fn render_repair(r: &crate::vault::RepairReport, columns: usize) -> S
     lines.join("\n")
 }
 
+pub(crate) fn render_keygen(r: &crate::vault::KeygenReport, columns: usize) -> String {
+    [
+        verdict(
+            false,
+            columns,
+            GREEN,
+            r.status,
+            "  Ed25519 owner key created",
+        ),
+        field(columns, "path", &r.key_path.display().to_string()),
+        field(columns, "public key", &r.public_key_hex),
+    ]
+    .join("\n")
+}
+
+pub(crate) fn render_bundle_sign(
+    r: &crate::vault::BundleSignatureReport,
+    columns: usize,
+) -> String {
+    [
+        verdict(
+            false,
+            columns,
+            GREEN,
+            r.status,
+            "  Bundle manifest signed with owner Ed25519 key",
+        ),
+        field(columns, "plan", &r.plan_id[..r.plan_id.len().min(12)]),
+        field(columns, "public key", &r.public_key_hex),
+        field(columns, "bundle sha256", &r.bundle_sha256),
+        field(
+            columns,
+            "signature",
+            &r.signature_path.display().to_string(),
+        ),
+    ]
+    .join("\n")
+}
+
+pub(crate) fn render_bundle_verify_sig(
+    r: &crate::vault::BundleSignatureVerifyReport,
+    columns: usize,
+) -> String {
+    [
+        verdict(
+            false,
+            columns,
+            if r.ok { GREEN } else { YELLOW },
+            r.status,
+            "  Offline owner Ed25519 bundle signature check",
+        ),
+        field(
+            columns,
+            "bundle id",
+            &r.bundle_id[..r.bundle_id.len().min(12)],
+        ),
+        field(columns, "public key", &r.public_key_hex),
+        field(columns, "bundle sha256", &r.bundle_sha256),
+        field(columns, "license verified", "no"),
+    ]
+    .join("\n")
+}
+
+pub(crate) fn render_oms_inspection(
+    r: &crate::vault::OmsInspectionReport,
+    columns: usize,
+) -> String {
+    [
+        verdict(
+            false,
+            columns,
+            CYAN,
+            r.status,
+            "  Offline OMS envelope inspection",
+        ),
+        field(columns, "envelope kind", r.envelope_kind),
+        field(
+            columns,
+            "crypto verified",
+            if r.cryptographically_verified {
+                "yes"
+            } else {
+                "no (TUF root not checked)"
+            },
+        ),
+        field(columns, "note", r.note),
+    ]
+    .join("\n")
+}
+
+pub(crate) fn render_drill_sign(r: &crate::readiness::DrillSignReport, columns: usize) -> String {
+    [
+        verdict(
+            false,
+            columns,
+            GREEN,
+            r.status,
+            "  Readiness drill receipt signed",
+        ),
+        field(columns, "recipe digest", &r.recipe_digest),
+        field(columns, "public key", &r.public_key_hex),
+        field(columns, "output", &r.output_path.display().to_string()),
+    ]
+    .join("\n")
+}
+
+pub(crate) fn render_view_export(r: &crate::vault::ViewExport, columns: usize) -> String {
+    let mut lines = vec![
+        verdict(
+            false,
+            columns,
+            GREEN,
+            r.status,
+            "  Read-only runtime view exported (custody unchanged)",
+        ),
+        field(columns, "plan", &r.plan_id[..r.plan_id.len().min(12)]),
+        field(columns, "output", &r.output_dir.display().to_string()),
+        field(columns, "files", &r.file_count.to_string()),
+        field(columns, "logical bytes", &human_pair(r.logical_bytes)),
+        field(columns, "offline task", r.offline_task),
+    ];
+    if let Some(alloc) = r.allocated_bytes {
+        lines.push(field(columns, "allocated on disk", &human_pair(alloc)));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn render_capability_packs(
+    r: &crate::fit::CapabilityPackReport,
+    columns: usize,
+) -> String {
+    let mut lines = vec![
+        verdict(
+            false,
+            columns,
+            CYAN,
+            r.status,
+            "  Dated hardware-tiered capability packs (manual review required)",
+        ),
+        field(columns, "dated", r.dated),
+        field(columns, "route", r.network_route),
+        field(
+            columns,
+            "matched tier",
+            r.recommended_pack_id.unwrap_or("unknown"),
+        ),
+    ];
+    for p in &r.packs {
+        let marker = if p.recommended_for_hardware { "*" } else { " " };
+        lines.push(format!(
+            "  {marker} {}  {}  (disk={}, ram={}, models={})",
+            p.id,
+            p.label,
+            p.disk_fit,
+            p.memory_fit,
+            p.models.join(", ")
+        ));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn render_runtime_release_preview(
+    r: &crate::runtime_release::RuntimeReleasePreview,
+    columns: usize,
+) -> String {
+    [
+        verdict(
+            false,
+            columns,
+            CYAN,
+            r.status,
+            "  Offline pinned runtime release preview",
+        ),
+        field(columns, "repo", &r.repo),
+        field(columns, "tag", &r.tag),
+        field(columns, "api url", &r.api_url),
+    ]
+    .join("\n")
+}
+
+pub(crate) fn render_runtime_release(
+    r: &crate::runtime_release::RuntimeReleaseReport,
+    columns: usize,
+) -> String {
+    let mut lines = vec![
+        verdict(
+            false,
+            columns,
+            CYAN,
+            r.status,
+            "  Pinned runtime release metadata (no assets downloaded)",
+        ),
+        field(columns, "repo", &r.repo),
+        field(columns, "tag", &r.tag_name),
+        field(columns, "assets", &r.assets.len().to_string()),
+        field(columns, "host matches", &r.matching_assets.to_string()),
+    ];
+    for asset in &r.assets {
+        let mark = if asset.matches_host_platform {
+            "*"
+        } else {
+            " "
+        };
+        lines.push(format!(
+            "  {mark} {} ({}, sha256={})",
+            asset.name,
+            human_pair(asset.size_bytes),
+            asset.sha256.as_deref().unwrap_or("absent")
+        ));
+    }
+    lines.join("\n")
+}
+
 pub(crate) fn render_parity_create(r: &crate::vault::ParityCreateReport, columns: usize) -> String {
     [
         verdict(
@@ -4103,6 +4316,7 @@ mod tests {
             files: Vec::new(),
             selected: vec!["model.safetensors".into()],
             excluded: (0..500).map(|n| format!("onnx/{n}.bin")).collect(),
+            template_findings: Vec::new(),
             message: String::new(),
         };
         let text = render_verification(&report, false, 80);
@@ -4155,6 +4369,8 @@ mod tests {
             size_bytes: 63_809_069_056,
             license_id: "apache-2.0".into(),
             excluded: vec!["README.md".into()],
+            deduplicated_files: 0,
+            deduplicated_bytes: 0,
         };
         let text = render_adoption(&adoption, false, 80);
         assert!(
@@ -4263,6 +4479,7 @@ mod tests {
                         files: Vec::new(),
                         selected: vec!["model.safetensors".into()],
                         excluded,
+                        template_findings: Vec::new(),
                         message: "model.safetensors hash_mismatch".into(),
                     },
                     color,
@@ -4849,5 +5066,282 @@ mod tests {
             };
             assert!(!render_update(&report, true, 80).is_empty(), "{status}");
         }
+    }
+
+    #[test]
+    fn render_plan_budget_and_kit_cover_optional_and_unsupported_fields() {
+        use crate::inventory::{Role, Source};
+        use crate::plan::Plan;
+        let plan = Plan {
+            schema_version: 1,
+            plan_id: "plan-gguf".into(),
+            policy_digest: "abc".into(),
+            mode: "offline_preview",
+            transfer_authorized: false,
+            source: Source {
+                endpoint: "https://huggingface.co".into(),
+                repo_type: "model".into(),
+                repo_id: "org/model-gguf".into(),
+                requested_revision: "main".into(),
+                resolved_revision: "0".repeat(40),
+                gated: false,
+                private: false,
+            },
+            volume_label: "primary".into(),
+            volume_path: std::path::PathBuf::from("models"),
+            selected_files: Vec::new(),
+            excluded_files: Vec::new(),
+            payload_bytes: 4096,
+            min_free_bytes: 1024,
+            available_bytes: 8192,
+            workspace_bytes: None,
+            blockers: Vec::new(),
+            representation: Some("gguf".into()),
+            base_repo_id: Some("org/base".into()),
+            base_revision: Some("0".repeat(40)),
+            quantization_label: Some("Q4_K_M".into()),
+            precision_note: Some("4-bit".into()),
+            license_evidence_source: Some("repo".into()),
+            license_id: Some("MIT".into()),
+            gguf_candidates: vec![crate::plan::GgufCandidate {
+                path: "model-q4.gguf".into(),
+                size_bytes: 4096,
+                role: Role::Weight,
+                quantization_label: "Q4_K_M".into(),
+                split_index: None,
+                split_count: None,
+            }],
+            tokenizer_directory: None,
+        };
+        let plan_text = render_plan(&plan, false, 200);
+        assert!(plan_text.contains("representation"));
+        assert!(plan_text.contains("Q4_K_M"));
+        assert!(plan_text.contains("4-bit"));
+        assert!(plan_text.contains("MIT"));
+        assert!(plan_text.contains("model-q4.gguf"));
+
+        let budget = crate::budget::BudgetReport {
+            schema_version: 1,
+            mode: "budget",
+            transfer_authorized: false,
+            rewritten: false,
+            supported: false,
+            max_stored_bytes: 1000,
+            min_free_bytes: 100,
+            workspace_bytes: None,
+            workspace_note: crate::budget::WORKSPACE_NOTE,
+            rows: vec![
+                crate::budget::BudgetRow {
+                    candidate: "a".into(),
+                    representation: "gguf".into(),
+                    identity: "id-a".into(),
+                    required_bytes: Some(1000),
+                    size_known: true,
+                    remaining_bytes: Some(0),
+                    shortfall_bytes: Some(0),
+                    at_storage_ceiling: true,
+                    fits_with_reserve: Some(false),
+                    blockers: vec!["over".into()],
+                },
+                crate::budget::BudgetRow {
+                    candidate: "b".into(),
+                    representation: "gguf".into(),
+                    identity: "id-b".into(),
+                    required_bytes: None,
+                    size_known: false,
+                    remaining_bytes: None,
+                    shortfall_bytes: None,
+                    at_storage_ceiling: false,
+                    fits_with_reserve: None,
+                    blockers: Vec::new(),
+                },
+                crate::budget::BudgetRow {
+                    candidate: "c".into(),
+                    representation: "gguf".into(),
+                    identity: "id-c".into(),
+                    required_bytes: Some(100),
+                    size_known: true,
+                    remaining_bytes: Some(900),
+                    shortfall_bytes: None,
+                    at_storage_ceiling: false,
+                    fits_with_reserve: Some(true),
+                    blockers: Vec::new(),
+                },
+            ],
+            combined_required_bytes: 1100,
+            combined_size_complete: false,
+            combined_remaining_bytes: None,
+            combined_shortfall_bytes: Some(100),
+            blockers: vec!["exceeds_ceiling".into()],
+        };
+        let budget_text = render_budget(&budget, false, 200);
+        assert!(budget_text.contains("unsupported"));
+        assert!(budget_text.contains("incomplete"));
+        assert!(budget_text.contains("exceeds_ceiling"));
+        assert!(budget_text.contains("at-ceiling"));
+        assert!(budget_text.contains("ceiling-headroom<reserve"));
+        assert!(budget_text.contains("ceiling-headroom>=reserve"));
+
+        let kit = crate::kit::KitReport {
+            schema_version: 1,
+            mode: "kit",
+            transfer_authorized: false,
+            network_contact: false,
+            vault_mutated: false,
+            rewritten: false,
+            supported: false,
+            hardware_tier_note: Some("tier".into()),
+            max_stored_bytes: 1000,
+            min_free_bytes: 100,
+            workspace_bytes: None,
+            workspace_note: crate::budget::WORKSPACE_NOTE,
+            slots: vec![
+                crate::kit::SlotReport {
+                    id: "text".into(),
+                    display: "text/chat".into(),
+                    known: true,
+                    picks: Vec::new(),
+                    attributed_bytes: 0,
+                    attributed_complete: true,
+                },
+                crate::kit::SlotReport {
+                    id: "coding".into(),
+                    display: "coding".into(),
+                    known: true,
+                    picks: vec![
+                        crate::kit::PickReport {
+                            repo_id: "org/a".into(),
+                            revision: "0".repeat(40),
+                            representation: "gguf".into(),
+                            note: String::new(),
+                            layout: "single".into(),
+                            license_id: "MIT".into(),
+                            license_status: "matched".into(),
+                            required_bytes: Some(500),
+                            size_known: true,
+                            verified_local: Some(true),
+                            reasons: vec!["local".into()],
+                        },
+                        crate::kit::PickReport {
+                            repo_id: "org/b".into(),
+                            revision: "0".repeat(40),
+                            representation: "gguf".into(),
+                            note: String::new(),
+                            layout: "single".into(),
+                            license_id: "Apache-2.0".into(),
+                            license_status: "unreviewed".into(),
+                            required_bytes: None,
+                            size_known: false,
+                            verified_local: Some(false),
+                            reasons: Vec::new(),
+                        },
+                        crate::kit::PickReport {
+                            repo_id: "org/c".into(),
+                            revision: "0".repeat(40),
+                            representation: "gguf".into(),
+                            note: String::new(),
+                            layout: "single".into(),
+                            license_id: "MIT".into(),
+                            license_status: "matched".into(),
+                            required_bytes: Some(100),
+                            size_known: true,
+                            verified_local: None,
+                            reasons: Vec::new(),
+                        },
+                    ],
+                    attributed_bytes: 500,
+                    attributed_complete: false,
+                },
+            ],
+            physical_required_bytes: 500,
+            physical_size_complete: false,
+            physical_remaining_bytes: Some(500),
+            physical_shortfall_bytes: None,
+            blockers: vec!["unsupported_slot".into()],
+        };
+        let kit_text = render_kit(&kit, false, 200);
+        assert!(kit_text.contains("unsupported"));
+        assert!(kit_text.contains("tier"));
+        assert!(kit_text.contains("empty"));
+        assert!(kit_text.contains("verified-local"));
+        assert!(kit_text.contains("not-verified-local"));
+        assert!(kit_text.contains("not-recorded"));
+        assert!(kit_text.contains("incomplete"));
+        assert!(kit_text.contains("unsupported_slot"));
+
+        let diags: Vec<crate::readiness::FileDiagnostic> = (0..6)
+            .map(|i| crate::readiness::FileDiagnostic {
+                scope: "model",
+                path: format!("f{i}.bin"),
+                capability: None,
+                need: crate::readiness::Need::Required,
+                reason: "missing",
+                action: "restore",
+            })
+            .collect();
+        let stale_report = crate::readiness::Report {
+            schema_version: 1,
+            mode: "preflight",
+            recipe_digest: "0".repeat(64),
+            profile: "selected-gguf-v1".into(),
+            repo_id: "org/m".into(),
+            resolved_revision: "0".repeat(40),
+            transfer_authorized: false,
+            network_contact: false,
+            executed: false,
+            vault_mutated: false,
+            integrity: "mismatch",
+            provenance: "local",
+            rights: "unreviewed",
+            availability: "mounted",
+            environment: "ok",
+            runtime_name: "llama.cpp".into(),
+            runtime_version: "b1".into(),
+            retained_runtime_path: Some("bin/llama".into()),
+            runtime_retention: "retained",
+            hashed_files: 1,
+            unverified_files: 0,
+            verified_bytes: 10,
+            unverified_bytes: 0,
+            recorded_drill: None,
+            drill_signature: None,
+            evidence_log: Some(crate::readiness::EvidenceLog {
+                status: "mismatch",
+                sha256: None,
+            }),
+            offline_readiness: "stale",
+            capabilities: Vec::new(),
+            diagnostics: diags,
+            next: "check log".into(),
+        };
+        let stale_text = render_readiness(&stale_report, true, 120);
+        assert!(stale_text.contains("stale"));
+        assert!(stale_text.contains("1 more file issues"));
+        assert!(stale_text.contains("evidence log"));
+        let passed_report = crate::readiness::Report {
+            offline_readiness: "task_passed",
+            evidence_log: Some(crate::readiness::EvidenceLog {
+                status: "matched",
+                sha256: Some("a".repeat(64)),
+            }),
+            ..stale_report
+        };
+        assert!(render_readiness(&passed_report, true, 120).contains("task_passed"));
+        let bad_sig = crate::vault::BundleSignatureVerifyReport {
+            schema_version: 1,
+            ok: false,
+            status: "invalid",
+            bundle_dir: std::path::PathBuf::from("b"),
+            bundle_id: "abc".into(),
+            bundle_sha256: "0".repeat(64),
+            public_key_hex: "1".repeat(64),
+            signed_at_unix: 1,
+            expected_key_matched: Some(false),
+            license_verified: false,
+            network_contact: false,
+            vault_mutated: false,
+            transfer_authorized: false,
+        };
+        assert!(render_bundle_verify_sig(&bad_sig, 80).contains("invalid"));
     }
 }

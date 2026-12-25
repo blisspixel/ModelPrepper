@@ -1,6 +1,15 @@
 # Roadmap
 
-The [v0.24.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.24.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, supports offline Reed-Solomon parity sidecars and BagIt sneakernet verification/import, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+The [v0.25.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.25.0) creates an empty vault, previews a model name or link offline with `add`, records approval for one reviewed selection, preserves and verifies files, supports offline Reed-Solomon parity sidecars, BagIt sneakernet verification/import, owner Ed25519 signing, encrypted catalog snapshots, read-only runtime views, and pinned runtime-release inspection, and can rebuild a catalog from bundles offline. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+
+## Delivered in v0.25.0
+
+1. Owner Ed25519 signing, OMS envelope inspection, and `verify-local` template linting ([#241](https://github.com/blisspixel/ModelPrepper/issues/241)): added direct `aws-lc-rs` (zero new transitive crates) for `sign keygen`, `sign bundle`, `sign verify`, and `sign drill`; added bounded offline `sign inspect-oms` and [oms-evaluation.md](oms-evaluation.md); wired static Jinja2/bidi linting into `verify-local`.
+2. Zero-copy runtime views and signed drill receipts ([#239](https://github.com/blisspixel/ModelPrepper/issues/239)): added `view-export` (read-only CoW-friendly `std::io::copy` view outside vault volumes, `modelprepper-view.json`) and Ed25519 signatures on `DrillObservation` verified in `readiness` (marking invalid signatures `stale`).
+3. Authenticated encrypted catalog snapshots and capability packs ([#244](https://github.com/blisspixel/ModelPrepper/issues/244)): added `MPENC001` (`PBKDF2-HMAC-SHA256` + `ChaCha20-Poly1305` with header AAD) for `catalog-backup --encrypt` and `catalog-restore` using `--passphrase-file` or `--passphrase-env`, plus `add --packs` and Desktop matched hardware-tier summary.
+4. CoW `adopt` deduplication and physical allocation in retention previews ([#240](https://github.com/blisspixel/ModelPrepper/issues/240)): `adopt` uses `std::io::copy` with optional `--dedup` reuse from verified same-volume custody donors; `retention-preview` reports optional Unix `allocated_total_bytes`.
+5. Pinned GitHub Releases runtime adapter and OCI ModelPack spike ([#243](https://github.com/blisspixel/ModelPrepper/issues/243)): added `runtime-release preview` and `inspect` (offline snapshot or single live tag query over configured proxy, never downloading/executing assets) and [oci-modelpack-spike.md](oci-modelpack-spike.md).
+6. Ergonomics: `scrub --oldest-first` accepts bare flag or explicit boolean value.
 
 ## Delivered in v0.24.0
 

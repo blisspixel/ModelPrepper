@@ -38,8 +38,10 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `config_unreadable` | `permanent` |
 | `config_write_failed` | `permanent` |
 | `confirmation_required` | `permanent` |
+| `crypto_failed` | `permanent` |
 | `data_mount_unavailable` | `permanent` |
 | `decision_conflict` | `permanent` |
+| `decryption_failed` | `permanent` |
 | `destination_changed` | `permanent` |
 | `destination_conflict` | `permanent` |
 | `directory_not_empty` | `permanent` |
@@ -85,8 +87,10 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `invalid_frequency` | `permanent` |
 | `invalid_grant` | `permanent` |
 | `invalid_hash` | `permanent` |
+| `invalid_hex` | `permanent` |
 | `invalid_inventory` | `permanent` |
 | `invalid_keep_revisions` | `permanent` |
+| `invalid_key_file` | `permanent` |
 | `invalid_kit` | `permanent` |
 | `invalid_layout` | `permanent` |
 | `invalid_license_encoding` | `permanent` |
@@ -97,6 +101,7 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `invalid_ollama_model` | `permanent` |
 | `invalid_output` | `permanent` |
 | `invalid_page_limit` | `permanent` |
+| `invalid_passphrase` | `permanent` |
 | `invalid_path` | `permanent` |
 | `invalid_plan` | `permanent` |
 | `invalid_proposal` | `permanent` |
@@ -106,11 +111,14 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `invalid_recipe` | `permanent` |
 | `invalid_redirect` | `permanent` |
 | `invalid_reference_date` | `permanent` |
+| `invalid_release_snapshot` | `permanent` |
 | `invalid_repo` | `permanent` |
 | `invalid_restore_parent` | `permanent` |
 | `invalid_retention_mode` | `permanent` |
 | `invalid_revision` | `permanent` |
 | `invalid_revision_stage` | `permanent` |
+| `invalid_runtime_repo` | `permanent` |
+| `invalid_runtime_tag` | `permanent` |
 | `invalid_scout_report` | `permanent` |
 | `invalid_selection` | `permanent` |
 | `invalid_setup_root` | `permanent` |
@@ -129,12 +137,14 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `invalid_volume_label` | `permanent` |
 | `invalid_volume_path` | `permanent` |
 | `invalid_weight_file` | `permanent` |
+| `key_not_found` | `permanent` |
 | `license_needs_review` | `permanent` |
 | `manifest_too_large` | `permanent` |
 | `manifest_unreadable` | `permanent` |
 | `mcp_stdio_only` | `permanent` |
 | `metadata_too_large` | `permanent` |
 | `missing_attempt` | `permanent` |
+| `missing_drill_record` | `permanent` |
 | `missing_evidence_digest` | `permanent` |
 | `missing_hash` | `permanent` |
 | `missing_home` | `permanent` |
@@ -145,6 +155,7 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `not_model_bundle` | `permanent` |
 | `not_sealed` | `permanent` |
 | `not_tool_bundle` | `permanent` |
+| `oms_invalid` | `permanent` |
 | `output_exists` | `permanent` |
 | `output_failed` | `permanent` |
 | `overlapping_vault_paths` | `permanent` |
@@ -152,6 +163,7 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `parity_missing` | `permanent` |
 | `parity_singular_matrix` | `permanent` |
 | `parity_unrecoverable` | `permanent` |
+| `passphrase_required` | `permanent` |
 | `path_collision` | `permanent` |
 | `path_not_found` | `permanent` |
 | `payload_location_rejected` | `permanent` |
@@ -179,6 +191,8 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `release_not_found` | `permanent` |
 | `release_rate_limited` | `permanent` |
 | `release_read_failed` | `permanent` |
+| `release_repo_mismatch` | `permanent` |
+| `release_tag_mismatch` | `permanent` |
 | `release_too_large` | `permanent` |
 | `release_unavailable` | `permanent` |
 | `replica_cancelled` | `permanent` |
@@ -206,6 +220,9 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `serialize_failed` | `permanent` |
 | `settings_changed` | `permanent` |
 | `setup_changed` | `permanent` |
+| `signature_invalid` | `permanent` |
+| `signature_key_mismatch` | `permanent` |
+| `signature_missing` | `permanent` |
 | `size_mismatch` | `transient` |
 | `size_overflow` | `permanent` |
 | `snapshot_too_large` | `permanent` |

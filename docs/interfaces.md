@@ -20,7 +20,7 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | `explain` | Preview or send (`--send-local`) counts and disk readiness to a trusted loopback Ollama server only. | No hub access |
 | `alerts` | Read unresolved publisher access changes from the local catalog (`--fail-on-open` exits nonzero on open alerts). | No |
 | `settings` / `settings set` | Show or atomically update `quota`, `keep-free`, `weekly-cap`, `downloads-folder`, `check-frequency`, and `download-window`. | No |
-| `catalog-backup` / `catalog-restore` | Export a standalone SQLite snapshot with SHA-256 or restore one into a missing catalog directory. | No |
+| `catalog-backup` / `catalog-restore` | Export a standalone SQLite snapshot (optional `--encrypt` `MPENC001` via `--passphrase-file`/`--passphrase-env`) or restore one into a missing catalog directory. | No |
 | `update` | Explicitly check GitHub Releases or download and verify an archive against `SHA256SUMS` / `SHA512SUMS` (`update --check` or `--yes`). | GitHub Releases |
 | `languages` | Inspect the compiled offline notice catalog across 50 languages. | No |
 | `tui` | Keyboard-first read-only interactive terminal view (opens an existing catalog read-only without running migrations). | No |
@@ -31,7 +31,7 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | Command | Behavior | Source network |
 | --- | --- | --- |
 | `lineup` | Compare candidate hardware memory/storage fit against a starter lineup offline. | No |
-| `add` | Offline destination preview (`add <repo>` or `add --starter`), or online metadata and license capture with `--review`. | With `--review` |
+| `add` | Offline destination preview (`add <repo>`), dated starter list (`add --starter`), hardware-tiered capability packs (`add --packs`), or online metadata and license capture (`--review`). | With `--review` |
 | `resolve` | Resolve a public Hugging Face branch/tag/commit to an immutable commit hash and inspect license evidence. | Yes |
 | `propose` | Save an immutable `SourceReview` and `Proposal` in the catalog (pending your explicit decision). | Yes |
 | `proposals list` / `proposals show` | Page through saved reviews or inspect one 64-hex `plan_id` offline. | No |
@@ -45,7 +45,7 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | Command | Behavior | Source network |
 | --- | --- | --- |
 | `verify-local` | Verify an existing local folder against a saved `--plan` offline, or against `--repo` online. | With `--repo` only |
-| `adopt` | Copy or move a matched local folder into custody as `upstream-verified (local source)` without granting download rights. | No |
+| `adopt` | Copy or move a matched local folder into custody as `upstream-verified (local source)` without granting download rights (optional `--dedup` reuses identical same-volume verified files via `std::io::copy`). | No |
 | `fetch` | Download and verify one approved plan in resumable ranged segments and seal it into custody. | Yes |
 | `verify-sealed` | Hash every file of a sealed custody copy or `--volume` replica and compare against bundle manifests (ignores directory symlinks). | No |
 | `inspect-gguf` | Bounded offline GGUF v3 header and tensor-range inspector with optional `--template-sha256` comparison. | No |
@@ -53,6 +53,9 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | `scrub` | I/O-budgeted offline fixity check recording `verification_history` timestamps without deleting damaged files. | No |
 | `repair` | Offline atomic bundle repair from a verified replica (`--from-replica`) or primary custody (`--to-replica`). | No |
 | `parity` | `create`, `verify`, and `repair` pure-Rust Reed-Solomon parity sidecars (`.modelprepper-parity.bin`) for single-drive recovery without modifying bundles. | No |
+| `sign` | `keygen`, `bundle`, `verify`, `drill` for offline owner Ed25519 signing, plus `inspect-oms` for bounded offline OMS/Sigstore envelope inspection. | No |
+| `view-export` | Export a read-only CoW-friendly runtime view (`modelprepper-view.json`) outside managed vault volumes. | No |
+| `runtime-release` | `preview` or `inspect` metadata for one pinned GitHub Releases runtime tag (offline snapshot or single live tag query; never downloads assets). | Live inspect only |
 | `export-bagit` | Offline RFC 8493 BagIt v1.0 exporter writing SHA-256 and SHA-512 payload and tag manifests. | No |
 | `verify-bagit` | Offline RFC 8493 BagIt v1.0 verifier checking tag manifests, payload manifests, symlinks, stray files, and `Payload-Oxum`. | No |
 | `import-bagit` | Verify an RFC 8493 BagIt v1.0 directory offline and import it strictly as `local-baseline`. | No |
