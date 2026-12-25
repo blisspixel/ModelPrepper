@@ -1,6 +1,7 @@
 [target.'cfg(all(target_os = "windows", target_env = "msvc"))']
-# Do not require a separately installed Visual C++ runtime on end-user machines.
-rustflags = ["-C", "target-feature=+crt-static"]
+# Do not require a separately installed Visual C++ runtime on end-user machines,
+# and match the 8 MiB main-thread stack size used on Linux and macOS.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/STACK:8388608"]
 
 [alias]
 # Repository tooling: `cargo xtask --help` lists the checks.

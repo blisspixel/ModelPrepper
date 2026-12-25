@@ -82,6 +82,12 @@ Local copies:
                        heal a replica from custody
   parity               Manage offline Reed-Solomon parity sidecars for
                        single-drive recovery
+  sign                 Owner Ed25519 signing, verification, and OMS envelope
+                       inspection
+  view-export          Export a read-only runtime view outside managed vault
+                       volumes
+  runtime-release      Preview or inspect a pinned GitHub Releases runtime tag
+                       without downloading assets
   export-bagit         Export one verified sealed bundle as an RFC 8493 BagIt
                        v1.0 directory
   verify-bagit         Verify an RFC 8493 BagIt v1.0 directory offline without

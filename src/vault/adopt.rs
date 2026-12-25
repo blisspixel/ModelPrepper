@@ -31,6 +31,18 @@ pub struct Adoption {
     pub size_bytes: u64,
     pub license_id: String,
     pub excluded: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub deduplicated_files: usize,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub deduplicated_bytes: u64,
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug)]
@@ -46,9 +58,32 @@ pub fn adopt(
     move_source: bool,
     progress: &mut dyn FnMut(&str, &str, u64, u64),
 ) -> Result<Outcome> {
-    adopt_stopping(config, plan_id, source, move_source, progress, None)
+    adopt_with_dedup(config, plan_id, source, move_source, false, progress)
 }
 
+/// Adopt a matched local folder, optionally cloning identical verified files
+/// from existing custody bundles on the same volume via `std::io::copy`.
+pub fn adopt_with_dedup(
+    config: &Config,
+    plan_id: &str,
+    source: &Path,
+    move_source: bool,
+    dedup_same_volume: bool,
+    progress: &mut dyn FnMut(&str, &str, u64, u64),
+) -> Result<Outcome> {
+    adopt_selection_with_dedup(
+        config,
+        plan_id,
+        source,
+        move_source,
+        progress,
+        None,
+        None,
+        dedup_same_volume,
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn adopt_stopping(
     config: &Config,
     plan_id: &str,
@@ -136,6 +171,29 @@ fn adopt_selection(
     progress: &mut dyn FnMut(&str, &str, u64, u64),
     stop_after_files: Option<usize>,
     expected: Option<&[String]>,
+) -> Result<Outcome> {
+    adopt_selection_with_dedup(
+        config,
+        plan_id,
+        source,
+        move_source,
+        progress,
+        stop_after_files,
+        expected,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn adopt_selection_with_dedup(
+    config: &Config,
+    plan_id: &str,
+    source: &Path,
+    move_source: bool,
+    progress: &mut dyn FnMut(&str, &str, u64, u64),
+    stop_after_files: Option<usize>,
+    expected: Option<&[String]>,
+    dedup_same_volume: bool,
 ) -> Result<Outcome> {
     let require_selection = |verified: &Verification| {
         if expected.is_some_and(|paths| paths != verified.selected) {
@@ -383,6 +441,13 @@ fn adopt_selection(
     super::restore::check_volume_budget(&catalog, config, &volume_label, plan_id, size)?;
     let excluded = verification.excluded.clone();
 
+    let donors = if dedup_same_volume {
+        same_volume_donors(&catalog, &volume_label, &volume_path)
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    let mut deduplicated_files = 0usize;
+    let mut deduplicated_bytes = 0u64;
     if let Err(error) = {
         let mut copying = |path: &str, done, total| progress("copying", path, done, total);
         stage_files(
@@ -393,6 +458,25 @@ fn adopt_selection(
             stop_after_files,
             |file| {
                 check_destination()?;
+                let donor = file
+                    .upstream_hash
+                    .as_ref()
+                    .filter(|h| h.algorithm == HashAlgorithm::Sha256)
+                    .and_then(|h| donors.get(&(file.size_bytes, h.value.clone())));
+                if let Some(donor_path) = donor
+                    && copy_one_from_path(
+                        donor_path,
+                        &staging,
+                        file,
+                        config.storage.min_free_bytes,
+                        &mut copying,
+                    )
+                    .is_ok()
+                {
+                    deduplicated_files += 1;
+                    deduplicated_bytes = deduplicated_bytes.saturating_add(file.size_bytes);
+                    return Ok(());
+                }
                 copy_one(
                     &source,
                     &staging,
@@ -461,7 +545,7 @@ fn adopt_selection(
         check_destination()?;
         remove_sources(&source, &published, &chosen)?;
     }
-    Ok(recorded(
+    let mut outcome = recorded(
         &repo,
         &revision,
         published,
@@ -469,7 +553,12 @@ fn adopt_selection(
         &chosen,
         &excluded,
         &inventory.license.license_id,
-    ))
+    );
+    if let Outcome::Recorded(ref mut adoption) = outcome {
+        adoption.deduplicated_files = deduplicated_files;
+        adoption.deduplicated_bytes = deduplicated_bytes;
+    }
+    Ok(outcome)
 }
 
 fn recorded(
@@ -495,6 +584,8 @@ fn recorded(
             .fold(0_u64, |sum, file| sum.saturating_add(file.size_bytes)),
         license_id: license_id.to_owned(),
         excluded: excluded.to_vec(),
+        deduplicated_files: 0,
+        deduplicated_bytes: 0,
     })
 }
 
@@ -574,37 +665,20 @@ fn copy_one(
         .create_new(true)
         .open(&partial)
         .map_err(io)?;
-    let mut buffer = [0_u8; 64 * 1024];
-    let mut count = 0_u64;
-    loop {
-        let length = match input.read(&mut buffer) {
-            Ok(length) => length,
-            Err(error) => {
-                drop(output);
-                let _ = fs::remove_file(&partial);
-                return Err(io(error));
-            }
-        };
-        if length == 0 {
-            break;
-        }
-        count = count.saturating_add(length as u64);
-        if count > file.size_bytes {
-            drop(output);
-            let _ = fs::remove_file(&partial);
-            return Err(Error::new(
-                "size_mismatch",
-                format!("{} size_mismatch", file.path),
-            ));
-        }
-        if let Err(error) = output.write_all(&buffer[..length]) {
+    // Use std::io::copy so Linux kernels apply copy_file_range / CoW reflinks
+    // automatically while keeping independent inodes between source and staging.
+    let copied = match std::io::copy(
+        &mut (&mut input).take(file.size_bytes.saturating_add(1)),
+        &mut output,
+    ) {
+        Ok(n) => n,
+        Err(error) => {
             drop(output);
             let _ = fs::remove_file(&partial);
             return Err(io(error));
         }
-        progress(&file.path, count, file.size_bytes);
-    }
-    if count != file.size_bytes {
+    };
+    if copied != file.size_bytes {
         drop(output);
         let _ = fs::remove_file(&partial);
         return Err(Error::new(
@@ -612,6 +686,7 @@ fn copy_one(
             format!("{} size_mismatch", file.path),
         ));
     }
+    progress(&file.path, copied, file.size_bytes);
     if let Err(error) = output.sync_all() {
         drop(output);
         let _ = fs::remove_file(&partial);
@@ -629,6 +704,97 @@ fn copy_one(
             format!("{} hash_mismatch", file.path),
         ));
     }
+    Ok(())
+}
+
+fn same_volume_donors(
+    catalog: &super::Catalog,
+    volume_label: &str,
+    volume_path: &Path,
+) -> std::collections::BTreeMap<(u64, String), PathBuf> {
+    let mut map = std::collections::BTreeMap::new();
+    let Ok(mut stmt) = catalog.db.prepare(
+        "SELECT relative_dir, manifest FROM custody WHERE volume_label = ?1 ORDER BY plan_id",
+    ) else {
+        return map;
+    };
+    let Ok(rows) = stmt.query_map([volume_label], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    }) else {
+        return map;
+    };
+    for row in rows.flatten() {
+        let (rel, manifest) = row;
+        let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&manifest) else {
+            continue;
+        };
+        let dir = volume_path.join(rel);
+        for entry in entries {
+            let (Some(path), Some(size), Some(sha)) = (
+                entry.get("path").and_then(serde_json::Value::as_str),
+                entry.get("size_bytes").and_then(serde_json::Value::as_u64),
+                entry.get("sha256").and_then(serde_json::Value::as_str),
+            ) else {
+                continue;
+            };
+            map.entry((size, sha.to_owned()))
+                .or_insert_with(|| verify::local_path(&dir, path));
+        }
+    }
+    map
+}
+
+fn copy_one_from_path(
+    donor_path: &Path,
+    staging: &Path,
+    file: &SourceFile,
+    min_free_bytes: u64,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) -> Result<()> {
+    if matched_sha256(donor_path, file)?.is_none() {
+        return Err(Error::new("hash_mismatch", "donor digest mismatch"));
+    }
+    verify::metadata_nofollow(staging, &file.path)?;
+    let to = verify::local_path(staging, &file.path);
+    if let Some(parent) = to.parent() {
+        super::create_dir_all_synced(staging, parent)?;
+    }
+    let partial = partial_path(&to);
+    if partial.exists() {
+        fs::remove_file(&partial).map_err(io)?;
+    }
+    super::seal::reservation_fits(
+        fs4::available_space(staging).map_err(io)?,
+        file.size_bytes,
+        min_free_bytes,
+    )?;
+    let input = File::open(donor_path).map_err(io)?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .map_err(io)?;
+    let copied = std::io::copy(
+        &mut input.take(file.size_bytes.saturating_add(1)),
+        &mut output,
+    )
+    .map_err(io)?;
+    if copied != file.size_bytes {
+        drop(output);
+        let _ = fs::remove_file(&partial);
+        return Err(Error::new("size_mismatch", "donor size changed"));
+    }
+    output.sync_all().map_err(io)?;
+    drop(output);
+    fs::rename(&partial, &to).map_err(io)?;
+    if let Some(parent) = to.parent() {
+        sync_dir(parent)?;
+    }
+    if matched_sha256(&to, file)?.is_none() {
+        let _ = fs::remove_file(&to);
+        return Err(Error::new("hash_mismatch", "copied donor digest mismatch"));
+    }
+    progress(&file.path, file.size_bytes, file.size_bytes);
     Ok(())
 }
 

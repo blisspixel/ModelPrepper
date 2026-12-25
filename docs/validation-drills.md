@@ -161,16 +161,16 @@ The command completed the tag lookup and one chat in 119 seconds. The model iden
 
 ## VM qualification runbook (Waves 77 and 78)
 
-Use this checklist on a disposable Ubuntu 24.04 or 26.04 VM with the published `v0.24.0` archives to collect the remaining release-gate evidence for [#29](https://github.com/blisspixel/ModelPrepper/issues/29), [#80](https://github.com/blisspixel/ModelPrepper/issues/80), [#107](https://github.com/blisspixel/ModelPrepper/issues/107), [#112](https://github.com/blisspixel/ModelPrepper/issues/112), [#136](https://github.com/blisspixel/ModelPrepper/issues/136), [#137](https://github.com/blisspixel/ModelPrepper/issues/137), [#150](https://github.com/blisspixel/ModelPrepper/issues/150), and [#224](https://github.com/blisspixel/ModelPrepper/issues/224).
+Use this checklist on a disposable Ubuntu 24.04 or 26.04 VM with the published `v0.25.0` archives to collect the remaining release-gate evidence for [#29](https://github.com/blisspixel/ModelPrepper/issues/29), [#80](https://github.com/blisspixel/ModelPrepper/issues/80), [#107](https://github.com/blisspixel/ModelPrepper/issues/107), [#112](https://github.com/blisspixel/ModelPrepper/issues/112), [#136](https://github.com/blisspixel/ModelPrepper/issues/136), [#137](https://github.com/blisspixel/ModelPrepper/issues/137), [#150](https://github.com/blisspixel/ModelPrepper/issues/150), and [#224](https://github.com/blisspixel/ModelPrepper/issues/224).
 
 ### 1. Clean install, provenance, and proxy fail-closed (#112, #136, #137)
 
 1. Verify `SHA256SUMS`, `SHA512SUMS`, and GitHub build provenance before extracting:
 
    ```sh
-   gh attestation verify modelprepper-v0.24.0-x86_64-unknown-linux-gnu.tar.gz \
+   gh attestation verify modelprepper-v0.25.0-x86_64-unknown-linux-gnu.tar.gz \
      -R blisspixel/ModelPrepper \
-     --source-ref refs/tags/v0.24.0 \
+     --source-ref refs/tags/v0.25.0 \
      --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml
    ```
 
@@ -192,7 +192,7 @@ Use this checklist on a disposable Ubuntu 24.04 or 26.04 VM with the published `
 
 ### 4. Linux desktop accessibility and narrow layout (#150, #224)
 
-1. Launch `modelprepper-desktop` from the `v0.24.0` portable archive on Ubuntu 24.04/26.04.
+1. Launch `modelprepper-desktop` from the `v0.25.0` portable archive on Ubuntu 24.04/26.04.
 2. Verify keyboard-only navigation (`Tab`, `Ctrl+1` through `Ctrl+5`, `Ctrl+R`, popup-safe `Escape`, scroll-to-focus), 200% scale, 360 px narrow window wrapping, Arabic bidi notice rendering, and Orca screen-reader labels. Record macOS Apple silicon and Windows x64 separately before cutting `v1.0.0`.
 
 ### 5. Offline GGUF runtime task and independent media (#29)

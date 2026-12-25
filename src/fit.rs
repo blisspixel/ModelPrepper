@@ -238,6 +238,157 @@ pub fn starter_report(config: Option<&Config>) -> Result<StarterReport> {
     Ok(report)
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CapabilityPack {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub target_min_ram_bytes: u64,
+    pub approx_disk_bytes: u64,
+    pub models: Vec<&'static str>,
+    pub tool_guides: Vec<&'static str>,
+    pub disk_fit: &'static str,
+    pub memory_fit: &'static str,
+    pub recommended_for_hardware: bool,
+    pub review_commands: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CapabilityPackReport {
+    pub schema_version: u32,
+    pub status: &'static str,
+    pub dated: &'static str,
+    pub network_route: &'static str,
+    pub hardware: HardwareProbe,
+    pub recommended_pack_id: Option<&'static str>,
+    pub packs: Vec<CapabilityPack>,
+    pub ranked: bool,
+    pub network_contact: bool,
+    pub transfer_authorized: bool,
+}
+
+struct PackDef {
+    id: &'static str,
+    label: &'static str,
+    min_ram: u64,
+    disk: u64,
+    models: &'static [&'static str],
+    guides: &'static [&'static str],
+}
+
+const CAPABILITY_PACKS: &[PackDef] = &[
+    PackDef {
+        id: "minimal-cpu",
+        label: "Minimal CPU verification pack",
+        min_ram: 1_000_000_000,
+        disk: 1_500_000_000,
+        models: &[
+            "HuggingFaceTB/SmolLM2-135M-Instruct",
+            "Qwen/Qwen2.5-0.5B-Instruct",
+        ],
+        guides: &["model-use", "recovery"],
+    },
+    PackDef {
+        id: "laptop-8gb",
+        label: "Laptop offline text and small-coding pack",
+        min_ram: 8_000_000_000,
+        disk: 8_000_000_000,
+        models: &["Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-3B-Instruct"],
+        guides: &["model-use", "coding", "recovery"],
+    },
+    PackDef {
+        id: "workstation-16gb",
+        label: "Workstation full starter trio",
+        min_ram: 16_000_000_000,
+        disk: 10_000_000_000,
+        models: &[
+            "HuggingFaceTB/SmolLM2-135M-Instruct",
+            "Qwen/Qwen2.5-0.5B-Instruct",
+            "Qwen/Qwen2.5-3B-Instruct",
+        ],
+        guides: &["model-use", "agents", "coding", "recovery"],
+    },
+];
+
+/// Match dated hardware-tiered offline capability packs without ranking or
+/// authorizing any download.
+pub fn capability_packs(config: Option<&Config>) -> Result<CapabilityPackReport> {
+    let starter = starter_report(config)?;
+    Ok(capability_packs_with(
+        starter.hardware,
+        starter.network_route,
+        starter.available_disk_bytes,
+        starter.reserve_bytes,
+        starter.remaining_storage_bytes,
+    ))
+}
+
+pub fn capability_packs_with(
+    hardware: HardwareProbe,
+    network_route: &'static str,
+    available_disk_bytes: Option<u64>,
+    reserve_bytes: Option<u64>,
+    remaining_storage_bytes: Option<u64>,
+) -> CapabilityPackReport {
+    let recommended_pack_id = hardware.total_memory_bytes.map(|ram| {
+        if ram >= 16_000_000_000 {
+            "workstation-16gb"
+        } else if ram >= 8_000_000_000 {
+            "laptop-8gb"
+        } else {
+            "minimal-cpu"
+        }
+    });
+    let packs = CAPABILITY_PACKS
+        .iter()
+        .map(|def| {
+            let dummy = StarterModel {
+                id: def.id,
+                repo_id: def.models[0],
+                role: "pack",
+                suggested_profile: "publisher-safetensors-v1",
+                approx_disk_bytes: def.disk,
+                min_ram_bytes: def.min_ram,
+                summary: def.label,
+            };
+            let assessed = assess_entry(
+                &dummy,
+                &hardware,
+                available_disk_bytes,
+                reserve_bytes,
+                remaining_storage_bytes,
+            );
+            CapabilityPack {
+                id: def.id,
+                label: def.label,
+                target_min_ram_bytes: def.min_ram,
+                approx_disk_bytes: def.disk,
+                models: def.models.to_vec(),
+                tool_guides: def.guides.to_vec(),
+                disk_fit: assessed.disk_fit,
+                memory_fit: assessed.memory_fit,
+                recommended_for_hardware: recommended_pack_id == Some(def.id),
+                review_commands: def
+                    .models
+                    .iter()
+                    .map(|repo| format!("modelprepper add {repo} --review"))
+                    .collect(),
+            }
+        })
+        .collect();
+    CapabilityPackReport {
+        schema_version: 1,
+        status: "capability_packs",
+        dated: STARTER_LIST_DATE,
+        network_route,
+        hardware,
+        recommended_pack_id,
+        packs,
+        ranked: false,
+        network_contact: false,
+        transfer_authorized: false,
+    }
+}
+
 pub fn starter_report_with(
     hardware: HardwareProbe,
     network_route: &'static str,
@@ -402,5 +553,63 @@ mod tests {
         let text_known = crate::present::render_starter(&known, true, 80);
         assert!(text_known.contains("disk free"));
         assert!(text_known.contains("verify-local"));
+    }
+
+    #[test]
+    fn capability_packs_match_hardware_and_keep_manual_approval() {
+        let low = capability_packs_with(
+            HardwareProbe {
+                os: "linux",
+                arch: "x86_64",
+                cpu_threads: Some(2),
+                total_memory_bytes: Some(4_000_000_000),
+                available_memory_bytes: Some(2_000_000_000),
+                memory_status: "measured",
+            },
+            "direct",
+            Some(10_000_000_000),
+            Some(1_000_000_000),
+            Some(20_000_000_000),
+        );
+        assert_eq!(low.recommended_pack_id, Some("minimal-cpu"));
+        assert!(!low.ranked);
+        assert!(!low.transfer_authorized);
+        assert!(crate::present::render_capability_packs(&low, 80).contains("minimal-cpu"));
+
+        let mid = capability_packs_with(
+            HardwareProbe {
+                os: "linux",
+                arch: "x86_64",
+                cpu_threads: Some(8),
+                total_memory_bytes: Some(12_000_000_000),
+                available_memory_bytes: Some(8_000_000_000),
+                memory_status: "measured",
+            },
+            "direct",
+            Some(40_000_000_000),
+            Some(2_000_000_000),
+            Some(50_000_000_000),
+        );
+        assert_eq!(mid.recommended_pack_id, Some("laptop-8gb"));
+
+        let high = capability_packs_with(
+            HardwareProbe {
+                os: "linux",
+                arch: "x86_64",
+                cpu_threads: Some(16),
+                total_memory_bytes: Some(32_000_000_000),
+                available_memory_bytes: Some(24_000_000_000),
+                memory_status: "measured",
+            },
+            "direct",
+            Some(100_000_000_000),
+            Some(10_000_000_000),
+            Some(200_000_000_000),
+        );
+        assert_eq!(high.recommended_pack_id, Some("workstation-16gb"));
+
+        let unknown = capability_packs(None).unwrap();
+        assert_eq!(unknown.status, "capability_packs");
+        assert!(!unknown.network_contact);
     }
 }

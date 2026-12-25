@@ -254,6 +254,16 @@ impl Desktop {
                         report.starter_list_date
                     ),
                 );
+                if let Ok(packs) = modelprepper::fit::capability_packs(None)
+                    && let Some(pack_id) = packs.recommended_pack_id
+                {
+                    note(
+                        ui,
+                        &format!(
+                            "Matched offline capability tier: {pack_id} (review and approval remain manual)."
+                        ),
+                    );
+                }
                 let mut picked_repo: Option<&'static str> = None;
                 for entry in &report.entries {
                     ui.separator();

@@ -380,6 +380,15 @@ Every emitted error code in `src/` is cataloged in [error-codes.md](error-codes.
 - `cluster` (and MCP `vault_cluster`) reads catalog state only to summarize replicas, tool links, protection pins, verification history, open alerts, and missing declared bases.
 - `verify-sealed` reports optional Unix `allocated_bytes` (`blocks * 512`) alongside logical payload bytes; logical size does not guarantee physical disk consumption on sparse, compressed, or copy-on-write filesystems.
 
+## v0.25.0 signing, encrypted snapshots, runtime views, and runtime releases
+
+- `sign keygen|bundle|verify|drill` uses direct `aws-lc-rs` Ed25519 keys (mode `0600` on Unix) without network access or external PKI. Signatures never authorize transfers, establish licenses, or replace SHA-256/SHA-512 bundle hashes. `sign inspect-oms` performs bounded offline structural inspection of OMS/Sigstore JSON envelopes and reports `cryptographically_verified: false` (see [oms-evaluation.md](oms-evaluation.md)).
+- `verify-local` appends `template_findings` from static non-executing Jinja2/bidi checks on matched `.jinja` and `tokenizer_config.json` files.
+- `view-export` creates a read-only `modelprepper-view.json` runtime view outside the catalog, staging folder, and vault volumes via `std::io::copy` (`copy_file_range` / CoW-friendly with independent inodes). `offline_task` stays `untested`.
+- `catalog-backup --encrypt` and `catalog-restore` support `MPENC001` authenticated encryption (`PBKDF2-HMAC-SHA256`, `600000` iterations, `ChaCha20-Poly1305` with the 52-byte header as AAD). Passphrases come only from `--passphrase-file` or `--passphrase-env`, never argv.
+- `adopt --dedup` reuses identical verified custody files on the same mounted volume via `std::io::copy` (preserving independent inodes). `retention-preview` reports optional Unix `allocated_total_bytes`.
+- `runtime-release preview|inspect` previews or inspects metadata for one pinned GitHub Releases tag (offline snapshot or single live query over configured proxy) without downloading or executing assets. See [oci-modelpack-spike.md](oci-modelpack-spike.md) for OCI ModelPack qualification prerequisites.
+
 ## Offline recovery locator qualification
 
 `modelprepper verify-locator --manifest FILE [--config FILE --plan PLAN_ID]` compares a bounded (max 2 MiB, max 10,000 files) local schema-1 recovery manifest against an independently retained source review offline. It distinguishes `sha256`, `git_blob_sha1`, `torrent_piece_root`, and `archive_infohash` and never conflates them. A witness signature, mirror listing, or infohash never sets `publisher_provenance_established: true`, `transfer_authorized: true`, `redistribution_rights_checked: true`, or `offline_runtime_ready: true`. Without `--plan`, a mirror-only manifest stays `unverified_no_review`. Actual local donor files must still pass `verify-local --config --plan`.

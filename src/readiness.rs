@@ -138,6 +138,10 @@ pub struct DrillObservation {
     pub runtime_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_public_key_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_hex: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -188,6 +192,19 @@ impl DrillObservation {
         }
         if let Some(h) = &self.template_sha256 {
             validate_hex(h, 64)?;
+        }
+        match (&self.signer_public_key_hex, &self.signature_hex) {
+            (Some(pk), Some(sig)) => {
+                validate_hex(pk, 64)?;
+                validate_hex(sig, 128)?;
+            }
+            (None, None) => {}
+            _ => {
+                return Err(Error::new(
+                    "invalid_recipe",
+                    "drill signature requires both signer_public_key_hex and signature_hex",
+                ));
+            }
         }
         Ok(())
     }
@@ -251,6 +268,8 @@ pub struct Report {
     pub verified_bytes: u64,
     pub unverified_bytes: u64,
     pub recorded_drill: Option<DrillRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill_signature: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence_log: Option<EvidenceLog>,
     pub offline_readiness: &'static str,
@@ -510,6 +529,100 @@ impl Recipe {
     }
 }
 
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DrillSignReport {
+    pub schema_version: u32,
+    pub status: &'static str,
+    pub recipe_digest: String,
+    pub output_path: std::path::PathBuf,
+    pub public_key_hex: String,
+    pub network_contact: bool,
+    pub transfer_authorized: bool,
+}
+
+impl DrillRecord {
+    /// Canonical bytes covered by an owner Ed25519 drill receipt signature.
+    pub fn signature_message(&self) -> Result<Vec<u8>> {
+        let mut unsigned = self.clone();
+        if let Some(obs) = unsigned.observation.as_mut() {
+            obs.signer_public_key_hex = None;
+            obs.signature_hex = None;
+        }
+        let body = serde_json::to_vec(&unsigned)
+            .map_err(|e| Error::new("output_failed", e.to_string()))?;
+        let mut msg = Vec::with_capacity(28 + body.len());
+        msg.extend_from_slice(b"modelprepper-drill-sig-v1\0");
+        msg.extend_from_slice(&body);
+        Ok(msg)
+    }
+}
+
+/// Sign a readiness recipe's version-2 `recorded_drill` with an owner Ed25519 key.
+pub fn sign_drill_recipe(
+    recipe_path: &Path,
+    key_path: &Path,
+    output_path: &Path,
+) -> Result<DrillSignReport> {
+    if !output_path.is_absolute() {
+        return Err(Error::new(
+            "unsafe_path",
+            "use an absolute path for --output",
+        ));
+    }
+    crate::vault::check_path(recipe_path)?;
+    crate::vault::check_path(output_path)?;
+    if output_path.exists() {
+        return Err(Error::new(
+            "output_exists",
+            "refusing to overwrite an existing signed recipe file",
+        ));
+    }
+    let raw = fs::read_to_string(recipe_path)
+        .map_err(|e| Error::new("input_read_failed", e.to_string()))?;
+    let mut recipe = Recipe::parse(&raw)?;
+    let (kp, public_key_hex) = crate::vault::load_ed25519_keypair(key_path)?;
+    let Some(drill) = recipe.recorded_drill.as_mut() else {
+        return Err(Error::new(
+            "missing_drill_record",
+            "recipe has no recorded_drill to sign",
+        ));
+    };
+    let Some(obs) = drill.observation.as_mut() else {
+        return Err(Error::new(
+            "missing_evidence_digest",
+            "signing requires a version 2 drill observation",
+        ));
+    };
+    obs.signer_public_key_hex = None;
+    obs.signature_hex = None;
+    let msg = drill.signature_message()?;
+    let sig_hex = crate::integrity::hex(kp.sign(&msg).as_ref());
+    if let Some(obs) = drill.observation.as_mut() {
+        obs.signer_public_key_hex = Some(public_key_hex.clone());
+        obs.signature_hex = Some(sig_hex);
+    }
+    let mut json = serde_json::to_vec_pretty(&recipe)
+        .map_err(|e| Error::new("output_failed", e.to_string()))?;
+    json.push(b'\n');
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output_path)
+        .map_err(|e| Error::new("output_failed", e.to_string()))?;
+    std::io::Write::write_all(&mut out, &json)
+        .and_then(|()| out.sync_all())
+        .map_err(|e| Error::new("output_failed", e.to_string()))?;
+    Ok(DrillSignReport {
+        schema_version: 1,
+        status: "signed",
+        recipe_digest: recipe.digest(),
+        output_path: output_path.to_path_buf(),
+        public_key_hex,
+        network_contact: false,
+        transfer_authorized: false,
+    })
+}
+
 /// Inspect an explicitly located retained runtime independently of the model volume.
 pub fn preflight(
     recipe: &Recipe,
@@ -674,9 +787,24 @@ pub fn preflight(
                 .is_some_and(|exp| observed_template_sha256.as_deref() != Some(exp));
             runtime_drift || template_drift
         });
+    let drill_signature = recipe.recorded_drill.as_ref().and_then(|d| {
+        let obs = d.observation.as_ref()?;
+        let (pk, sig) = (
+            obs.signer_public_key_hex.as_deref()?,
+            obs.signature_hex.as_deref()?,
+        );
+        let ok = d
+            .signature_message()
+            .ok()
+            .is_some_and(|msg| crate::vault::verify_ed25519(pk, &msg, sig).is_ok());
+        Some(if ok { "verified" } else { "invalid" })
+    });
     let next = if evidence_log.as_ref().is_some_and(|log| !log.matched()) {
         offline_readiness = "stale";
         "locate the original log matching the recorded drill SHA-256".into()
+    } else if drill_signature == Some("invalid") {
+        offline_readiness = "stale";
+        "recorded drill Ed25519 signature did not verify".into()
     } else if drill_binding_drift {
         offline_readiness = "stale";
         "recorded drill runtime or template digest no longer matches the retained files".into()
@@ -719,6 +847,7 @@ pub fn preflight(
         verified_bytes,
         unverified_bytes,
         recorded_drill: recipe.recorded_drill.clone(),
+        drill_signature,
         evidence_log,
         offline_readiness,
         capabilities,
@@ -1663,6 +1792,8 @@ mod tests {
             evidence_sha256: sha(b"fixture log"),
             runtime_sha256: None,
             template_sha256: None,
+            signer_public_key_hex: None,
+            signature_hex: None,
         });
         recipe.recorded_drill = Some(drill.clone());
         let recipe = Recipe::parse(&serde_json::to_string(&recipe).unwrap()).unwrap();
@@ -1781,6 +1912,8 @@ mod tests {
             evidence_sha256: sha(b"log"),
             runtime_sha256: None,
             template_sha256: None,
+            signer_public_key_hex: None,
+            signature_hex: None,
         };
         observation.validate().unwrap();
         observation.outbound_attempts = OutboundAttempts::Observed(Vec::new());
@@ -2824,6 +2957,8 @@ mod tests {
                     evidence_sha256: sha(b"log"),
                     runtime_sha256: obs_rt,
                     template_sha256: obs_tpl,
+                    signer_public_key_hex: None,
+                    signature_hex: None,
                 }),
             });
             r.validate().unwrap();
@@ -2872,5 +3007,127 @@ mod tests {
                 .iter()
                 .any(|d| d.reason == "invalid_gguf_layout")
         );
+    }
+
+    #[test]
+    fn signed_drill_receipt_verifies_and_flags_tampering() {
+        let (_temp, dir, mut recipe) = prepared_runtime();
+        let mut drill = matching_drill(&recipe, DrillResult::TaskPassed);
+        drill.schema_version = 2;
+        drill.observation = Some(DrillObservation {
+            observed_at_unix: 100,
+            runtime_source: "retained".into(),
+            runtime_license: "MIT".into(),
+            task: "prompt".into(),
+            isolation: Isolation::NoInterface,
+            outbound_attempts: OutboundAttempts::NoneObserved,
+            evidence_sha256: sha(b"log"),
+            runtime_sha256: None,
+            template_sha256: None,
+            signer_public_key_hex: None,
+            signature_hex: None,
+        });
+        recipe.recorded_drill = Some(drill);
+        let root = fs::canonicalize(&dir).unwrap();
+        let key_path = root.join("drill.key");
+        let generated = crate::vault::keygen(&key_path).unwrap();
+        let recipe_path = root.join("recipe.json");
+        let signed_path = root.join("signed.json");
+        fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
+
+        let sign_rep = sign_drill_recipe(&recipe_path, &key_path, &signed_path).unwrap();
+        assert_eq!(sign_rep.status, "signed");
+        assert_eq!(sign_rep.public_key_hex, generated.public_key_hex);
+        assert!(crate::present::render_drill_sign(&sign_rep, 80).contains("signed"));
+
+        let signed = Recipe::parse(&fs::read_to_string(&signed_path).unwrap()).unwrap();
+        let ok = preflight(&signed, &root).unwrap();
+        assert_eq!(ok.drill_signature, Some("verified"));
+        assert_eq!(ok.offline_readiness, "task_passed");
+
+        let mut tampered = signed.clone();
+        tampered
+            .recorded_drill
+            .as_mut()
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap()
+            .task = "other".into();
+        let bad = preflight(&tampered, &root).unwrap();
+        assert_eq!(bad.drill_signature, Some("invalid"));
+        assert_eq!(bad.offline_readiness, "stale");
+
+        let mut half = signed;
+        half.recorded_drill
+            .as_mut()
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap()
+            .signature_hex = None;
+        assert_eq!(half.validate().unwrap_err().code, "invalid_recipe");
+        assert_eq!(
+            sign_drill_recipe(&recipe_path, &key_path, &signed_path)
+                .unwrap_err()
+                .code,
+            "output_exists"
+        );
+        assert_eq!(
+            sign_drill_recipe(&recipe_path, &key_path, Path::new("rel.json"))
+                .unwrap_err()
+                .code,
+            "unsafe_path"
+        );
+        assert_eq!(
+            sign_drill_recipe(
+                &root.join("missing-recipe.json"),
+                &key_path,
+                &root.join("o2.json")
+            )
+            .unwrap_err()
+            .code,
+            "input_read_failed"
+        );
+        let mut obs_bad = recipe.clone();
+        obs_bad
+            .recorded_drill
+            .as_mut()
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap()
+            .outbound_attempts = OutboundAttempts::Observed(Vec::new());
+        assert_eq!(obs_bad.validate().unwrap_err().code, "invalid_recipe");
+        let mut obs_runtime = recipe.clone();
+        obs_runtime
+            .recorded_drill
+            .as_mut()
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap()
+            .runtime_sha256 = Some("bad".into());
+        assert_eq!(obs_runtime.validate().unwrap_err().code, "invalid_hash");
+        let mut obs_template = recipe.clone();
+        obs_template
+            .recorded_drill
+            .as_mut()
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap()
+            .template_sha256 = Some("bad".into());
+        assert_eq!(obs_template.validate().unwrap_err().code, "invalid_hash");
+        let mut obs_blank = recipe;
+        obs_blank
+            .recorded_drill
+            .as_mut()
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap()
+            .task = " ".into();
+        assert_eq!(obs_blank.validate().unwrap_err().code, "invalid_recipe");
     }
 }

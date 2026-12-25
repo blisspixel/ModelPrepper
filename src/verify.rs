@@ -23,6 +23,8 @@ pub struct Verification {
     pub selected: Vec<String>,
     /// Unselected paths and absent optional files. They are not copied or sealed.
     pub excluded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub template_findings: Vec<crate::vault::TemplateFinding>,
     pub message: String,
 }
 
@@ -54,6 +56,7 @@ pub fn verify_selection(
     let mut problems = Vec::new();
     let mut selected = Vec::new();
     let mut excluded = Vec::new();
+    let mut template_findings = Vec::new();
     let mut known = BTreeSet::new();
     for file in &inventory.files {
         known.insert(known_key(&file.path));
@@ -77,6 +80,15 @@ pub fn verify_selection(
         }
         let status = file_status(root, file, progress)?;
         if status == "match" {
+            let lower = file.path.to_ascii_lowercase();
+            if (lower.ends_with(".jinja")
+                || lower == "tokenizer_config.json"
+                || lower.ends_with("/tokenizer_config.json"))
+                && file.size_bytes <= 2 * 1024 * 1024
+                && let Ok(text) = fs::read_to_string(local_path(root, &file.path))
+            {
+                template_findings.extend(crate::vault::lint_template_text(&file.path, &text));
+            }
             selected.push(file.path.clone());
         } else if status == "missing" && !file.required {
             excluded.push(file.path.clone());
@@ -113,6 +125,7 @@ pub fn verify_selection(
         files,
         selected,
         excluded,
+        template_findings,
     })
 }
 
@@ -525,6 +538,25 @@ mod tests {
             "unsafe_path"
         );
         assert_eq!(fs::read(outside.join("secret.txt")).unwrap(), b"secret");
+    }
+
+    #[test]
+    fn verify_selection_lints_matched_jinja_templates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let bad_tpl = b"{{ ''.__class__.__mro__ }}";
+        fs::write(root.join("chat_template.jinja"), bad_tpl).unwrap();
+        fs::write(root.join("model.safetensors"), b"weights").unwrap();
+        fs::write(root.join("LICENSE"), b"license").unwrap();
+        let inv = inventory(vec![
+            file("model.safetensors", b"weights", HashAlgorithm::Sha256, true),
+            file("LICENSE", b"license", HashAlgorithm::GitSha1, true),
+            file("chat_template.jinja", bad_tpl, HashAlgorithm::GitSha1, true),
+        ]);
+        let report = verify_tree(&inv, &root, &mut |_, _, _| {}).unwrap();
+        assert!(report.ok);
+        assert!(!report.template_findings.is_empty());
+        assert_eq!(report.template_findings[0].path, "chat_template.jinja");
     }
 
     struct ChunkWatch<'a> {

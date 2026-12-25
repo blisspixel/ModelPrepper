@@ -174,6 +174,15 @@ pub enum SetupCommand {
         /// New snapshot file outside the catalog and managed volumes.
         #[arg(long)]
         output: PathBuf,
+        /// Encrypt the snapshot using PBKDF2-HMAC-SHA256 and ChaCha20-Poly1305.
+        #[arg(long)]
+        encrypt: bool,
+        /// Path to a regular file containing the encryption passphrase.
+        #[arg(long, conflicts_with = "passphrase_env")]
+        passphrase_file: Option<PathBuf>,
+        /// Name of an environment variable holding the encryption passphrase.
+        #[arg(long, conflicts_with = "passphrase_file")]
+        passphrase_env: Option<String>,
     },
     /// Restore a saved SQLite catalog snapshot into a missing catalog directory.
     CatalogRestore {
@@ -186,6 +195,12 @@ pub enum SetupCommand {
         /// Optional expected lowercase SHA-256 of the snapshot file.
         #[arg(long)]
         sha256: Option<String>,
+        /// Path to a regular file containing the decryption passphrase.
+        #[arg(long, conflicts_with = "passphrase_env")]
+        passphrase_file: Option<PathBuf>,
+        /// Name of an environment variable holding the decryption passphrase.
+        #[arg(long, conflicts_with = "passphrase_file")]
+        passphrase_env: Option<String>,
     },
     /// Inspect catalog, preserved copies, and disk identities offline.
     Status {
@@ -301,7 +316,7 @@ pub enum ReviewCommand {
     /// Preview a model offline, or show the dated starter list with --starter.
     Add {
         /// Hugging Face owner/model or official model page URL.
-        #[arg(required_unless_present = "starter")]
+        #[arg(required_unless_present_any = ["starter", "packs"])]
         source: Option<String>,
         /// Existing vault configuration file.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
@@ -316,8 +331,11 @@ pub enum ReviewCommand {
         #[arg(long, conflicts_with = "starter")]
         review: bool,
         /// Show the dated offline starter list with local hardware and disk fit.
-        #[arg(long, conflicts_with_all = ["source", "review", "select", "revision"])]
+        #[arg(long, conflicts_with_all = ["source", "review", "select", "revision", "packs"])]
         starter: bool,
+        /// Show dated hardware-tiered offline capability packs without approving downloads.
+        #[arg(long, conflicts_with_all = ["source", "review", "select", "revision", "starter"])]
+        packs: bool,
     },
     /// Resolve a public model to a pinned commit and inspect its license evidence.
     Resolve {
@@ -662,7 +680,7 @@ pub enum LocalCopiesCommand {
         #[arg(long)]
         max_bytes: Option<String>,
         /// Check previously unverified and oldest-verified copies first.
-        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        #[arg(long, num_args = 0..=1, default_missing_value = "true", default_value_t = true)]
         oldest_first: bool,
     },
     /// Repair a damaged custody copy from a verified replica, or heal a replica from custody.
@@ -684,6 +702,28 @@ pub enum LocalCopiesCommand {
     Parity {
         #[command(subcommand)]
         action: ParityAction,
+    },
+    /// Owner Ed25519 signing, verification, and OMS envelope inspection.
+    Sign {
+        #[command(subcommand)]
+        action: SignAction,
+    },
+    /// Export a read-only runtime view outside managed vault volumes.
+    ViewExport {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Custody plan id to project as a read-only runtime view.
+        #[arg(long)]
+        plan: String,
+        /// New absolute directory path outside the catalog, staging, and vault volumes.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Preview or inspect a pinned GitHub Releases runtime tag without downloading assets.
+    RuntimeRelease {
+        #[command(subcommand)]
+        action: RuntimeReleaseAction,
     },
     /// Export one verified sealed bundle as an RFC 8493 BagIt v1.0 directory.
     ExportBagit {
@@ -756,6 +796,9 @@ pub enum LocalCopiesCommand {
         /// Copy into the vault and leave the source in place. This is the default.
         #[arg(long)]
         copy: bool,
+        /// Reuse identical verified custody files on the same volume via copy_file_range.
+        #[arg(long)]
+        dedup: bool,
     },
     /// Download, verify and seal an approved revision.
     Fetch {
@@ -844,6 +887,85 @@ pub enum ParityAction {
         /// Custody plan id to repair.
         #[arg(long)]
         plan: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(term_width = 80)]
+pub enum SignAction {
+    /// Generate a fresh private Ed25519 owner signing key file.
+    Keygen {
+        /// New absolute path for the private key file.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Sign one verified custody bundle manifest with an owner Ed25519 key.
+    Bundle {
+        /// Vault configuration file. Defaults to the standard location; see `settings`.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Custody plan id to sign.
+        #[arg(long)]
+        plan: String,
+        /// Absolute path to the private Ed25519 key file.
+        #[arg(long)]
+        key: PathBuf,
+    },
+    /// Verify an owner Ed25519 signature over a bundle manifest offline.
+    Verify {
+        /// Directory holding `modelprepper-bundle.json` and its signature sidecar.
+        #[arg(long)]
+        bundle: PathBuf,
+        /// Optional expected lowercase 64-hex Ed25519 public key.
+        #[arg(long)]
+        public_key: Option<String>,
+    },
+    /// Sign a readiness recipe's version 2 recorded drill observation offline.
+    Drill {
+        /// Input readiness recipe JSON file.
+        #[arg(long)]
+        recipe: PathBuf,
+        /// Absolute path to the private Ed25519 key file.
+        #[arg(long)]
+        key: PathBuf,
+        /// New absolute output path for the signed recipe JSON file.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Structurally inspect an OpenSSF Model Signing or Sigstore JSON envelope offline.
+    InspectOms {
+        /// Absolute path to the OMS or Sigstore JSON envelope file.
+        #[arg(long)]
+        envelope: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(term_width = 80)]
+pub enum RuntimeReleaseAction {
+    /// Preview the exact GitHub Releases API URL offline.
+    Preview {
+        /// GitHub repository in owner/name form.
+        #[arg(long)]
+        repo: String,
+        /// Exact pinned release tag.
+        #[arg(long)]
+        tag: String,
+    },
+    /// Inspect release assets from a saved JSON snapshot or one live tag query.
+    Inspect {
+        /// Vault configuration file used for proxy routing on live queries.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Optional saved GitHub Releases JSON snapshot path for offline inspection.
+        #[arg(long)]
+        snapshot: Option<PathBuf>,
+        /// GitHub repository in owner/name form.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Exact pinned release tag.
+        #[arg(long)]
+        tag: Option<String>,
     },
 }
 
@@ -1135,13 +1257,25 @@ pub(crate) fn execute_with(
     let quiet = cli.quiet;
     let _notices = crate::network::Notices::begin(view.stderr_terminal && !view.json && !quiet);
     match cli.command {
-        Command::Review(ReviewCommand::Lineup {
+        Command::Setup(cmd) => execute_setup(cmd, quiet, view),
+        Command::Review(cmd) => execute_review(cmd, quiet, view),
+        Command::LocalCopies(cmd) => execute_local_copies(cmd, quiet, view),
+        Command::Preview(cmd) => execute_preview(cmd, quiet, view),
+        Command::Watches(cmd) => execute_watches(cmd, quiet, view, runner),
+        Command::Schedule(cmd) => execute_schedule(cmd, view, runner, unit_dir),
+    }
+}
+
+#[inline(never)]
+fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<CommandOutput> {
+    match cmd {
+        ReviewCommand::Lineup {
             config,
             memory,
             budget,
             archive,
             include_community,
-        }) => {
+        } => {
             let mut cfg = Config::parse(&read_text(&config)?)?;
             cfg.inspect_only = true;
             let size = |s: String| crate::settings::parse_size(&s, false);
@@ -1154,14 +1288,26 @@ pub(crate) fn execute_with(
             )?;
             show(&view, &report, true, |r| r.render())
         }
-        Command::Review(ReviewCommand::Add {
+        ReviewCommand::Add {
             source,
             config,
             revision,
             select,
             review,
             starter,
-        }) => {
+            packs,
+        } => {
+            if packs {
+                let located = if config.exists() {
+                    Some(located_config(&config)?)
+                } else {
+                    None
+                };
+                let report = crate::fit::capability_packs(located.as_ref())?;
+                return show(&view, &report, true, |report| {
+                    crate::present::render_capability_packs(report, view.columns)
+                });
+            }
             if starter {
                 let located = if config.exists() {
                     Some(located_config(&config)?)
@@ -1197,13 +1343,13 @@ pub(crate) fn execute_with(
                 })
             }
         }
-        Command::Review(ReviewCommand::Propose {
+        ReviewCommand::Propose {
             config,
             repo,
             revision,
             profile,
             select,
-        }) => {
+        } => {
             let proposal = crate::vault::propose(
                 &located_config(&config)?,
                 &repo,
@@ -1214,7 +1360,7 @@ pub(crate) fn execute_with(
                 crate::present::render_proposal(proposal, view.color, view.columns)
             })
         }
-        Command::Review(ReviewCommand::Proposals { config, command }) => {
+        ReviewCommand::Proposals { config, command } => {
             let config_path = config.unwrap_or_else(crate::settings::default_config_path);
             let config = located_config(&config_path)?;
             match command {
@@ -1232,11 +1378,11 @@ pub(crate) fn execute_with(
                 }
             }
         }
-        Command::Review(ReviewCommand::Decide {
+        ReviewCommand::Decide {
             config,
             plan,
             decision,
-        }) => {
+        } => {
             let decision = match decision {
                 DecisionChoice::Approve => crate::vault::Decision::Approved,
                 DecisionChoice::Reject => crate::vault::Decision::Rejected,
@@ -1246,13 +1392,96 @@ pub(crate) fn execute_with(
                 crate::present::render_proposal(proposal, view.color, view.columns)
             })
         }
-        Command::Setup(SetupCommand::Setup {
+        ReviewCommand::Resolve {
+            config,
+            repo,
+            revision,
+        } => {
+            let resolved =
+                crate::hub::resolve_routed(&repo, &revision, network_proxy(config)?.as_deref())?;
+            show(&view, &resolved, true, |resolved| {
+                crate::present::render_resolution(resolved, view.color, view.columns)
+            })
+        }
+        ReviewCommand::NewsCheck { feeds, stale_days } => {
+            let report = crate::news::read_feed_files(&feeds, stale_days)?;
+            let ok = report.unavailable_feed_count == 0;
+            show(&view, &report, ok, crate::present::render_news_inbox)
+        }
+        ReviewCommand::Scout {
+            repo,
+            revision,
+            file,
+            feeds,
+            previous,
+            check,
+            replay,
+            config,
+        } => {
+            let target = crate::scout::Target::new(&repo, revision, file)?;
+            let http = if check {
+                Some(crate::http::Http::routed(
+                    network_proxy(config)?.as_deref(),
+                )?)
+            } else {
+                None
+            };
+            let report = target.run(
+                &feeds,
+                previous.as_deref(),
+                replay.as_deref(),
+                http.as_ref(),
+            )?;
+            show(
+                &view,
+                &report,
+                report.complete(),
+                crate::scout::Report::render,
+            )
+        }
+        ReviewCommand::DiscoverHub {
+            config,
+            search,
+            author,
+            filter,
+            limit,
+            max_pages,
+            output,
+            from_snapshot,
+        } => {
+            let report = if let Some(path) = from_snapshot {
+                crate::hub_discovery::load_snapshot(&path)?
+            } else {
+                let query = crate::hub_discovery::DiscoveryQuery {
+                    search,
+                    author,
+                    filter,
+                    limit,
+                    max_pages,
+                };
+                query.validate()?;
+                let snap =
+                    crate::hub_discovery::discover_hub(&query, network_proxy(config)?.as_deref())?;
+                if let Some(out_path) = output {
+                    crate::hub_discovery::save_snapshot(&out_path, &snap)?;
+                }
+                snap
+            };
+            show(&view, &report, true, crate::present::render_hub_discovery)
+        }
+    }
+}
+
+#[inline(never)]
+fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandOutput> {
+    match cmd {
+        SetupCommand::Setup {
             config,
             root,
             budget,
             reserve,
             yes,
-        }) => {
+        } => {
             let report = crate::vault::setup(
                 &config,
                 root.as_deref(),
@@ -1271,7 +1500,7 @@ pub(crate) fn execute_with(
                 )
             })
         }
-        Command::Setup(SetupCommand::Init { config }) => {
+        SetupCommand::Init { config } => {
             let loaded = Config::parse(&read_text(&config)?)?;
             let located = crate::vault::locate(&loaded, &config)?;
             let status = crate::vault::initialize(&located)?;
@@ -1279,38 +1508,69 @@ pub(crate) fn execute_with(
                 crate::present::render_status(status, view.color, view.columns)
             })
         }
-        Command::Setup(SetupCommand::AddVolume {
+        SetupCommand::AddVolume {
             config,
             label,
             path,
             confirm,
-        }) => {
+        } => {
             let report = crate::vault::register_volume(&config, &label, &path, confirm.as_deref())?;
             show(&view, &report, true, |r| {
                 crate::present::render_registration(r, view.color, view.columns)
             })
         }
-        Command::Setup(SetupCommand::CatalogBackup { config, output }) => {
-            let snapshot = crate::vault::backup_catalog(&located_config(&config)?, &output)?;
+        SetupCommand::CatalogBackup {
+            config,
+            output,
+            encrypt,
+            passphrase_file,
+            passphrase_env,
+        } => {
+            let passphrase = if encrypt || passphrase_file.is_some() || passphrase_env.is_some() {
+                Some(crate::vault::read_passphrase(
+                    passphrase_file.as_deref(),
+                    passphrase_env.as_deref(),
+                )?)
+            } else {
+                None
+            };
+            let snapshot = crate::vault::backup_catalog_with_options(
+                &located_config(&config)?,
+                &output,
+                None,
+                passphrase.as_deref(),
+            )?;
             show(&view, &snapshot, true, |snapshot| {
                 crate::present::render_catalog_backup(snapshot, view.color, view.columns)
             })
         }
-        Command::Setup(SetupCommand::CatalogRestore {
+        SetupCommand::CatalogRestore {
             config,
             snapshot,
             sha256,
-        }) => {
-            let report = crate::vault::restore_catalog_snapshot(
+            passphrase_file,
+            passphrase_env,
+        } => {
+            let passphrase = if passphrase_file.is_some() || passphrase_env.is_some() {
+                Some(crate::vault::read_passphrase(
+                    passphrase_file.as_deref(),
+                    passphrase_env.as_deref(),
+                )?)
+            } else {
+                None
+            };
+            let report = crate::vault::restore_catalog_snapshot_with_options(
                 &located_config(&config)?,
                 &snapshot,
                 sha256.as_deref(),
+                passphrase.as_deref(),
+                |_, _| {},
             )?;
             show(&view, &report, true, |report| {
                 crate::present::render_catalog_restore(report, view.color, view.columns)
             })
         }
-        Command::Setup(SetupCommand::Settings { config, action }) => match action {
+        SetupCommand::Settings { config, action } => match action {
             None => {
                 let located = located_config(&config)?;
                 let stored = crate::vault::stored_bytes(&located).ok();
@@ -1326,24 +1586,24 @@ pub(crate) fn execute_with(
                 })
             }
         },
-        Command::Setup(SetupCommand::Brief { config }) => {
+        SetupCommand::Brief { config } => {
             let report = crate::vault::brief(&located_config(&config)?)?;
             show(&view, &report, true, |r| {
                 crate::present::render_brief(r, view.color, view.columns)
             })
         }
-        Command::Setup(SetupCommand::Cluster { config }) => {
+        SetupCommand::Cluster { config } => {
             let report = crate::vault::cluster(&located_config(&config)?)?;
             show(&view, &report, true, |r| {
                 crate::present::render_cluster(r, view.columns)
             })
         }
-        Command::Setup(SetupCommand::Explain {
+        SetupCommand::Explain {
             config,
             ollama,
             port,
             send_local,
-        }) => {
+        } => {
             let mut located = located_config(&config)?;
             located.inspect_only = true;
             // Finish the local inspection and release the writer lock before inference.
@@ -1353,10 +1613,10 @@ pub(crate) fn execute_with(
                 crate::present::render_explanation(r, view.color, view.columns)
             })
         }
-        Command::Setup(SetupCommand::Alerts {
+        SetupCommand::Alerts {
             config,
             fail_on_open,
-        }) => {
+        } => {
             let report = crate::vault::alerts(&located_config(&config)?)?;
             show(
                 &view,
@@ -1365,7 +1625,7 @@ pub(crate) fn execute_with(
                 |r| crate::present::render_alerts(r, view.color, view.columns),
             )
         }
-        Command::Setup(SetupCommand::Status { config }) => {
+        SetupCommand::Status { config } => {
             let loaded = Config::parse(&read_text(&config)?)?;
             let located = crate::vault::locate(&loaded, &config)?;
             let status = crate::vault::overview(&located)?;
@@ -1373,12 +1633,12 @@ pub(crate) fn execute_with(
                 crate::present::render_overview(status, view.color, view.columns)
             })
         }
-        Command::Setup(SetupCommand::Update {
+        SetupCommand::Update {
             config,
             check,
             yes,
             version,
-        }) => {
+        } => {
             let report = crate::update::run_routed(
                 &crate::update::UpdateOptions {
                     check,
@@ -1392,15 +1652,15 @@ pub(crate) fn execute_with(
                 crate::present::render_update(report, view.color, view.columns)
             })
         }
-        Command::Setup(SetupCommand::Mcp { .. }) => Err(Error::new(
+        SetupCommand::Mcp { .. } => Err(Error::new(
             "mcp_stdio_only",
             "run `modelprepper mcp` directly over stdio",
         )),
-        Command::Setup(SetupCommand::Languages { lang }) => {
+        SetupCommand::Languages { lang } => {
             let report = crate::i18n::languages_report(lang.as_deref());
             show(&view, &report, true, crate::present::render_languages)
         }
-        Command::Setup(SetupCommand::Tui { config, tab, once }) => {
+        SetupCommand::Tui { config, tab, once } => {
             let parsed_tab = crate::tui::TuiTab::parse(&tab)?;
             if !once {
                 return Err(Error::new(
@@ -1430,409 +1690,14 @@ pub(crate) fn execute_with(
                 Ok(CommandOutput::Json(value))
             }
         }
-        Command::Review(ReviewCommand::Resolve {
-            config,
-            repo,
-            revision,
-        }) => {
-            let resolved =
-                crate::hub::resolve_routed(&repo, &revision, network_proxy(config)?.as_deref())?;
-            show(&view, &resolved, true, |resolved| {
-                crate::present::render_resolution(resolved, view.color, view.columns)
-            })
-        }
-        Command::Review(ReviewCommand::NewsCheck { feeds, stale_days }) => {
-            let report = crate::news::read_feed_files(&feeds, stale_days)?;
-            let ok = report.unavailable_feed_count == 0;
-            show(&view, &report, ok, crate::present::render_news_inbox)
-        }
-        Command::Review(ReviewCommand::Scout {
-            repo,
-            revision,
-            file,
-            feeds,
-            previous,
-            check,
-            replay,
-            config,
-        }) => {
-            let target = crate::scout::Target::new(&repo, revision, file)?;
-            let http = if check {
-                Some(crate::http::Http::routed(
-                    network_proxy(config)?.as_deref(),
-                )?)
-            } else {
-                None
-            };
-            let report = target.run(
-                &feeds,
-                previous.as_deref(),
-                replay.as_deref(),
-                http.as_ref(),
-            )?;
-            show(
-                &view,
-                &report,
-                report.complete(),
-                crate::scout::Report::render,
-            )
-        }
-        Command::Review(ReviewCommand::DiscoverHub {
-            config,
-            search,
-            author,
-            filter,
-            limit,
-            max_pages,
-            output,
-            from_snapshot,
-        }) => {
-            let report = if let Some(path) = from_snapshot {
-                crate::hub_discovery::load_snapshot(&path)?
-            } else {
-                let query = crate::hub_discovery::DiscoveryQuery {
-                    search,
-                    author,
-                    filter,
-                    limit,
-                    max_pages,
-                };
-                query.validate()?;
-                let snap =
-                    crate::hub_discovery::discover_hub(&query, network_proxy(config)?.as_deref())?;
-                if let Some(out_path) = output {
-                    crate::hub_discovery::save_snapshot(&out_path, &snap)?;
-                }
-                snap
-            };
-            show(&view, &report, true, crate::present::render_hub_discovery)
-        }
-        Command::LocalCopies(LocalCopiesCommand::VerifyLocal {
-            config,
-            plan,
-            repo,
-            revision,
-            path,
-        }) => verify_local(&view, quiet, config, plan, repo, revision, path),
-        Command::LocalCopies(LocalCopiesCommand::ToolGuide { topic }) => {
-            let report = crate::tool_guide::report(topic.as_deref())?;
-            show(&view, &report, true, crate::present::render_tool_guide)
-        }
-        Command::LocalCopies(LocalCopiesCommand::RestoreTools {
-            config,
-            plan,
-            parent,
-            confirm,
-        }) => {
-            let report = crate::vault::restore_tools(
-                &located_config(&config)?,
-                &plan,
-                &parent,
-                confirm.as_deref(),
-            )?;
-            show(&view, &report, true, crate::present::render_tool_restore)
-        }
-        Command::LocalCopies(LocalCopiesCommand::KeepTools {
-            config,
-            path,
-            name,
-            confirm,
-        }) => {
-            let report = crate::vault::keep_tools(
-                &located_config(&config)?,
-                &path,
-                &name,
-                confirm.as_deref(),
-            )?;
-            show(&view, &report, true, |report| {
-                crate::present::render_tools(report)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::LinkTools {
-            config,
-            plan,
-            tools,
-            note,
-            remove,
-        }) => {
-            let located = located_config(&config)?;
-            let report = if remove {
-                crate::vault::unlink_tools(&located, &plan, &tools)?
-            } else {
-                crate::vault::link_tools(&located, &plan, &tools, note.as_deref())?
-            };
-            show(
-                &view,
-                &report,
-                true,
-                crate::present::render_tool_link_change,
-            )
-        }
-        Command::LocalCopies(LocalCopiesCommand::ToolLinks {
-            config,
-            plan,
-            verify,
-        }) => {
-            let report =
-                crate::vault::tool_links(&located_config(&config)?, plan.as_deref(), verify)?;
-            let ok = report.all_verified.unwrap_or(true);
-            show(&view, &report, ok, crate::present::render_tool_links)
-        }
-        Command::LocalCopies(LocalCopiesCommand::Protect {
-            config,
-            plan,
-            reason,
-            remove,
-        }) => {
-            let located = located_config(&config)?;
-            let report = if remove {
-                crate::vault::unprotect_plan(&located, &plan)?
-            } else {
-                crate::vault::protect_plan(&located, &plan, reason.as_deref())?
-            };
-            show(&view, &report, true, crate::present::render_protect_change)
-        }
-        Command::LocalCopies(LocalCopiesCommand::Protected { config }) => {
-            let report = crate::vault::protected_plans(&located_config(&config)?)?;
-            show(&view, &report, true, crate::present::render_protected)
-        }
-        Command::LocalCopies(LocalCopiesCommand::RetentionPreview {
-            config,
-            mode,
-            keep_revisions,
-            stash_cap,
-        }) => {
-            let located = located_config(&config)?;
-            let parsed_mode = crate::vault::RetentionMode::parse(&mode)?;
-            let stash_cap_bytes = match stash_cap.as_deref() {
-                Some(raw) => crate::settings::parse_size(raw, false)?,
-                None => located.storage.max_stored_bytes / 2,
-            };
-            let report = crate::vault::retention_preview(
-                &located,
-                crate::vault::RetentionPolicy {
-                    mode: parsed_mode,
-                    keep_revisions,
-                    stash_cap_bytes,
-                },
-            )?;
-            show(
-                &view,
-                &report,
-                true,
-                crate::present::render_retention_preview,
-            )
-        }
-        Command::LocalCopies(LocalCopiesCommand::VerifyLocator {
-            config,
-            plan,
-            manifest,
-        }) => {
-            let report = crate::locator::qualify_file(&manifest, &config, plan.as_deref())?;
-            let ok = report.coverage == "complete_digest_match";
-            show(
-                &view,
-                &report,
-                ok,
-                crate::present::render_locator_qualification,
-            )
-        }
-        Command::LocalCopies(LocalCopiesCommand::InspectGguf {
-            bundle,
-            template_sha256,
-        }) => {
-            let report = crate::vault::inspect_gguf(&bundle, template_sha256.as_deref())?;
-            show(&view, &report, report.status == "inspected", |report| {
-                crate::present::render_inspection(report, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::InspectSafetensors { bundle }) => {
-            let report = crate::vault::inspect_safetensors(&bundle)?;
-            show(&view, &report, report.status == "inspected", |report| {
-                crate::present::render_safetensors_inspection(report, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::Scrub {
-            config,
-            max_bytes,
-            oldest_first,
-        }) => {
-            let limit = max_bytes
-                .as_deref()
-                .map(|raw| crate::settings::parse_size(raw, false))
-                .transpose()?;
-            let report = crate::vault::scrub(&located_config(&config)?, limit, oldest_first)?;
-            show(&view, &report, report.ok, |report| {
-                crate::present::render_scrub(report, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::Repair {
-            config,
-            plan,
-            from_replica,
-            to_replica,
-        }) => {
-            let report = crate::vault::repair(
-                &located_config(&config)?,
-                &plan,
-                from_replica.as_deref(),
-                to_replica.as_deref(),
-            )?;
-            show(&view, &report, true, |report| {
-                crate::present::render_repair(report, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::Parity { action }) => match action {
-            ParityAction::Create {
-                config,
-                plan,
-                redundancy_percent,
-            } => {
-                let report = crate::vault::parity_create(
-                    &located_config(&config)?,
-                    &plan,
-                    redundancy_percent,
-                )?;
-                show(&view, &report, true, |report| {
-                    crate::present::render_parity_create(report, view.columns)
-                })
-            }
-            ParityAction::Verify { config, plan } => {
-                let report = crate::vault::parity_verify(&located_config(&config)?, &plan)?;
-                show(&view, &report, report.ok, |report| {
-                    crate::present::render_parity_report(report, view.columns)
-                })
-            }
-            ParityAction::Repair { config, plan } => {
-                let report = crate::vault::parity_repair(&located_config(&config)?, &plan)?;
-                show(&view, &report, true, |report| {
-                    crate::present::render_parity_repair(report, view.columns)
-                })
-            }
-        },
-        Command::LocalCopies(LocalCopiesCommand::ExportBagit {
-            config,
-            plan,
-            output,
-        }) => {
-            let report = crate::vault::export_bagit(&located_config(&config)?, &plan, &output)?;
-            show(&view, &report, true, |report| {
-                crate::present::render_bagit_export(report, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::VerifyBagit { bag }) => {
-            let report = crate::vault::verify_bagit(&bag)?;
-            show(&view, &report, report.ok, |report| {
-                crate::present::render_bagit_verification(report, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::ImportBagit {
-            config,
-            bag,
-            volume,
-        }) => {
-            let report =
-                crate::vault::import_bagit(&located_config(&config)?, &bag, volume.as_deref())?;
-            show(&view, &report, true, |report| {
-                crate::present::render_import(report, view.color, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::VaultDiff { left, right }) => {
-            let report = crate::vault::vault_diff(&left, &right)?;
-            show(&view, &report, true, |report| {
-                crate::present::render_vault_diff(report, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::VerifySealed {
-            config,
-            plan,
-            volume,
-            target_free,
-        }) => {
-            let free = target_free
-                .as_deref()
-                .map(|raw| crate::settings::parse_size(raw, false))
-                .transpose()?;
-            let mut report = crate::vault::verify_sealed_on_volume(
-                &located_config(&config)?,
-                &plan,
-                volume.as_deref(),
-            )?;
-            if let Some(free) = free {
-                report.compare_storage(free);
-            }
-            show(&view, &report, report.matched, |report| {
-                crate::present::render_sealed(report, view.color, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::Adopt {
-            config,
-            plan,
-            path,
-            move_source,
-            copy: _,
-        }) => adopt_local(&view, quiet, &config, &plan, &path, move_source),
-        Command::LocalCopies(LocalCopiesCommand::Fetch {
-            config,
-            plan,
-            stage,
-        }) => {
-            let located = located_config(&config)?;
-            let stage = stage.unwrap_or_else(|| located.stage_dir());
-            let seal = crate::vault::fetch(&located, &plan, &stage)?;
-            show(&view, &seal, true, |seal| {
-                crate::present::render_seal(seal, view.color, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::Replica {
-            config,
-            plan,
-            volume,
-        }) => {
-            let replica = crate::vault::replica(&located_config(&config)?, &plan, &volume)?;
-            show(&view, &replica, true, |replica| {
-                crate::present::render_replica(replica, view.color, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::Rebuild { config }) => {
-            let rebuilt = crate::vault::rebuild(&located_config(&config)?)?;
-            show(&view, &rebuilt, rebuilt.status == "rebuilt", |rebuilt| {
-                crate::present::render_rebuild(rebuilt, view.color, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::Import {
-            config,
-            path,
-            repo,
-            revision,
-            volume,
-        }) => {
-            let imported = crate::vault::import_baseline(
-                &located_config(&config)?,
-                &path,
-                &repo,
-                &revision,
-                &volume,
-            )?;
-            show(&view, &imported, true, |imported| {
-                crate::present::render_import(imported, view.color, view.columns)
-            })
-        }
-        Command::LocalCopies(LocalCopiesCommand::Local { command }) => match command {
-            LocalCommand::List {
-                ollama_dir,
-                config,
-                format,
-            } => list_local(&view, ollama_dir, config, format),
-        },
-        Command::Setup(SetupCommand::Config {
+        SetupCommand::Config {
             command:
                 ConfigCommand::Init {
                     output,
                     catalog,
                     volume,
                 },
-        }) => {
+        } => {
             let config = Config::default_for(catalog, volume);
             config.validate()?;
             if let Some(parent) = output.parent().filter(|dir| !dir.as_os_str().is_empty()) {
@@ -1862,9 +1727,9 @@ pub(crate) fn execute_with(
                 Ok(CommandOutput::Json(body))
             }
         }
-        Command::Setup(SetupCommand::Config {
+        SetupCommand::Config {
             command: ConfigCommand::Check { config: path },
-        }) => {
+        } => {
             let config = Config::parse(&read_text(&path)?)?;
             let body = json!({"schema_version": 1, "status": "config_valid", "watch_count": config.watches.len(), "volume_count": config.volumes.len()});
             if view.text {
@@ -1881,12 +1746,431 @@ pub(crate) fn execute_with(
                 Ok(CommandOutput::Json(body))
             }
         }
-        Command::Preview(PreviewCommand::Plan {
+    }
+}
+
+#[inline(never)]
+fn execute_local_copies(cmd: LocalCopiesCommand, quiet: bool, view: View) -> Result<CommandOutput> {
+    match cmd {
+        LocalCopiesCommand::VerifyLocal {
+            config,
+            plan,
+            repo,
+            revision,
+            path,
+        } => verify_local(&view, quiet, config, plan, repo, revision, path),
+        LocalCopiesCommand::ToolGuide { topic } => {
+            let report = crate::tool_guide::report(topic.as_deref())?;
+            show(&view, &report, true, crate::present::render_tool_guide)
+        }
+        LocalCopiesCommand::RestoreTools {
+            config,
+            plan,
+            parent,
+            confirm,
+        } => {
+            let report = crate::vault::restore_tools(
+                &located_config(&config)?,
+                &plan,
+                &parent,
+                confirm.as_deref(),
+            )?;
+            show(&view, &report, true, crate::present::render_tool_restore)
+        }
+        LocalCopiesCommand::KeepTools {
+            config,
+            path,
+            name,
+            confirm,
+        } => {
+            let report = crate::vault::keep_tools(
+                &located_config(&config)?,
+                &path,
+                &name,
+                confirm.as_deref(),
+            )?;
+            show(&view, &report, true, |report| {
+                crate::present::render_tools(report)
+            })
+        }
+        LocalCopiesCommand::LinkTools {
+            config,
+            plan,
+            tools,
+            note,
+            remove,
+        } => {
+            let located = located_config(&config)?;
+            let report = if remove {
+                crate::vault::unlink_tools(&located, &plan, &tools)?
+            } else {
+                crate::vault::link_tools(&located, &plan, &tools, note.as_deref())?
+            };
+            show(
+                &view,
+                &report,
+                true,
+                crate::present::render_tool_link_change,
+            )
+        }
+        LocalCopiesCommand::ToolLinks {
+            config,
+            plan,
+            verify,
+        } => {
+            let report =
+                crate::vault::tool_links(&located_config(&config)?, plan.as_deref(), verify)?;
+            let ok = report.all_verified.unwrap_or(true);
+            show(&view, &report, ok, crate::present::render_tool_links)
+        }
+        LocalCopiesCommand::Protect {
+            config,
+            plan,
+            reason,
+            remove,
+        } => {
+            let located = located_config(&config)?;
+            let report = if remove {
+                crate::vault::unprotect_plan(&located, &plan)?
+            } else {
+                crate::vault::protect_plan(&located, &plan, reason.as_deref())?
+            };
+            show(&view, &report, true, crate::present::render_protect_change)
+        }
+        LocalCopiesCommand::Protected { config } => {
+            let report = crate::vault::protected_plans(&located_config(&config)?)?;
+            show(&view, &report, true, crate::present::render_protected)
+        }
+        LocalCopiesCommand::RetentionPreview {
+            config,
+            mode,
+            keep_revisions,
+            stash_cap,
+        } => {
+            let located = located_config(&config)?;
+            let parsed_mode = crate::vault::RetentionMode::parse(&mode)?;
+            let stash_cap_bytes = match stash_cap.as_deref() {
+                Some(raw) => crate::settings::parse_size(raw, false)?,
+                None => located.storage.max_stored_bytes / 2,
+            };
+            let report = crate::vault::retention_preview(
+                &located,
+                crate::vault::RetentionPolicy {
+                    mode: parsed_mode,
+                    keep_revisions,
+                    stash_cap_bytes,
+                },
+            )?;
+            show(
+                &view,
+                &report,
+                true,
+                crate::present::render_retention_preview,
+            )
+        }
+        LocalCopiesCommand::VerifyLocator {
+            config,
+            plan,
+            manifest,
+        } => {
+            let report = crate::locator::qualify_file(&manifest, &config, plan.as_deref())?;
+            let ok = report.coverage == "complete_digest_match";
+            show(
+                &view,
+                &report,
+                ok,
+                crate::present::render_locator_qualification,
+            )
+        }
+        LocalCopiesCommand::InspectGguf {
+            bundle,
+            template_sha256,
+        } => {
+            let report = crate::vault::inspect_gguf(&bundle, template_sha256.as_deref())?;
+            show(&view, &report, report.status == "inspected", |report| {
+                crate::present::render_inspection(report, view.columns)
+            })
+        }
+        LocalCopiesCommand::InspectSafetensors { bundle } => {
+            let report = crate::vault::inspect_safetensors(&bundle)?;
+            show(&view, &report, report.status == "inspected", |report| {
+                crate::present::render_safetensors_inspection(report, view.columns)
+            })
+        }
+        LocalCopiesCommand::Scrub {
+            config,
+            max_bytes,
+            oldest_first,
+        } => {
+            let limit = max_bytes
+                .as_deref()
+                .map(|raw| crate::settings::parse_size(raw, false))
+                .transpose()?;
+            let report = crate::vault::scrub(&located_config(&config)?, limit, oldest_first)?;
+            show(&view, &report, report.ok, |report| {
+                crate::present::render_scrub(report, view.columns)
+            })
+        }
+        LocalCopiesCommand::Repair {
+            config,
+            plan,
+            from_replica,
+            to_replica,
+        } => {
+            let report = crate::vault::repair(
+                &located_config(&config)?,
+                &plan,
+                from_replica.as_deref(),
+                to_replica.as_deref(),
+            )?;
+            show(&view, &report, true, |report| {
+                crate::present::render_repair(report, view.columns)
+            })
+        }
+        LocalCopiesCommand::Parity { action } => execute_parity(action, view),
+        LocalCopiesCommand::Sign { action } => execute_sign(action, view),
+        LocalCopiesCommand::ViewExport {
+            config,
+            plan,
+            output,
+        } => {
+            let report = crate::vault::export_view(&located_config(&config)?, &plan, &output)?;
+            show(&view, &report, true, |r| {
+                crate::present::render_view_export(r, view.columns)
+            })
+        }
+        LocalCopiesCommand::RuntimeRelease { action } => execute_runtime_release(action, view),
+        LocalCopiesCommand::ExportBagit {
+            config,
+            plan,
+            output,
+        } => {
+            let report = crate::vault::export_bagit(&located_config(&config)?, &plan, &output)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_bagit_export(report, view.columns)
+            })
+        }
+        LocalCopiesCommand::VerifyBagit { bag } => {
+            let report = crate::vault::verify_bagit(&bag)?;
+            show(&view, &report, report.ok, |report| {
+                crate::present::render_bagit_verification(report, view.columns)
+            })
+        }
+        LocalCopiesCommand::ImportBagit {
+            config,
+            bag,
+            volume,
+        } => {
+            let report =
+                crate::vault::import_bagit(&located_config(&config)?, &bag, volume.as_deref())?;
+            show(&view, &report, true, |report| {
+                crate::present::render_import(report, view.color, view.columns)
+            })
+        }
+        LocalCopiesCommand::VaultDiff { left, right } => {
+            let report = crate::vault::vault_diff(&left, &right)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_vault_diff(report, view.columns)
+            })
+        }
+        LocalCopiesCommand::VerifySealed {
+            config,
+            plan,
+            volume,
+            target_free,
+        } => {
+            let free = target_free
+                .as_deref()
+                .map(|raw| crate::settings::parse_size(raw, false))
+                .transpose()?;
+            let mut report = crate::vault::verify_sealed_on_volume(
+                &located_config(&config)?,
+                &plan,
+                volume.as_deref(),
+            )?;
+            if let Some(free) = free {
+                report.compare_storage(free);
+            }
+            show(&view, &report, report.matched, |report| {
+                crate::present::render_sealed(report, view.color, view.columns)
+            })
+        }
+        LocalCopiesCommand::Adopt {
+            config,
+            plan,
+            path,
+            move_source,
+            copy: _,
+            dedup,
+        } => adopt_local(&view, quiet, &config, &plan, &path, move_source, dedup),
+        LocalCopiesCommand::Fetch {
+            config,
+            plan,
+            stage,
+        } => {
+            let located = located_config(&config)?;
+            let stage = stage.unwrap_or_else(|| located.stage_dir());
+            let seal = crate::vault::fetch(&located, &plan, &stage)?;
+            show(&view, &seal, true, |seal| {
+                crate::present::render_seal(seal, view.color, view.columns)
+            })
+        }
+        LocalCopiesCommand::Replica {
+            config,
+            plan,
+            volume,
+        } => {
+            let replica = crate::vault::replica(&located_config(&config)?, &plan, &volume)?;
+            show(&view, &replica, true, |replica| {
+                crate::present::render_replica(replica, view.color, view.columns)
+            })
+        }
+        LocalCopiesCommand::Rebuild { config } => {
+            let rebuilt = crate::vault::rebuild(&located_config(&config)?)?;
+            show(&view, &rebuilt, rebuilt.status == "rebuilt", |rebuilt| {
+                crate::present::render_rebuild(rebuilt, view.color, view.columns)
+            })
+        }
+        LocalCopiesCommand::Import {
+            config,
+            path,
+            repo,
+            revision,
+            volume,
+        } => {
+            let imported = crate::vault::import_baseline(
+                &located_config(&config)?,
+                &path,
+                &repo,
+                &revision,
+                &volume,
+            )?;
+            show(&view, &imported, true, |imported| {
+                crate::present::render_import(imported, view.color, view.columns)
+            })
+        }
+        LocalCopiesCommand::Local { command } => match command {
+            LocalCommand::List {
+                ollama_dir,
+                config,
+                format,
+            } => list_local(&view, ollama_dir, config, format),
+        },
+    }
+}
+
+#[inline(never)]
+fn execute_parity(action: ParityAction, view: View) -> Result<CommandOutput> {
+    match action {
+        ParityAction::Create {
+            config,
+            plan,
+            redundancy_percent,
+        } => {
+            let report =
+                crate::vault::parity_create(&located_config(&config)?, &plan, redundancy_percent)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_parity_create(report, view.columns)
+            })
+        }
+        ParityAction::Verify { config, plan } => {
+            let report = crate::vault::parity_verify(&located_config(&config)?, &plan)?;
+            show(&view, &report, report.ok, |report| {
+                crate::present::render_parity_report(report, view.columns)
+            })
+        }
+        ParityAction::Repair { config, plan } => {
+            let report = crate::vault::parity_repair(&located_config(&config)?, &plan)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_parity_repair(report, view.columns)
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn execute_sign(action: SignAction, view: View) -> Result<CommandOutput> {
+    match action {
+        SignAction::Keygen { output } => {
+            let report = crate::vault::keygen(&output)?;
+            show(&view, &report, true, |r| {
+                crate::present::render_keygen(r, view.columns)
+            })
+        }
+        SignAction::Bundle { config, plan, key } => {
+            let report = crate::vault::sign_bundle(&located_config(&config)?, &plan, &key)?;
+            show(&view, &report, true, |r| {
+                crate::present::render_bundle_sign(r, view.columns)
+            })
+        }
+        SignAction::Verify { bundle, public_key } => {
+            let report = crate::vault::verify_bundle_signature(&bundle, public_key.as_deref())?;
+            show(&view, &report, report.ok, |r| {
+                crate::present::render_bundle_verify_sig(r, view.columns)
+            })
+        }
+        SignAction::Drill {
+            recipe,
+            key,
+            output,
+        } => {
+            let report = crate::readiness::sign_drill_recipe(&recipe, &key, &output)?;
+            show(&view, &report, true, |r| {
+                crate::present::render_drill_sign(r, view.columns)
+            })
+        }
+        SignAction::InspectOms { envelope } => {
+            let report = crate::vault::inspect_oms_envelope(&envelope)?;
+            show(&view, &report, true, |r| {
+                crate::present::render_oms_inspection(r, view.columns)
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn execute_runtime_release(action: RuntimeReleaseAction, view: View) -> Result<CommandOutput> {
+    match action {
+        RuntimeReleaseAction::Preview { repo, tag } => {
+            let report = crate::runtime_release::preview(&repo, &tag)?;
+            show(&view, &report, true, |r| {
+                crate::present::render_runtime_release_preview(r, view.columns)
+            })
+        }
+        RuntimeReleaseAction::Inspect {
+            config,
+            snapshot,
+            repo,
+            tag,
+        } => {
+            let report = if let Some(snap) = snapshot {
+                crate::runtime_release::inspect_snapshot(&snap, repo.as_deref(), tag.as_deref())?
+            } else {
+                let (Some(r), Some(t)) = (repo.as_deref(), tag.as_deref()) else {
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        "provide --snapshot or both --repo and --tag",
+                    ));
+                };
+                let loaded = config.as_deref().map(located_config).transpose()?;
+                crate::runtime_release::inspect_live(loaded.as_ref(), r, t)?
+            };
+            show(&view, &report, true, |r| {
+                crate::present::render_runtime_release(r, view.columns)
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn execute_preview(cmd: PreviewCommand, _quiet: bool, view: View) -> Result<CommandOutput> {
+    match cmd {
+        PreviewCommand::Plan {
             config,
             inventory,
             available_bytes,
             select,
-        }) => {
+        } => {
             let config = Config::parse(&read_text(&config)?)?;
             let inventory = Inventory::parse(&read_text(&inventory)?)?;
             let plan = crate::build_plan_selecting(&config, &inventory, available_bytes, &select)?;
@@ -1894,14 +2178,14 @@ pub(crate) fn execute_with(
                 crate::present::render_plan(plan, view.color, view.columns)
             })
         }
-        Command::Preview(PreviewCommand::Budget { config, request }) => {
+        PreviewCommand::Budget { config, request } => {
             let config = Config::parse(&read_text(&config)?)?;
             let report = crate::budget::report_json(&config, &read_text(&request)?)?;
             show(&view, &report, true, |report| {
                 crate::present::render_budget(report, view.color, view.columns)
             })
         }
-        Command::Preview(PreviewCommand::Kit { config, kit }) => {
+        PreviewCommand::Kit { config, kit } => {
             let config = Config::parse(&read_text(&config)?)?;
             let text = read_text(&kit)?;
             let parsed = crate::kit::parse(&text)?;
@@ -1912,90 +2196,20 @@ pub(crate) fn execute_with(
                 crate::present::render_kit(report, view.color, view.columns)
             })
         }
-        Command::Preview(PreviewCommand::Collection { command }) => match command {
-            CollectionAction::Preview { file } => {
-                let report = crate::collection::preview(&read_text(&file)?)?;
-                show(&view, &report, true, |report| {
-                    crate::present::render_collection(report, view.color, view.columns)
-                })
-            }
-            CollectionAction::Store { config, file } => {
-                let report =
-                    crate::collection::store(&located_config(&config)?, &read_text(&file)?)?;
-                show(&view, &report, true, |report| {
-                    crate::present::render_collection(report, view.color, view.columns)
-                })
-            }
-            CollectionAction::List {
-                config,
-                after,
-                limit,
-            } => {
-                let report =
-                    crate::collection::list(&located_config(&config)?, after.as_deref(), limit)?;
-                show(&view, &report, true, |report| {
-                    crate::present::render_collection_list(report, view.color, view.columns)
-                })
-            }
-            CollectionAction::Show { config, name } => {
-                let report = crate::collection::show(&located_config(&config)?, &name)?;
-                show(&view, &report, true, |report| {
-                    crate::present::render_collection(report, view.color, view.columns)
-                })
-            }
-            CollectionAction::Remove { config, name } => {
-                let report = crate::collection::remove(&located_config(&config)?, &name)?;
-                show(&view, &report, true, |report| {
-                    crate::present::render_collection(report, view.color, view.columns)
-                })
-            }
-            CollectionAction::Diff { config, file } => {
-                let report =
-                    crate::collection::diff(&located_config(&config)?, &read_text(&file)?)?;
-                show(&view, &report, true, |report| {
-                    crate::present::render_collection_diff(report, view.color, view.columns)
-                })
-            }
-            CollectionAction::Export {
-                config,
-                name,
-                output,
-            } => {
-                let report = crate::collection::export(&located_config(&config)?, &name, &output)?;
-                show(&view, &report, true, |report| {
-                    crate::present::render_collection_export(report, view.color, view.columns)
-                })
-            }
-            CollectionAction::Select { config, name, file } => {
-                let report = crate::collection::select(
-                    &located_config(&config)?,
-                    &name,
-                    &read_text(&file)?,
-                )?;
-                show(&view, &report, true, |report| {
-                    crate::present::render_collection_selection(report, view.color, view.columns)
-                })
-            }
-            CollectionAction::Custody { config, name } => {
-                let report = crate::collection::custody(&located_config(&config)?, &name)?;
-                show(&view, &report, true, |report| {
-                    crate::present::render_collection_custody(report, view.color, view.columns)
-                })
-            }
-        },
-        Command::Preview(PreviewCommand::Discover { file, after, limit }) => {
+        PreviewCommand::Collection { command } => execute_collection(command, view),
+        PreviewCommand::Discover { file, after, limit } => {
             let report = crate::discover::search(&read_text(&file)?, after.as_deref(), limit)?;
             show(&view, &report, true, |report| {
                 crate::present::render_discovery(report, view.color, view.columns)
             })
         }
-        Command::Preview(PreviewCommand::Readiness {
+        PreviewCommand::Readiness {
             recipe,
             path,
             full_hash,
             evidence_log,
             runtime_root,
-        }) => {
+        } => {
             let recipe = crate::readiness::Recipe::parse(&read_text(&recipe)?)?;
             let report = crate::readiness::preflight(
                 &recipe,
@@ -2009,12 +2223,93 @@ pub(crate) fn execute_with(
                 crate::present::render_readiness(report, view.color, view.columns)
             })
         }
-        Command::Watches(WatchCommand::Watch {
+    }
+}
+
+#[inline(never)]
+fn execute_collection(command: CollectionAction, view: View) -> Result<CommandOutput> {
+    match command {
+        CollectionAction::Preview { file } => {
+            let report = crate::collection::preview(&read_text(&file)?)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_collection(report, view.color, view.columns)
+            })
+        }
+        CollectionAction::Store { config, file } => {
+            let report = crate::collection::store(&located_config(&config)?, &read_text(&file)?)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_collection(report, view.color, view.columns)
+            })
+        }
+        CollectionAction::List {
+            config,
+            after,
+            limit,
+        } => {
+            let report =
+                crate::collection::list(&located_config(&config)?, after.as_deref(), limit)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_collection_list(report, view.color, view.columns)
+            })
+        }
+        CollectionAction::Show { config, name } => {
+            let report = crate::collection::show(&located_config(&config)?, &name)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_collection(report, view.color, view.columns)
+            })
+        }
+        CollectionAction::Remove { config, name } => {
+            let report = crate::collection::remove(&located_config(&config)?, &name)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_collection(report, view.color, view.columns)
+            })
+        }
+        CollectionAction::Diff { config, file } => {
+            let report = crate::collection::diff(&located_config(&config)?, &read_text(&file)?)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_collection_diff(report, view.color, view.columns)
+            })
+        }
+        CollectionAction::Export {
+            config,
+            name,
+            output,
+        } => {
+            let report = crate::collection::export(&located_config(&config)?, &name, &output)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_collection_export(report, view.color, view.columns)
+            })
+        }
+        CollectionAction::Select { config, name, file } => {
+            let report =
+                crate::collection::select(&located_config(&config)?, &name, &read_text(&file)?)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_collection_selection(report, view.color, view.columns)
+            })
+        }
+        CollectionAction::Custody { config, name } => {
+            let report = crate::collection::custody(&located_config(&config)?, &name)?;
+            show(&view, &report, true, |report| {
+                crate::present::render_collection_custody(report, view.color, view.columns)
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn execute_watches(
+    cmd: WatchCommand,
+    _quiet: bool,
+    view: View,
+    runner: &mut dyn crate::schedule::HostRunner,
+) -> Result<CommandOutput> {
+    match cmd {
+        WatchCommand::Watch {
             config,
             stage,
             journal_events,
             require_data_uuid,
-        }) => {
+        } => {
             if let Some(uuid) = require_data_uuid {
                 crate::schedule::require_data_mount(&uuid, runner)?;
             }
@@ -2039,9 +2334,18 @@ pub(crate) fn execute_with(
                 crate::present::render_watch(report, view.color, view.columns)
             })
         }
-        Command::Schedule(ScheduleCommand::Schedule { command }) => {
-            schedule_action(&view, command, runner, unit_dir)
-        }
+    }
+}
+
+#[inline(never)]
+fn execute_schedule(
+    cmd: ScheduleCommand,
+    view: View,
+    runner: &mut dyn crate::schedule::HostRunner,
+    unit_dir: Option<&Path>,
+) -> Result<CommandOutput> {
+    match cmd {
+        ScheduleCommand::Schedule { command } => schedule_action(&view, command, runner, unit_dir),
     }
 }
 
@@ -2281,6 +2585,7 @@ fn adopt_local(
     plan: &str,
     path: &Path,
     move_source: bool,
+    dedup: bool,
 ) -> Result<CommandOutput> {
     let loaded = located_config(config)?;
     let expected = crate::vault::show_proposal(&loaded, plan)
@@ -2288,11 +2593,12 @@ fn adopt_local(
         .unwrap_or(0);
     let mut progress =
         crate::present::ProgressLine::stderr(view.stderr_terminal, quiet, view.columns, expected);
-    let outcome = crate::vault::adopt(
+    let outcome = crate::vault::adopt_with_dedup(
         &loaded,
         plan,
         path,
         move_source,
+        dedup,
         &mut |phase, file, done, total| progress.update(phase, file, done, total),
     )?;
     match outcome {

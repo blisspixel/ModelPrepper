@@ -541,6 +541,8 @@ pub(super) fn check_bundle_paths<'a>(mut paths: impl Iterator<Item = &'a str>) -
             || name.eq_ignore_ascii_case(super::protect::SIDECAR_NAME)
             || name.eq_ignore_ascii_case(super::parity::PARITY_SIDECAR)
             || name.eq_ignore_ascii_case(super::parity::PARITY_TMP)
+            || name.eq_ignore_ascii_case(super::signing::BUNDLE_SIG_NAME)
+            || name.eq_ignore_ascii_case(super::signing::BUNDLE_SIG_TMP)
             || name
                 .get(..SIDECAR_TMP.len())
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SIDECAR_TMP))
