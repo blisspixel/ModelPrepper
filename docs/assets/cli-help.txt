@@ -72,6 +72,8 @@ Local copies:
                        in dry-run mode (never deletes files)
   verify-locator       Qualify a bounded local recovery manifest against a saved
                        publisher review offline
+  runner               Print read-only runner hand-off commands for a sealed
+                       copy without moving or modifying the vault
   inspect-gguf         Inspect GGUF structure in a saved bundle offline, without
                        running it
   inspect-safetensors  Inspect Safetensors headers and chat templates in a saved

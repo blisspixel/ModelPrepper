@@ -15,6 +15,8 @@ pub struct HardwareProbe {
     pub total_memory_bytes: Option<u64>,
     pub available_memory_bytes: Option<u64>,
     pub memory_status: &'static str,
+    pub gpu_vram_bytes: Option<u64>,
+    pub gpu_status: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -57,6 +59,7 @@ pub struct StarterReport {
     pub reserve_bytes: Option<u64>,
     pub storage_limit_bytes: Option<u64>,
     pub remaining_storage_bytes: Option<u64>,
+    pub device_summary: String,
     pub entries: Vec<StarterAssessment>,
     pub local_folder_guidance: &'static str,
     pub network_contact: bool,
@@ -118,13 +121,68 @@ fn parse_kib_field(rest: &str) -> Option<u64> {
     }
 }
 
-/// Probe local hardware offline without failing if memory is unreadable.
+/// Parse a non-negative integer byte count from a Linux sysfs file.
+pub fn parse_sysfs_u64(text: &str) -> Option<u64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed.parse::<u64>().ok().filter(|&v| v > 0)
+}
+
+#[cfg(target_os = "linux")]
+fn read_host_gpu_vram_from(drm_dir: &std::path::Path) -> Option<u64> {
+    use std::io::Read;
+    let Ok(entries) = std::fs::read_dir(drm_dir) else {
+        return None;
+    };
+    let mut best: Option<u64> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("card") || name_str.contains('-') {
+            continue;
+        }
+        let vram_path = entry.path().join("device/mem_info_vram_total");
+        let Ok(file) = std::fs::File::open(vram_path) else {
+            continue;
+        };
+        let mut buf = String::new();
+        if file.take(64).read_to_string(&mut buf).is_err() {
+            continue;
+        }
+        if let Some(bytes) = parse_sysfs_u64(&buf) {
+            best = Some(best.map_or(bytes, |prev| prev.max(bytes)));
+        }
+    }
+    best
+}
+
+#[cfg(target_os = "linux")]
+fn read_host_gpu_vram() -> Option<u64> {
+    read_host_gpu_vram_from(std::path::Path::new("/sys/class/drm"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_host_gpu_vram() -> Option<u64> {
+    None
+}
+
+/// Probe local hardware offline without failing if memory or GPU VRAM is unreadable.
 pub fn probe_hardware() -> HardwareProbe {
     let cpu_threads = std::thread::available_parallelism()
         .ok()
         .map(std::num::NonZeroUsize::get);
     let (total_memory_bytes, available_memory_bytes) = read_host_memory();
     let memory_status = if total_memory_bytes.is_some() {
+        "measured"
+    } else {
+        "unknown"
+    };
+    let gpu_vram_bytes = read_host_gpu_vram();
+    let gpu_status = if gpu_vram_bytes.is_some() {
         "measured"
     } else {
         "unknown"
@@ -136,6 +194,8 @@ pub fn probe_hardware() -> HardwareProbe {
         total_memory_bytes,
         available_memory_bytes,
         memory_status,
+        gpu_vram_bytes,
+        gpu_status,
     }
 }
 
@@ -396,7 +456,7 @@ pub fn starter_report_with(
     reserve_bytes: Option<u64>,
     storage_limit_bytes: Option<u64>,
 ) -> StarterReport {
-    let entries = STARTER_MODELS
+    let entries: Vec<StarterAssessment> = STARTER_MODELS
         .iter()
         .map(|entry| {
             assess_entry(
@@ -408,6 +468,20 @@ pub fn starter_report_with(
             )
         })
         .collect();
+    let likely_fit_count = entries
+        .iter()
+        .filter(|e| e.memory_fit == "likely_fits")
+        .count();
+    let device_summary = if hardware.total_memory_bytes.is_none() {
+        "Host memory is unknown; archive eligibility is set by your budget and never restricted by local hardware.".into()
+    } else if likely_fit_count == 0 {
+        "This host appears storage-only for the starter list; archive eligibility is never limited by local hardware so you can still save copies for other devices.".into()
+    } else {
+        format!(
+            "{likely_fit_count} of {} starter entries likely fit host memory; archive eligibility stays governed by your budget so copies for larger devices can still be preserved.",
+            entries.len()
+        )
+    };
     StarterReport {
         schema_version: 1,
         status: "starter_preview",
@@ -419,6 +493,7 @@ pub fn starter_report_with(
         reserve_bytes,
         storage_limit_bytes,
         remaining_storage_bytes: storage_limit_bytes,
+        device_summary,
         entries,
         local_folder_guidance: "Already have model files locally? Run `modelprepper add <repo> --review`, then `modelprepper verify-local --config <file> --plan <id> --path <dir>` and `modelprepper adopt --config <file> --plan <id> --path <dir> --copy`.",
         network_contact: false,
@@ -431,7 +506,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_proc_meminfo_handles_valid_and_malformed_inputs() {
+    fn parse_proc_meminfo_and_sysfs_handle_valid_and_malformed_inputs() {
         let sample = "MemTotal:       16384000 kB\nMemFree:         2048000 kB\nMemAvailable:    8192000 kB\n";
         let (total, avail) = parse_proc_meminfo(sample);
         assert_eq!(total, Some(16_384_000 * 1024));
@@ -440,6 +515,11 @@ mod tests {
         assert_eq!(parse_proc_meminfo("MemTotal: bad kB\n"), (None, None));
         assert_eq!(parse_proc_meminfo("MemTotal: 100 MB\n"), (None, None));
         assert_eq!(parse_proc_meminfo(""), (None, None));
+
+        assert_eq!(parse_sysfs_u64("17179869184\n"), Some(17_179_869_184));
+        assert_eq!(parse_sysfs_u64("0\n"), None);
+        assert_eq!(parse_sysfs_u64(""), None);
+        assert_eq!(parse_sysfs_u64("not-a-number"), None);
     }
 
     #[test]
@@ -451,11 +531,14 @@ mod tests {
             total_memory_bytes: None,
             available_memory_bytes: None,
             memory_status: "unknown",
+            gpu_vram_bytes: None,
+            gpu_status: "unknown",
         };
         let unknown = starter_report_with(unknown_hw, "direct", None, None, None);
         assert!(!unknown.network_contact);
         assert!(!unknown.transfer_authorized);
         assert_eq!(unknown.publisher_host, "huggingface.co");
+        assert!(unknown.device_summary.contains("unknown"));
         assert!(unknown.entries.iter().all(|e| e.memory_fit == "unknown"));
         assert!(unknown.entries.iter().all(|e| e.disk_fit == "unknown"));
         assert!(unknown.entries.iter().all(|e| !e.license_checked));
@@ -467,6 +550,8 @@ mod tests {
             total_memory_bytes: Some(4_000_000_000),
             available_memory_bytes: Some(2_000_000_000),
             memory_status: "measured",
+            gpu_vram_bytes: Some(8_000_000_000),
+            gpu_status: "measured",
         };
         // 3 GB free with 1 GB reserve -> 2 GB usable; 5 GB storage limit.
         let report = starter_report_with(
@@ -477,6 +562,7 @@ mod tests {
             Some(5_000_000_000),
         );
         assert_eq!(report.network_route, "socks5h");
+        assert!(report.device_summary.contains("2 of 3"));
         assert_eq!(report.entries[0].disk_fit, "fits");
         assert_eq!(report.entries[0].memory_fit, "likely_fits");
         assert_eq!(report.entries[1].disk_fit, "tight");
@@ -492,6 +578,8 @@ mod tests {
             total_memory_bytes: Some(500_000_000),
             available_memory_bytes: Some(250_000_000),
             memory_status: "measured",
+            gpu_vram_bytes: None,
+            gpu_status: "unknown",
         };
         let tiny = starter_report_with(
             tiny_hw,
@@ -500,6 +588,7 @@ mod tests {
             Some(400_000_000),
             Some(10_000_000_000),
         );
+        assert!(tiny.device_summary.contains("storage-only"));
         assert_eq!(tiny.entries[0].disk_fit, "exceeds_free");
         assert_eq!(tiny.entries[0].memory_fit, "tight");
         assert_eq!(tiny.entries[1].memory_fit, "insufficient");
@@ -513,6 +602,8 @@ mod tests {
                 total_memory_bytes: None,
                 available_memory_bytes: None,
                 memory_status: "unknown",
+                gpu_vram_bytes: None,
+                gpu_status: "unknown",
             },
             "direct",
             Some(500_000_000),
@@ -528,6 +619,7 @@ mod tests {
         assert!(!hw.os.is_empty());
         assert!(!hw.arch.is_empty());
         assert!(matches!(hw.memory_status, "measured" | "unknown"));
+        assert!(matches!(hw.gpu_status, "measured" | "unknown"));
 
         let no_vault = starter_report(None).unwrap();
         assert_eq!(no_vault.status, "starter_preview");
@@ -544,6 +636,8 @@ mod tests {
                 total_memory_bytes: Some(8_000_000_000),
                 available_memory_bytes: Some(4_000_000_000),
                 memory_status: "measured",
+                gpu_vram_bytes: Some(12_000_000_000),
+                gpu_status: "measured",
             },
             "direct",
             Some(20_000_000_000),
@@ -552,6 +646,7 @@ mod tests {
         );
         let text_known = crate::present::render_starter(&known, true, 80);
         assert!(text_known.contains("disk free"));
+        assert!(text_known.contains("gpu vram"));
         assert!(text_known.contains("verify-local"));
     }
 
@@ -565,6 +660,8 @@ mod tests {
                 total_memory_bytes: Some(4_000_000_000),
                 available_memory_bytes: Some(2_000_000_000),
                 memory_status: "measured",
+                gpu_vram_bytes: None,
+                gpu_status: "unknown",
             },
             "direct",
             Some(10_000_000_000),
@@ -584,6 +681,8 @@ mod tests {
                 total_memory_bytes: Some(12_000_000_000),
                 available_memory_bytes: Some(8_000_000_000),
                 memory_status: "measured",
+                gpu_vram_bytes: None,
+                gpu_status: "unknown",
             },
             "direct",
             Some(40_000_000_000),
@@ -600,6 +699,8 @@ mod tests {
                 total_memory_bytes: Some(32_000_000_000),
                 available_memory_bytes: Some(24_000_000_000),
                 memory_status: "measured",
+                gpu_vram_bytes: None,
+                gpu_status: "unknown",
             },
             "direct",
             Some(100_000_000_000),
@@ -611,5 +712,74 @@ mod tests {
         let unknown = capability_packs(None).unwrap();
         assert_eq!(unknown.status, "capability_packs");
         assert!(!unknown.network_contact);
+    }
+
+    #[test]
+    fn assess_entry_covers_disk_and_memory_fit_boundaries() {
+        let entry = &STARTER_MODELS[0];
+        let probe = |mem| HardwareProbe {
+            os: "linux",
+            arch: "x86_64",
+            cpu_threads: Some(4),
+            total_memory_bytes: mem,
+            available_memory_bytes: mem,
+            memory_status: if mem.is_some() { "measured" } else { "unknown" },
+            gpu_vram_bytes: None,
+            gpu_status: "unknown",
+        };
+        let d = entry.approx_disk_bytes;
+        let m = entry.min_ram_bytes;
+
+        let exceeds_limit = assess_entry(entry, &probe(None), Some(d * 4), Some(0), Some(d - 1));
+        assert_eq!(exceeds_limit.disk_fit, "exceeds_limit");
+        assert_eq!(exceeds_limit.memory_fit, "unknown");
+
+        let exceeds_free = assess_entry(entry, &probe(Some(m / 4)), Some(d), Some(10), Some(d * 4));
+        assert_eq!(exceeds_free.disk_fit, "exceeds_free");
+        assert_eq!(exceeds_free.memory_fit, "insufficient");
+
+        let no_limit = assess_entry(entry, &probe(Some(m / 2)), Some(d * 4), Some(0), None);
+        assert_eq!(no_limit.disk_fit, "unknown");
+        assert_eq!(no_limit.memory_fit, "tight");
+
+        let tight = assess_entry(entry, &probe(Some(m)), Some(d + 10), Some(0), Some(d * 4));
+        assert_eq!(tight.disk_fit, "tight");
+        assert_eq!(tight.memory_fit, "likely_fits");
+
+        let fits = assess_entry(entry, &probe(Some(m)), Some(d * 3), Some(0), Some(d * 4));
+        assert_eq!(fits.disk_fit, "fits");
+
+        let no_disk = assess_entry(entry, &probe(None), None, None, Some(d * 4));
+        assert_eq!(no_disk.disk_fit, "unknown");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_host_gpu_vram_from_handles_sysfs_layouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(read_host_gpu_vram_from(&root.join("missing")), None);
+
+        let drm = root.join("drm");
+        std::fs::create_dir_all(drm.join("renderD128/device")).unwrap();
+        std::fs::write(drm.join("renderD128/device/mem_info_vram_total"), "99999").unwrap();
+        std::fs::create_dir_all(drm.join("card0-DP-1/device")).unwrap();
+        std::fs::write(drm.join("card0-DP-1/device/mem_info_vram_total"), "88888").unwrap();
+        std::fs::create_dir_all(drm.join("card0/device")).unwrap();
+        std::fs::write(drm.join("card0/device/mem_info_vram_total"), "not-a-num\n").unwrap();
+        std::fs::create_dir_all(drm.join("card1")).unwrap();
+        std::fs::create_dir_all(drm.join("card2/device")).unwrap();
+        std::fs::write(drm.join("card2/device/mem_info_vram_total"), "0\n").unwrap();
+        assert_eq!(read_host_gpu_vram_from(&drm), None);
+
+        std::fs::create_dir_all(drm.join("card3/device")).unwrap();
+        std::fs::write(drm.join("card3/device/mem_info_vram_total"), "4294967296\n").unwrap();
+        std::fs::create_dir_all(drm.join("card4/device")).unwrap();
+        std::fs::write(
+            drm.join("card4/device/mem_info_vram_total"),
+            "17179869184\n",
+        )
+        .unwrap();
+        assert_eq!(read_host_gpu_vram_from(&drm), Some(17_179_869_184));
     }
 }

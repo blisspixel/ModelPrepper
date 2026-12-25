@@ -1560,6 +1560,111 @@ pub fn render_settings(
     lines.join("\n")
 }
 
+pub fn render_preset_change(
+    change: &crate::settings::PresetChange,
+    color: bool,
+    columns: usize,
+) -> String {
+    let mut lines = vec![
+        verdict(
+            color,
+            columns,
+            GREEN,
+            "preset applied",
+            &format!("  {}", change.preset),
+        ),
+        field(columns, "file", &display_path(&change.config_path)),
+    ];
+    for item in &change.changes {
+        lines.push(format!("  {}", sanitize_terminal(item)));
+    }
+    lines.extend(wrap_words(
+        &sanitize_terminal(change.note),
+        columns.saturating_sub(2).max(20),
+    ));
+    lines.push(next_line(color, columns, "modelprepper settings"));
+    lines.join("\n")
+}
+
+pub fn render_runner_handoff(handoff: &crate::runner::RunnerHandoff, columns: usize) -> String {
+    let mut lines = vec![
+        format!(
+            "Runner hand-off: {} ({})",
+            sanitize_terminal(handoff.target),
+            handoff.status
+        ),
+        format!(
+            "  Model    {} ({})",
+            sanitize_terminal(&handoff.repo_id),
+            sanitize_terminal(&short_id(&handoff.resolved_revision))
+        ),
+        format!("  Folder   {}", sanitize_terminal(&handoff.bundle_dir)),
+        format!(
+            "  Provenance {} | offline task: {}",
+            sanitize_terminal(&handoff.provenance),
+            handoff.offline_task
+        ),
+        String::new(),
+        "Commands (not executed):".into(),
+    ];
+    for cmd in &handoff.commands {
+        lines.push(format!("  {}", sanitize_terminal(cmd)));
+    }
+    lines.push(format!(
+        "  Read-only view: {}",
+        sanitize_terminal(&handoff.view_export_command)
+    ));
+    lines.push(format!(
+        "  Readiness hint: {}",
+        sanitize_terminal(&handoff.readiness_hint)
+    ));
+    lines.push(String::new());
+    for warning in &handoff.warnings {
+        lines.extend(wrap_words(
+            &format!("Warning: {}", sanitize_terminal(warning)),
+            columns,
+        ));
+    }
+    lines.join("\n")
+}
+
+pub fn render_locator_index(report: &crate::locator::LocatorIndexReport) -> String {
+    let mut lines = vec![
+        format!(
+            "Recovery locator index: {} nominal, {} complete, {} independent origins",
+            report.nominal_locator_count,
+            report.complete_match_count,
+            report.independent_origin_count
+        ),
+        format!(
+            "  Index SHA256    {}",
+            sanitize_terminal(&report.index_sha256)
+        ),
+        format!("  false_redundancy {}", report.false_redundancy),
+    ];
+    if let Some(ts) = &report.generated_at_utc {
+        lines.push(format!("  Generated       {}", sanitize_terminal(ts)));
+    }
+    for group in &report.shared_origins {
+        lines.push(format!(
+            "  Shared origin   {} ({} locators: {})",
+            sanitize_terminal(&group.origin),
+            group.count,
+            group
+                .locator_uris
+                .iter()
+                .map(|u| sanitize_terminal(u))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    lines.push(format!(
+        "  Guidance        {}",
+        sanitize_terminal(&report.guidance)
+    ));
+    lines.join("\n")
+}
+
 pub fn render_setting_change(
     change: &crate::settings::SettingChange,
     color: bool,
@@ -3332,9 +3437,16 @@ pub fn render_starter(report: &crate::fit::StarterReport, color: bool, columns: 
                 .unwrap_or_else(|| "unknown".into()),
         ),
     ];
+    if let Some(vram) = report.hardware.gpu_vram_bytes {
+        lines.push(field(columns, "gpu vram", &human_pair(vram)));
+    }
     if let Some(free) = report.available_disk_bytes {
         lines.push(field(columns, "disk free", &human_pair(free)));
     }
+    lines.extend(wrap_words(
+        &sanitize_terminal(&report.device_summary),
+        columns,
+    ));
     for entry in &report.entries {
         lines.push(format!(
             "\n  {}  ({})",

@@ -26,6 +26,7 @@ mod ollama;
 pub mod plan;
 mod present;
 mod readiness;
+pub mod runner;
 mod runtime;
 pub mod runtime_release;
 pub mod schedule;

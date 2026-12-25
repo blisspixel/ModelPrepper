@@ -23,8 +23,10 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return clap_exit(error),
     };
-    if let modelprepper::cli::Command::Setup(modelprepper::cli::SetupCommand::Mcp { config }) =
-        &cli.command
+    if let modelprepper::cli::Command::Setup(modelprepper::cli::SetupCommand::Mcp {
+        config,
+        print_config: None,
+    }) = &cli.command
     {
         return match modelprepper::mcp::serve_stdio(config) {
             Ok(()) => ExitCode::SUCCESS,

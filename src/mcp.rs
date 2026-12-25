@@ -656,6 +656,113 @@ fn redacted_error_message(error: &Error) -> String {
     }
 }
 
+/// Build harness registration snippets without editing any external config file.
+pub fn print_harness_config(harness: &str, config_path: Option<&Path>) -> Result<Value> {
+    let mut args = vec!["mcp".to_owned()];
+    if let Some(cfg) = config_path {
+        args.push("--config".to_owned());
+        args.push(cfg.display().to_string());
+    }
+    let key = harness.trim().to_ascii_lowercase();
+    let quoted_args = args
+        .iter()
+        .map(|a| {
+            if a.contains(' ') || a.contains('\'') {
+                format!("'{}'", a.replace('\'', "'\\''"))
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (normalized, command, config_json, note) = match key.as_str() {
+        "claude" | "claude-code" => (
+            "claude",
+            format!("claude mcp add modelprepper -- modelprepper {quoted_args}"),
+            json!({
+                "mcpServers": {
+                    "modelprepper": {
+                        "type": "stdio",
+                        "command": "modelprepper",
+                        "args": args
+                    }
+                }
+            }),
+            "Add to Claude Code manually; this command never edits external config files.",
+        ),
+        "codex" => (
+            "codex",
+            format!("codex mcp add modelprepper -- modelprepper {quoted_args}"),
+            json!({
+                "modelprepper": {
+                    "type": "stdio",
+                    "command": "modelprepper",
+                    "args": args
+                }
+            }),
+            "Add to Codex manually; keep read-only MCP scope bound at launch.",
+        ),
+        "gemini" | "gemini-cli" => (
+            "gemini",
+            format!("gemini mcp add modelprepper modelprepper {quoted_args}"),
+            json!({
+                "mcpServers": {
+                    "modelprepper": {
+                        "command": "modelprepper",
+                        "args": args
+                    }
+                }
+            }),
+            "Add to Gemini CLI manually; approval stays in the terminal or desktop app.",
+        ),
+        "vscode" | "vs-code" | "copilot" => (
+            "vscode",
+            format!("Add the JSON snippet to .vscode/mcp.json (modelprepper {quoted_args})"),
+            json!({
+                "servers": {
+                    "modelprepper": {
+                        "type": "stdio",
+                        "command": "modelprepper",
+                        "args": args
+                    }
+                }
+            }),
+            "Paste into VS Code mcp.json; ModelPrepper never modifies editor settings.",
+        ),
+        "generic" => (
+            "generic",
+            format!("modelprepper {quoted_args}"),
+            json!({
+                "mcpServers": {
+                    "modelprepper": {
+                        "type": "stdio",
+                        "command": "modelprepper",
+                        "args": args
+                    }
+                }
+            }),
+            "Standard read-only stdio MCP server configuration.",
+        ),
+        other => {
+            return Err(Error::new(
+                "invalid_usage",
+                format!(
+                    "unsupported harness {other:?}; expected claude, codex, gemini, vscode, or generic"
+                ),
+            ));
+        }
+    };
+    Ok(json!({
+        "schema_version": 1,
+        "harness": normalized,
+        "read_only": true,
+        "command": command,
+        "config": config_json,
+        "note": note,
+        "files_modified": false
+    }))
+}
+
 fn tool_err(id: Value, error: &Error) -> Value {
     let mut err_obj = serde_json::Map::new();
     err_obj.insert("code".into(), json!(error.code));
@@ -1133,6 +1240,36 @@ mod tests {
         assert_eq!(
             owner["result"]["structuredContent"]["error"]["retry"],
             "needs_owner"
+        );
+    }
+
+    #[test]
+    fn print_harness_config_covers_supported_harnesses_and_rejects_unknown() {
+        for (raw, expected) in [
+            ("claude", "claude"),
+            ("claude-code", "claude"),
+            ("codex", "codex"),
+            ("gemini", "gemini"),
+            ("vscode", "vscode"),
+            ("generic", "generic"),
+        ] {
+            let out =
+                print_harness_config(raw, Some(Path::new("/tmp/my vault/config.toml"))).unwrap();
+            assert_eq!(out["harness"], expected);
+            assert_eq!(out["read_only"], true);
+            assert_eq!(out["files_modified"], false);
+            assert!(out["command"].as_str().unwrap().contains("my vault"));
+        }
+        let no_cfg = print_harness_config("claude", None).unwrap();
+        assert_eq!(
+            no_cfg["config"]["mcpServers"]["modelprepper"]["args"],
+            json!(["mcp"])
+        );
+        assert_eq!(
+            print_harness_config("unknown-harness", None)
+                .unwrap_err()
+                .code,
+            "invalid_usage"
         );
     }
 }

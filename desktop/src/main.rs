@@ -629,7 +629,7 @@ impl Desktop {
                             ui.horizontal_wrapped(|ui| {
                                 brand(ui);
                                 ui.label(
-                                    RichText::new(concat!("Preview  ", env!("CARGO_PKG_VERSION")))
+                                    RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
                                         .size(13.)
                                         .color(colors(ui).muted),
                                 );

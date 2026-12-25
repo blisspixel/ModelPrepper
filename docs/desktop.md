@@ -1,24 +1,24 @@
-# Native desktop preview
+# Native desktop app
 
 ModelPrepper Desktop opens a native Rust window on Linux, Apple silicon macOS and Windows. The desktop and CLI use the same configuration and catalog. Desktop uses [eframe](https://docs.rs/eframe/0.38.0/eframe/) with a native window and AccessKit. Windows uses wgpu with Direct3D support. Linux and macOS use OpenGL. It links the same vault library as the CLI. The separate Cargo workspace keeps the windowing dependencies out of headless installations.
 
 Read [first steps](start.md) in your language. Open `START-HERE.txt` next to the executable on Linux or Windows. On macOS, choose **Show Package Contents** on ModelPrepper.app and open **Contents / Resources / START-HERE.txt**. These draft translations preserve the English button names.
 
-## Download the preview
+## Download
 
-Choose a desktop archive from [v0.25.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.25.0). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.26.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.26.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.25.0/modelprepper-v0.25.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.25.0/modelprepper-v0.25.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.25.0/modelprepper-v0.25.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.25.0/modelprepper-v0.25.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.26.0/modelprepper-v0.26.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.26.0/modelprepper-v0.26.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.26.0/modelprepper-v0.26.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.26.0/modelprepper-v0.26.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
-These portable previews have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and [build from source](#run-from-a-checkout) if needed. Linux archives target `glibc 2.39+` (built on Ubuntu 24.04 LTS for x64 and ARM64 and checked against a `max-glibc 2.39` ELF symbol ceiling for Debian 13, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, and newer hosts) and require a graphical session with OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
+These portable archives have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and [build from source](#run-from-a-checkout) if needed. Linux archives target `glibc 2.39+` (built on Ubuntu 24.04 LTS for x64 and ARM64 and checked against a `max-glibc 2.39` ELF symbol ceiling for Debian 13, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, and newer hosts) and require a graphical session with OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.25.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.26.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -100,7 +100,7 @@ After **Verify files on this disk** matches a GGUF copy with a bundle manifest, 
 
 ## Check for a desktop update
 
-The narrow window shows the preview version in the top bar. The wide window shows it in the sidebar. Opening the window does not contact GitHub.
+The narrow window shows the version in the top bar. The wide window shows it in the sidebar. Opening the window does not contact GitHub.
 
 In Settings, **About ModelPrepper** states the version and license. Choose **Preview channel** or **Stable channel**, then **Check for updates**. That is the only time this window contacts GitHub Releases. Nothing is downloaded until you choose a folder and confirm.
 

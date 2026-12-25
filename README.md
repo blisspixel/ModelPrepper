@@ -4,11 +4,15 @@
 
 **Keep verified copies of open-weight AI models on disks you own.**
 
-[Install](docs/installation.md) | [Desktop Preview](docs/desktop.md) | [Quick Start](#quick-start) | [Interfaces](docs/interfaces.md) | [Contracts](docs/contracts.md) | [Roadmap](docs/roadmap.md)
+[Install](docs/installation.md) | [Desktop App](docs/desktop.md) | [Quick Start](#quick-start) | [Interfaces](docs/interfaces.md) | [Contracts](docs/contracts.md) | [Roadmap](docs/roadmap.md)
 
 ModelPrepper is a native Rust command-line utility and desktop application for personal preservation of open-weight AI models on storage you control. It pins public Hugging Face commits, verifies license evidence and file digests, downloads in resumable segments after your explicit approval, seals self-contained folders, keeps verified replicas across separate disks, and rebuilds its SQLite catalog offline from on-disk bundles.
 
 There are no user accounts, no telemetry, and no required Python, Docker, GPU, or background server.
+
+![ModelPrepper native desktop Library showing realistic synthetic preserved models, backup volume, and storage health](docs/assets/desktop-library.png)
+
+*Native desktop Library using realistic synthetic vault data. See [light mode](docs/assets/desktop-library-light.png) and the [desktop guide](docs/desktop.md).*
 
 ## Trust boundary and flow
 
@@ -33,7 +37,7 @@ What ModelPrepper never does:
 | CLI & JSON | Full setup, source reviews, approvals, fetch, watch, verification, rebuild, offline tools | `modelprepper <command>` |
 | Terminal view | Keyboard-first read-only inspector (no catalog migrations) | `modelprepper tui` |
 | Desktop app | Native Rust GUI (`eframe` + AccessKit) for Linux, macOS Apple silicon, Windows x64 | [Desktop archives](docs/desktop.md) |
-| Agent integration | Read-only MCP stdio JSON-RPC server (10 read-only tools) and workspace skill | `modelprepper mcp` |
+| Agent integration | Read-only MCP stdio JSON-RPC server (11 read-only tools), `--print-config`, and workspace skill | `modelprepper mcp` |
 
 ## Why
 
@@ -50,24 +54,24 @@ Access to code, weights, and documentation can disappear without notice. ModelPr
 - **Recover, scrub, and isolate failures.** Adopt verified local copies (`verify-local`, `adopt`), seed unchanged files from verified custody copies on new revisions, replicate across separate physical disks (`add-volume`, `replica`), scrub cold storage offline (`scrub`) and repair damaged bundles from verified replicas (`repair`), export RFC 8493 BagIt packages (`export-bagit`), diff saved status snapshots (`vault-diff`), snapshot or restore the catalog SQLite database (`catalog-backup`, `catalog-restore`), and rebuild from volume manifests offline (`rebuild`).
 - **Check a headless server or weight link.** Inspect [headless Linux data mounts and watch events](docs/headless-linux.md) even when a disk is offline, run path-free local summaries (`brief`) or explicit loopback Ollama explanations (`explain`), check single weight availability (`scout`), and inspect local RSS/Atom/JSON feeds (`news-check`) or recovery locators (`verify-locator`).
 
-## Desktop preview
+## Native desktop app
 
 The native desktop app wraps the same Rust library as the CLI for Linux x64/ARM64 (`glibc 2.39+`, tested on Ubuntu 24.04 LTS / Debian 13+), Apple silicon macOS, and Windows x64, with full keyboard navigation (`Ctrl/Cmd+1-5`, `Ctrl/Cmd+R`, popup-safe `Esc`, `Tab` scroll-to-focus) and 50 offline notice languages ([first steps](docs/start.md)). See [desktop guide and screenshots](docs/desktop.md).
 
 ## Install and build
 
-Current `v0.x` previews publish checksummed artifacts and GitHub build attestations as prereleases (`v0.25.0`). Clean-machine multi-OS and physical media drills remain tracked in [roadmap](docs/roadmap.md). See [installation](docs/installation.md) for checksum verification, offline archive flags, and catalog backup instructions before upgrading.
+Current `v0.x` previews publish checksummed artifacts and GitHub build attestations as prereleases (`v0.26.0`). Clean-machine multi-OS and physical media drills remain tracked in [roadmap](docs/roadmap.md). See [installation](docs/installation.md) for checksum verification, offline archive flags, [local traces and disk encryption](docs/storage.md#local-traces-disk-encryption-and-wiping), and catalog backup instructions before upgrading.
 
 - **Windows PowerShell (CLI):**
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.25.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.26.0
 ```
 
 - **Linux / macOS Apple silicon (CLI):**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.25.0
+curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.26.0
 ```
 
 - **Build from source** with the [pinned Rust toolchain](rust-toolchain.toml):

@@ -206,6 +206,37 @@ pub mod size {
     }
 }
 
+/// Serde for optional finite sizes (for example `retention.stash_cap_bytes`).
+pub mod opt_size {
+    use super::*;
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Option<u64>, D::Error> {
+        let opt = Option::<toml::Value>::deserialize(deserializer)?;
+        match opt {
+            None => Ok(None),
+            Some(toml::Value::Integer(value)) if value >= 0 => Ok(Some(value as u64)),
+            Some(toml::Value::String(text)) => parse_size(&text, false)
+                .map(Some)
+                .map_err(|error| serde::de::Error::custom(error.message)),
+            _ => Err(serde::de::Error::custom(
+                "expected a size such as \"250 GB\" or a whole number of bytes",
+            )),
+        }
+    }
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<u64>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match value {
+            None => serializer.serialize_none(),
+            Some(bytes) => size::write(bytes, serializer),
+        }
+    }
+}
+
 /// Serde for the weekly cap, which also accepts `"unlimited"`.
 pub mod size_or_unlimited {
     use super::*;
@@ -260,6 +291,17 @@ pub struct SettingChange {
     pub note: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct PresetChange {
+    pub schema_version: u32,
+    pub status: &'static str,
+    pub preset: &'static str,
+    pub config_path: PathBuf,
+    pub policy_changed: bool,
+    pub changes: Vec<String>,
+    pub note: &'static str,
+}
+
 struct Key {
     name: &'static str,
     aliases: &'static [&'static str],
@@ -274,6 +316,9 @@ enum Kind {
     Folder,
     Frequency,
     DownloadWindow,
+    RetentionMode,
+    PositiveCount,
+    OptSize,
 }
 
 const KEYS: &[Key] = &[
@@ -327,6 +372,32 @@ const KEYS: &[Key] = &[
         table: "schedule",
         field: "frequency",
         kind: Kind::Frequency,
+    },
+    Key {
+        name: "retention",
+        aliases: &["retention-mode", "retention.mode"],
+        table: "retention",
+        field: "mode",
+        kind: Kind::RetentionMode,
+    },
+    Key {
+        name: "keep-revisions",
+        aliases: &["keep_revisions", "retention.keep_revisions"],
+        table: "retention",
+        field: "keep_revisions",
+        kind: Kind::PositiveCount,
+    },
+    Key {
+        name: "stash-cap",
+        aliases: &[
+            "stash_cap",
+            "stash-cap-bytes",
+            "retention.stash_cap_bytes",
+            "stash_cap_bytes",
+        ],
+        table: "retention",
+        field: "stash_cap_bytes",
+        kind: Kind::OptSize,
     },
 ];
 
@@ -504,11 +575,30 @@ pub fn view(config_path: &Path, located: &Config, stored_bytes: Option<u64>) -> 
         },
         Setting {
             group: "Retention",
-            key: None,
+            key: Some("retention"),
             label: "retention",
-            value: "keep every saved revision".into(),
-            default: None,
-            note: Some("nothing is deleted automatically".into()),
+            value: located.retention.mode.clone(),
+            default: Some("keep-all".into()),
+            note: Some("keep-all or make-room; automatic deletion remains disabled".into()),
+        },
+        Setting {
+            group: "Retention",
+            key: Some("keep-revisions"),
+            label: "keep revisions",
+            value: located.retention.keep_revisions.to_string(),
+            default: Some("2".into()),
+            note: Some("newest revisions kept per watched model under make-room (min 1)".into()),
+        },
+        Setting {
+            group: "Retention",
+            key: Some("stash-cap"),
+            label: "stash cap",
+            value: located.retention.stash_cap_bytes.map_or_else(
+                || format!("auto ({})", finite_size(located.storage.max_stored_bytes / 2)),
+                finite_size,
+            ),
+            default: Some("auto (half of quota)".into()),
+            note: Some("protected stash budget; auto uses half of quota".into()),
         },
     ];
     SettingsView {
@@ -613,6 +703,47 @@ fn apply_setting(
                 trimmed.to_owned(),
             )
         }
+        Kind::RetentionMode => {
+            let mode = crate::vault::RetentionMode::parse(raw)?;
+            (
+                toml::Value::String(mode.as_str().to_owned()).to_string(),
+                mode.as_str().to_owned(),
+            )
+        }
+        Kind::PositiveCount => {
+            let count: usize = raw.trim().parse().map_err(|_| {
+                Error::new(
+                    "invalid_keep_revisions",
+                    "keep-revisions must be a whole number of at least 1",
+                )
+            })?;
+            if count == 0 {
+                return Err(Error::new(
+                    "invalid_keep_revisions",
+                    "keep-revisions must be at least 1; the newest sealed revision is never removed",
+                ));
+            }
+            (count.to_string(), count.to_string())
+        }
+        Kind::OptSize => {
+            let trimmed = raw.trim();
+            if trimmed.eq_ignore_ascii_case("auto") {
+                (String::new(), "auto".into())
+            } else {
+                let bytes = parse_size(trimmed, false)?;
+                if bytes == 0 {
+                    return Err(Error::new(
+                        "invalid_size",
+                        "stash-cap must be above zero or \"auto\"",
+                    ));
+                }
+                let literal = exact_size(bytes).map_or_else(
+                    || bytes.to_string(),
+                    |text| toml::Value::String(text).to_string(),
+                );
+                (literal, finite_size(bytes))
+            }
+        }
         Kind::Folder => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -639,13 +770,23 @@ fn apply_setting(
         }
         "frequency" => before.schedule.frequency.clone(),
         "download_window_utc" => before.schedule.download_window_utc.clone(),
+        "mode" => before.retention.mode.clone(),
+        "keep_revisions" => before.retention.keep_revisions.to_string(),
+        "stash_cap_bytes" => before
+            .retention
+            .stash_cap_bytes
+            .map_or_else(|| "auto".into(), finite_size),
         _ => before
             .transfer
             .stage_path
             .as_ref()
             .map_or_else(|| "default".into(), |path| path.display().to_string()),
     };
-    let updated = set_in_toml(&text, key.table, key.field, &value_toml)?;
+    let updated = if key.kind == Kind::OptSize && value_toml.is_empty() {
+        remove_in_toml(&text, key.table, key.field)
+    } else {
+        set_in_toml(&text, key.table, key.field, &value_toml)?
+    };
     let after = Config::parse(&updated)?;
     if key.kind == Kind::Folder {
         let located = crate::vault::locate(&after, config_path)?;
@@ -720,6 +861,87 @@ fn apply_setting(
             None
         },
     })
+}
+
+/// Apply a named non-policy preset atomically, keeping comments and other lines.
+pub fn apply_preset(config_path: &Path, name: &str) -> Result<PresetChange> {
+    if !name.trim().eq_ignore_ascii_case("prepared") {
+        return Err(Error::new(
+            "unknown_setting",
+            format!("unknown preset {name:?}; available: prepared"),
+        ));
+    }
+    let text = crate::cli::read_text(config_path)?;
+    let before = Config::parse(&text)?;
+    let mut updated = set_in_toml(&text, "retention", "mode", "\"make-room\"")?;
+    updated = set_in_toml(&updated, "retention", "keep_revisions", "2")?;
+    updated = remove_in_toml(&updated, "retention", "stash_cap_bytes");
+    updated = set_in_toml(&updated, "schedule", "frequency", "\"daily\"")?;
+    let after = Config::parse(&updated)?;
+    let policy_changed = before.canonical_bytes()? != after.canonical_bytes()?;
+    let _writer = crate::vault::lock_settings(&before, config_path)?;
+    if crate::cli::read_text(config_path)? != text {
+        return Err(Error::new(
+            "config_changed",
+            "Configuration changed. Read the settings again before saving.",
+        ));
+    }
+    write_atomically(config_path, updated.as_bytes())?;
+    Ok(PresetChange {
+        schema_version: 1,
+        status: "preset_applied",
+        preset: "prepared",
+        config_path: config_path.to_path_buf(),
+        policy_changed,
+        changes: vec![
+            "retention.mode = make-room".into(),
+            "retention.keep_revisions = 2".into(),
+            "retention.stash_cap_bytes = auto (half of quota)".into(),
+            "schedule.frequency = daily".into(),
+        ],
+        note: "Automatic deletion remains disabled; keep a replica on separate media and run `modelprepper schedule install` to apply daily checks.",
+    })
+}
+
+/// Remove `field = ...` inside `[table]` when present, preserving comments and other lines.
+pub(crate) fn remove_in_toml(text: &str, table: &str, field: &str) -> String {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let is_header = |line: &str| -> bool {
+        let clean = strip_comment(line).trim();
+        clean.starts_with('[') && clean.ends_with(']')
+    };
+    let header_name = |line: &str| -> Option<String> {
+        let clean = strip_comment(line).trim();
+        let inner = clean.strip_prefix('[')?.strip_suffix(']')?;
+        if inner.starts_with('[') || inner.ends_with(']') {
+            return None;
+        }
+        Some(inner.trim().to_owned())
+    };
+    let Some(start) = lines
+        .iter()
+        .position(|line| header_name(line).as_deref() == Some(table))
+    else {
+        return text.to_owned();
+    };
+    let end = (start + 1..lines.len())
+        .find(|&i| is_header(&lines[i]))
+        .unwrap_or(lines.len());
+    let mut removed = false;
+    for i in (start + 1..end).rev() {
+        let trimmed = lines[i].trim_start();
+        if let Some(rest) = trimmed.strip_prefix(field)
+            && rest.trim_start().starts_with('=')
+        {
+            lines.remove(i);
+            removed = true;
+        }
+    }
+    if !removed {
+        return text.to_owned();
+    }
+    lines.join(newline) + newline
 }
 
 /// Replace or insert `field = value` inside `[table]`, keeping every other line,
@@ -1329,5 +1551,154 @@ mod tests {
         let ok_win = set(&cfg_path, "download_window_utc", "01:00-03:00").unwrap();
         assert!(!ok_win.policy_changed);
         assert_eq!(ok_win.value, "01:00-03:00");
+    }
+
+    #[test]
+    fn retention_settings_and_prepared_preset_persist_without_changing_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let cfg_path = root.join("config.toml");
+        let cfg = Config::default_for(root.join("catalog"), root.join("models"));
+        std::fs::write(
+            &cfg_path,
+            format!("# owner comment\n{}", toml::to_string_pretty(&cfg).unwrap()),
+        )
+        .unwrap();
+
+        let mode = set(&cfg_path, "retention", "make-room").unwrap();
+        assert!(!mode.policy_changed);
+        assert_eq!(mode.value, "make-room");
+        assert_eq!(set(&cfg_path, "keep-revisions", "3").unwrap().value, "3");
+        assert_eq!(
+            set(&cfg_path, "stash-cap", "200GB").unwrap().value,
+            "200 GB"
+        );
+        let parsed = Config::parse(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        let policy = crate::vault::RetentionPolicy::default_for(&parsed);
+        assert_eq!(policy.mode, crate::vault::RetentionMode::MakeRoom);
+        assert_eq!(policy.keep_revisions, 3);
+        assert_eq!(policy.stash_cap_bytes, 200_000_000_000);
+
+        let auto_cap = set(&cfg_path, "stash-cap", "auto").unwrap();
+        assert_eq!(auto_cap.value, "auto");
+        let parsed = Config::parse(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(parsed.retention.stash_cap_bytes, None);
+        assert_eq!(
+            crate::vault::RetentionPolicy::default_for(&parsed).stash_cap_bytes,
+            parsed.storage.max_stored_bytes / 2
+        );
+
+        assert_eq!(
+            set(&cfg_path, "retention", "drop-all").unwrap_err().code,
+            "invalid_retention_mode"
+        );
+        assert_eq!(
+            set(&cfg_path, "keep-revisions", "0").unwrap_err().code,
+            "invalid_keep_revisions"
+        );
+        assert_eq!(
+            set(&cfg_path, "stash-cap", "0").unwrap_err().code,
+            "invalid_size"
+        );
+        assert_eq!(
+            apply_preset(&cfg_path, "unknown").unwrap_err().code,
+            "unknown_setting"
+        );
+
+        let preset = apply_preset(&cfg_path, "prepared").unwrap();
+        assert!(!preset.policy_changed);
+        assert_eq!(preset.preset, "prepared");
+        let saved_text = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(saved_text.contains("# owner comment"));
+        let after = Config::parse(&saved_text).unwrap();
+        assert_eq!(after.retention.mode, "make-room");
+        assert_eq!(after.retention.keep_revisions, 2);
+        assert_eq!(after.retention.stash_cap_bytes, None);
+        assert_eq!(after.schedule.frequency, "daily");
+        let rendered = crate::present::render_preset_change(&preset, false, 80);
+        assert!(rendered.contains("prepared"));
+        assert!(rendered.contains("Automatic deletion remains disabled"));
+    }
+
+    #[test]
+    fn remove_in_toml_and_size_helpers_cover_edge_cases() {
+        let missing_table = "[storage]\ndefault_volume = \"primary\"\n";
+        assert_eq!(
+            remove_in_toml(missing_table, "retention", "stash_cap_bytes"),
+            missing_table
+        );
+
+        let missing_field = "[retention]\nmode = \"keep-all\"\n";
+        assert_eq!(
+            remove_in_toml(missing_field, "retention", "stash_cap_bytes"),
+            missing_field
+        );
+
+        let crlf_with_array = concat!(
+            "[retention]\r\n",
+            "# keep comment\r\n",
+            "mode = \"make-room\"\r\n",
+            "stash_cap_bytes = \"10 GB\"\r\n",
+            "[[volumes]]\r\n",
+            "stash_cap_bytes = \"leave-me\"\r\n",
+            "[other]\r\n",
+            "stash_cap_bytes = \"leave-me-too\"\r\n",
+        );
+        let cleaned = remove_in_toml(crlf_with_array, "retention", "stash_cap_bytes");
+        assert!(cleaned.contains("# keep comment\r\n"));
+        assert!(!cleaned.contains("\"10 GB\""));
+        assert!(cleaned.contains("\"leave-me\""));
+        assert!(cleaned.contains("\"leave-me-too\""));
+
+        assert_eq!(parse_size("1.5 GB", false).unwrap(), 1_500_000_000);
+        assert_eq!(parse_size(".5 GB", false).unwrap(), 500_000_000);
+        assert_eq!(parse_size("2 KiB", false).unwrap(), 2048);
+        assert_eq!(parse_size("3 MiB", false).unwrap(), 3 << 20);
+        assert_eq!(parse_size("4 GiB", false).unwrap(), 4 << 30);
+        assert_eq!(parse_size("1 TiB", false).unwrap(), 1 << 40);
+        assert_eq!(parse_size("1 PiB", false).unwrap(), 1 << 50);
+        assert_eq!(parse_size("1 KB", false).unwrap(), 1_000);
+        assert_eq!(parse_size("1 MB", false).unwrap(), 1_000_000);
+        assert_eq!(parse_size("1 TB", false).unwrap(), 1_000_000_000_000);
+        assert_eq!(parse_size("1 PB", false).unwrap(), 1_000_000_000_000_000);
+        for bad in [
+            "",
+            "1.5 B",
+            "1.2345678901 GB",
+            "1..2 GB",
+            ".",
+            "10 XB",
+            "GB",
+        ] {
+            assert!(
+                parse_size(bad, false).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+        assert_eq!(format_size(UNLIMITED), "unlimited");
+        assert_eq!(format_size(512), "512 B");
+        assert_eq!(format_size(1_500_000_000), "1.5 GB");
+        assert_eq!(format_size(2_000_000_000), "2 GB");
+        assert_eq!(exact_size(UNLIMITED + 1), None);
+        assert_eq!(exact_size(12345), None);
+        assert_eq!(exact_size(2_000_000_000).as_deref(), Some("2 GB"));
+
+        #[derive(Debug, Deserialize, Serialize, PartialEq)]
+        struct OptWrap {
+            #[serde(default, with = "opt_size")]
+            cap: Option<u64>,
+        }
+        let int_w: OptWrap = toml::from_str("cap = 1024\n").unwrap();
+        assert_eq!(int_w.cap, Some(1024));
+        assert!(toml::to_string(&int_w).unwrap().contains("1024"));
+        let str_w: OptWrap = toml::from_str("cap = \"2 GB\"\n").unwrap();
+        assert_eq!(str_w.cap, Some(2_000_000_000));
+        assert!(toml::to_string(&str_w).unwrap().contains("\"2 GB\""));
+        let none_w: OptWrap = toml::from_str("").unwrap();
+        assert_eq!(none_w.cap, None);
+        assert_eq!(toml::to_string(&none_w).unwrap(), "");
+        assert!(toml::from_str::<OptWrap>("cap = -1\n").is_err());
+        assert!(toml::from_str::<OptWrap>("cap = true\n").is_err());
+        assert!(toml::from_str::<OptWrap>("cap = \"nope\"\n").is_err());
     }
 }

@@ -1,8 +1,12 @@
 use super::*;
 
 fn frame(app: &mut Desktop, context: &Context, width: f32) -> Vec<String> {
+    frame_height(app, context, width, 960.)
+}
+
+fn frame_height(app: &mut Desktop, context: &Context, width: f32, height: f32) -> Vec<String> {
     let input = RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 960.))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
         ..Default::default()
     };
     let mut frame = context.run_ui(input, |ui| app.draw(ui));
@@ -720,12 +724,13 @@ fn add_screen_shows_starter_models_and_retention_dry_run_renders_offline() {
     );
     assert!(link_labels.iter().any(|s| s == "Verify on disk"));
 
-    // Settings screen includes the offline language catalog and recovery locator sections.
+    // Settings screen includes the retention controls, offline language catalog, and recovery locator sections.
     let Report::Settings(settings) = run(Job::Settings).unwrap() else {
         panic!()
     };
     app.navigate(Page::Report(Box::new(Report::Settings(settings))));
-    let set_labels = frame(&mut app, &ctx, 1190.);
+    let set_labels = frame_height(&mut app, &ctx, 1190., 2400.);
+    assert!(set_labels.iter().any(|s| s == "Retention mode"));
     assert!(set_labels.iter().any(|s| s == "Language (offline catalog)"));
     assert!(
         set_labels

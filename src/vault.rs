@@ -1234,6 +1234,103 @@ pub fn alerts(config: &Config) -> Result<Alerts> {
     })
 }
 
+pub(crate) struct CustodyLocator {
+    pub bundle_dir: PathBuf,
+    pub repo_id: String,
+    pub resolved_revision: String,
+    pub provenance: String,
+    pub file_paths: Vec<String>,
+}
+
+/// Look up one mounted custody copy strictly read-only (`inspect_only`).
+pub(crate) fn custody_locator(config: &Config, plan_id: &str) -> Result<CustodyLocator> {
+    let mut ro = config.clone();
+    ro.inspect_only = true;
+    let catalog = open_catalog(&ro, false)?;
+    let status = report(&catalog, &ro)?;
+    let (volume_label, repo_id, resolved_revision, relative_dir, provenance, manifest_json): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = catalog
+        .db
+        .query_row(
+            "SELECT volume_label, repo_id, resolved_revision, relative_dir, provenance, manifest
+             FROM custody WHERE plan_id = ?1",
+            [plan_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => {
+                Error::new("plan_not_found", format!("no custody record for {plan_id}"))
+            }
+            other => db(other),
+        })?;
+    let volume = status
+        .volumes
+        .iter()
+        .find(|v| v.label == volume_label)
+        .ok_or_else(|| {
+            Error::new(
+                "volume_unavailable",
+                format!("volume {volume_label} is not configured"),
+            )
+        })?;
+    if volume.state != "mounted" {
+        return Err(Error::new(
+            "volume_unavailable",
+            format!("volume {volume_label} is {}", volume.state),
+        ));
+    }
+    let volume_path = ro
+        .volumes
+        .iter()
+        .find(|v| v.label == volume_label)
+        .ok_or_else(|| Error::new("volume_unavailable", "volume path missing"))?
+        .path
+        .clone();
+    let bundle_dir =
+        scrub::validated_bundle_dir(&volume_path, &repo_id, &resolved_revision, &relative_dir)?;
+    let bundle_path = bundle_dir.join(seal::BUNDLE_NAME);
+    let file_paths: Vec<String> = if bundle_path.is_file() {
+        let bundle = seal::read_published_bundle(&bundle_path)?;
+        bundle.files.into_iter().map(|f| f.path).collect()
+    } else {
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            path: String,
+        }
+        let entries: Vec<Entry> = serde_json::from_str(&manifest_json)
+            .map_err(|_| Error::new("invalid_manifest", "catalog manifest JSON is malformed"))?;
+        let mut names = Vec::with_capacity(entries.len());
+        for entry in entries {
+            crate::validation::validate_file_path(&entry.path)?;
+            names.push(entry.path);
+        }
+        names.sort();
+        names
+    };
+    Ok(CustodyLocator {
+        bundle_dir,
+        repo_id,
+        resolved_revision,
+        provenance,
+        file_paths,
+    })
+}
+
 pub fn status(config: &Config) -> Result<Status> {
     report(&open_catalog(config, false)?, config)
 }

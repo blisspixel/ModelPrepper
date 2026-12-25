@@ -155,3 +155,17 @@ Baseline: NTFS on Windows, APFS on macOS, and ext4 on Linux. btrfs, xfs, tmpfs, 
 Reject unsupported path collisions before transfer. All bundles must be readable without symlinks or platform-specific deduplication.
 
 HDD cache and staging behavior has not been measured. Deduplication is a later optimization and must not undermine portable self-contained copies.
+
+## Local traces, disk encryption, and wiping
+
+ModelPrepper keeps no telemetry, remote account state, or hidden background log files. Every local record lives in paths you control:
+
+- **Configuration:** `MODELPREPPER_CONFIG` if set, otherwise `$XDG_CONFIG_HOME/modelprepper/config.toml` (or `~/.config/modelprepper/config.toml`) on Linux, `~/Library/Application Support/ModelPrepper/config.toml` on macOS, and `%APPDATA%\ModelPrepper\config.toml` on Windows.
+- **Catalog and lock:** `catalog.sqlite3` (plus SQLite `-wal`/`-shm` sidecars while open) and `writer.lock` inside `catalog_path`. Holds reviews, grants, custody rows, replica records, alerts, protection pins, and `verification_history`.
+- **Staging:** `transfer.stage_path` (or `modelprepper-stage` beside the default volume). Holds partial ranged files and checkpoint journals while transfers are unfinished.
+- **Volumes:** `.modelprepper-volume.json` and preserved bundle folders under each configured volume path, plus optional `.modelprepper-parity.bin`, `.modelprepper-bundle.sig.json`, and `.modelprepper-protected.json` sidecars.
+- **Optional backups and keys:** any path passed to `catalog-backup --output` or `sign keygen --output`. Keep private Ed25519 signing keys off shared machines and encrypt catalog snapshots with `--encrypt` when storing them on removable media.
+
+For device-seizure protection, store `catalog_path`, staging, and vault volumes on operating-system full-disk encryption (for example LUKS/dm-crypt on Linux, FileVault on macOS, or BitLocker on Windows). ModelPrepper does not manage or read disk-encryption keys.
+
+To remove all local state cleanly: disable or remove any installed timer (`modelprepper schedule remove`), ensure no `modelprepper` process is running, delete the configuration file, `catalog_path`, staging directory, and any volume directories or standalone backups you no longer want to keep. On SSDs or copy-on-write filesystems, overwriting individual files does not guarantee erasure; rely on full-disk encryption and secure media erase when retiring hardware.

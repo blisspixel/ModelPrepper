@@ -60,6 +60,176 @@ pub const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum number of file entries permitted in one recovery manifest.
 pub const MAX_MANIFEST_FILES: usize = 10_000;
 
+/// Maximum number of locator entries permitted in one recovery locator index.
+pub const MAX_INDEX_ENTRIES: usize = 100;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryLocatorIndex {
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_at_utc: Option<String>,
+    pub locators: Vec<RecoveryLocatorManifest>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct SharedOriginGroup {
+    pub origin: String,
+    pub count: usize,
+    pub locator_uris: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LocatorIndexReport {
+    pub schema_version: u32,
+    pub index_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generated_at_utc: Option<String>,
+    pub nominal_locator_count: usize,
+    pub complete_match_count: usize,
+    pub independent_origin_count: usize,
+    pub false_redundancy: bool,
+    pub shared_origins: Vec<SharedOriginGroup>,
+    pub entries: Vec<LocatorQualificationReport>,
+    pub guidance: String,
+    pub network_contact: bool,
+    pub vault_mutated: bool,
+    pub transfer_authorized: bool,
+}
+
+fn origin_key(manifest: &RecoveryLocatorManifest) -> String {
+    if let Some(origin) = &manifest.upstream_origin {
+        return origin.trim().to_ascii_lowercase();
+    }
+    if let Ok(parsed) = url::Url::parse(manifest.locator_uri.trim())
+        && let Some(host) = parsed.host_str()
+    {
+        return format!(
+            "{}://{}",
+            parsed.scheme().to_ascii_lowercase(),
+            host.to_ascii_lowercase()
+        );
+    }
+    manifest.locator_uri.trim().to_ascii_lowercase()
+}
+
+/// Qualify a bounded multi-locator recovery index file offline, detecting false redundancy
+/// when two or more complete matches share the same upstream origin.
+pub fn qualify_index_file(
+    index_path: &std::path::Path,
+    config_path: &std::path::Path,
+    plan: Option<&str>,
+) -> Result<LocatorIndexReport> {
+    let bytes = read_manifest_file(index_path)?;
+    let Some(plan) = plan else {
+        return qualify_index_against_review(&bytes, None);
+    };
+    validate_hex(plan, 64)?;
+    let mut config = crate::Config::parse(&crate::cli::read_text(config_path)?)?;
+    config.inspect_only = true;
+    let located = crate::vault::locate(&config, config_path)?;
+    let proposal = crate::vault::show_proposal(&located, plan)?;
+    qualify_index_against_review(&bytes, Some(&proposal.review))
+}
+
+/// Parse and evaluate a recovery locator index against an optional retained source review.
+pub fn qualify_index_against_review(
+    index_bytes: &[u8],
+    review: Option<&SourceReview>,
+) -> Result<LocatorIndexReport> {
+    if index_bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(Error::new(
+            "manifest_too_large",
+            format!("recovery index exceeds {MAX_MANIFEST_BYTES} byte limit"),
+        ));
+    }
+    let text = std::str::from_utf8(index_bytes)
+        .map_err(|_| Error::new("invalid_manifest", "recovery index must be valid UTF-8"))?;
+    let mut index: RecoveryLocatorIndex = serde_json::from_str(text).map_err(|error| {
+        Error::new(
+            "invalid_manifest",
+            format!("cannot parse recovery index: {error}"),
+        )
+    })?;
+    if index.schema_version != 1 {
+        return Err(Error::new(
+            "unsupported_manifest_schema",
+            format!(
+                "recovery index schema_version {} is unsupported; expected 1",
+                index.schema_version
+            ),
+        ));
+    }
+    if let Some(ts) = &index.generated_at_utc
+        && (ts.trim().is_empty() || ts.len() > 64 || contains_control_or_bidi(ts))
+    {
+        return Err(Error::new(
+            "invalid_manifest",
+            "generated_at_utc must be 1 to 64 printable characters without control or bidi codes",
+        ));
+    }
+    if index.locators.is_empty() || index.locators.len() > MAX_INDEX_ENTRIES {
+        return Err(Error::new(
+            "invalid_manifest",
+            format!("locators must contain between 1 and {MAX_INDEX_ENTRIES} entries"),
+        ));
+    }
+    let index_sha256 = crate::integrity::hex(&Sha256::digest(index_bytes));
+    let mut entries = Vec::with_capacity(index.locators.len());
+    let mut complete_origins: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for manifest in &mut index.locators {
+        manifest.validate()?;
+        let raw = serde_json::to_vec(manifest)
+            .map_err(|e| Error::new("invalid_manifest", e.to_string()))?;
+        let key = origin_key(manifest);
+        let report = qualify_against_review(&raw, review)?;
+        if report.coverage == "complete_digest_match" {
+            complete_origins
+                .entry(key)
+                .or_default()
+                .push(report.locator_uri.clone());
+        }
+        entries.push(report);
+    }
+    let complete_match_count = entries
+        .iter()
+        .filter(|e| e.coverage == "complete_digest_match")
+        .count();
+    let independent_origin_count = complete_origins.len();
+    let shared_origins: Vec<SharedOriginGroup> = complete_origins
+        .into_iter()
+        .filter(|(_, uris)| uris.len() > 1)
+        .map(|(origin, locator_uris)| SharedOriginGroup {
+            count: locator_uris.len(),
+            origin,
+            locator_uris,
+        })
+        .collect();
+    let false_redundancy = !shared_origins.is_empty();
+    let guidance = if false_redundancy {
+        "Multiple complete locators share an upstream origin; disabling that origin removes every grouped route.".into()
+    } else if complete_match_count == 0 {
+        "No complete digest-matched recovery locator was found; keep the verified local copy protected.".into()
+    } else {
+        "Verify any donor folder offline with `verify-local --config --plan` before adopting; listed locators do not prove availability.".into()
+    };
+    Ok(LocatorIndexReport {
+        schema_version: 1,
+        index_sha256,
+        generated_at_utc: index.generated_at_utc,
+        nominal_locator_count: entries.len(),
+        complete_match_count,
+        independent_origin_count,
+        false_redundancy,
+        shared_origins,
+        entries,
+        guidance,
+        network_contact: false,
+        vault_mutated: false,
+        transfer_authorized: false,
+    })
+}
+
 /// Digest identity types that appear in external recovery manifests.
 ///
 /// Raw SHA-256, Git blob SHA-1, torrent piece roots, and archive infohashes are distinct
@@ -164,6 +334,8 @@ pub struct RecoveryLocatorManifest {
     pub source_release: Option<String>,
     pub locator_uri: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub infohash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub witness_signature: Option<String>,
@@ -232,6 +404,14 @@ impl RecoveryLocatorManifest {
                 "locator_uri must be 1 to 2048 printable characters without control or bidi codes",
             ));
         }
+        if let Some(origin) = &self.upstream_origin
+            && (origin.trim().is_empty() || origin.len() > 512 || contains_control_or_bidi(origin))
+        {
+            return Err(Error::new(
+                "invalid_manifest",
+                "upstream_origin must be 1 to 512 printable characters without control or bidi codes",
+            ));
+        }
         self.repo_id = normalize_repo(&self.repo_id)?;
         validate_hex(&self.revision, 40)?;
         if self.representation != "original" && self.representation != "derivative" {
@@ -282,6 +462,8 @@ pub struct LocatorQualificationReport {
     pub source_release: Option<String>,
     pub manifest_sha256: String,
     pub locator_uri: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_origin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub infohash: Option<String>,
     pub witness_signature_present: bool,
@@ -369,6 +551,7 @@ pub fn qualify_against_review(
             source_release: manifest.source_release,
             manifest_sha256,
             locator_uri: manifest.locator_uri,
+            upstream_origin: manifest.upstream_origin,
             infohash: manifest.infohash,
             witness_signature_present,
             manifest_repo_id: manifest.repo_id,
@@ -531,6 +714,7 @@ pub fn qualify_against_review(
         source_release: manifest.source_release,
         manifest_sha256,
         locator_uri: manifest.locator_uri,
+        upstream_origin: manifest.upstream_origin,
         infohash: manifest.infohash,
         witness_signature_present,
         manifest_repo_id: manifest.repo_id,
@@ -800,6 +984,96 @@ mod tests {
     }
 
     #[test]
+    fn recovery_index_detects_false_redundancy_and_validates_bounds() {
+        let review = sample_review(None, "transformers-safetensors-v1");
+        let mut m1 = complete_manifest_json();
+        m1["source_id"] = json!("mirror-a");
+        m1["locator_uri"] = json!("https://mirror-a.example/repo/model");
+        m1["upstream_origin"] = json!("https://origin.example/repo");
+        let mut m2 = complete_manifest_json();
+        m2["source_id"] = json!("mirror-b");
+        m2["locator_uri"] = json!("https://mirror-b.example/repo/model");
+        m2["upstream_origin"] = json!("HTTPS://ORIGIN.EXAMPLE/REPO");
+        let index_shared = json!({
+            "schema_version": 1,
+            "generated_at_utc": "2026-12-25T12:00:00Z",
+            "locators": [m1, m2]
+        });
+        let shared = qualify_index_against_review(
+            &serde_json::to_vec(&index_shared).unwrap(),
+            Some(&review),
+        )
+        .unwrap();
+        assert_eq!(shared.nominal_locator_count, 2);
+        assert_eq!(shared.complete_match_count, 2);
+        assert_eq!(shared.independent_origin_count, 1);
+        assert!(shared.false_redundancy);
+        assert_eq!(shared.shared_origins.len(), 1);
+        let rendered = crate::present::render_locator_index(&shared);
+        assert!(rendered.contains("false_redundancy"));
+        assert!(rendered.contains("mirror-a.example"));
+
+        // Distinct origins report true independence (false_redundancy = false).
+        let mut m3 = complete_manifest_json();
+        m3["source_id"] = json!("mirror-c");
+        m3["locator_uri"] = json!("https://independent.example/archive/model");
+        m3["upstream_origin"] = json!("https://independent.example/archive");
+        let index_indep = json!({
+            "schema_version": 1,
+            "locators": [index_shared["locators"][0].clone(), m3]
+        });
+        let indep =
+            qualify_index_against_review(&serde_json::to_vec(&index_indep).unwrap(), Some(&review))
+                .unwrap();
+        assert_eq!(indep.complete_match_count, 2);
+        assert_eq!(indep.independent_origin_count, 2);
+        assert!(!indep.false_redundancy);
+        assert!(indep.shared_origins.is_empty());
+
+        // Partial/stale entries do not count as complete independent origins.
+        let mut m_stale = complete_manifest_json();
+        m_stale["revision"] = json!("1111111111111111111111111111111111111111");
+        let index_mixed = json!({
+            "schema_version": 1,
+            "locators": [index_shared["locators"][0].clone(), m_stale]
+        });
+        let mixed =
+            qualify_index_against_review(&serde_json::to_vec(&index_mixed).unwrap(), Some(&review))
+                .unwrap();
+        assert_eq!(mixed.nominal_locator_count, 2);
+        assert_eq!(mixed.complete_match_count, 1);
+        assert_eq!(mixed.independent_origin_count, 1);
+        assert!(!mixed.false_redundancy);
+
+        // Without upstream_origin, normalized scheme+host of locator_uri groups duplicates.
+        let mut h1 = complete_manifest_json();
+        h1["locator_uri"] = json!("https://cdn.example/path-1");
+        let mut h2 = complete_manifest_json();
+        h2["locator_uri"] = json!("https://cdn.example/path-2");
+        let by_host = qualify_index_against_review(
+            &serde_json::to_vec(&json!({ "schema_version": 1, "locators": [h1, h2] })).unwrap(),
+            Some(&review),
+        )
+        .unwrap();
+        assert!(by_host.false_redundancy);
+        assert_eq!(by_host.independent_origin_count, 1);
+
+        // Invalid schema, empty locators, control chars, and oversized list rejected.
+        for bad in [
+            json!({ "schema_version": 2, "locators": [complete_manifest_json()] }),
+            json!({ "schema_version": 1, "locators": [] }),
+            json!({ "schema_version": 1, "generated_at_utc": "bad\n", "locators": [complete_manifest_json()] }),
+            json!({ "schema_version": 1, "locators": vec![complete_manifest_json(); MAX_INDEX_ENTRIES + 1] }),
+        ] {
+            assert!(
+                qualify_index_against_review(&serde_json::to_vec(&bad).unwrap(), Some(&review))
+                    .is_err(),
+                "expected invalid index: {bad}"
+            );
+        }
+    }
+
+    #[test]
     fn manifest_parser_rejects_oversized_invalid_schema_and_path_escapes() {
         assert!(RecoveryLocatorManifest::parse_bytes(&vec![b' '; MAX_MANIFEST_BYTES + 1]).is_err());
         assert!(RecoveryLocatorManifest::parse_bytes(&[0xff, 0xfe]).is_err());
@@ -829,5 +1103,83 @@ mod tests {
                 "expected invalid manifest to fail: {m}"
             );
         }
+    }
+
+    #[test]
+    fn recovery_index_validates_bounds_origins_and_file_entry() {
+        assert_eq!(
+            qualify_index_against_review(&vec![b' '; MAX_MANIFEST_BYTES + 1], None)
+                .unwrap_err()
+                .code,
+            "manifest_too_large"
+        );
+        assert_eq!(
+            qualify_index_against_review(&[0xff, 0xfe], None)
+                .unwrap_err()
+                .code,
+            "invalid_manifest"
+        );
+        assert_eq!(
+            qualify_index_against_review(b"{bad", None)
+                .unwrap_err()
+                .code,
+            "invalid_manifest"
+        );
+        let schema2 = json!({ "schema_version": 2, "locators": [complete_manifest_json()] });
+        assert_eq!(
+            qualify_index_against_review(&serde_json::to_vec(&schema2).unwrap(), None)
+                .unwrap_err()
+                .code,
+            "unsupported_manifest_schema"
+        );
+        let blank_ts = json!({
+            "schema_version": 1,
+            "generated_at_utc": "   ",
+            "locators": [complete_manifest_json()]
+        });
+        assert_eq!(
+            qualify_index_against_review(&serde_json::to_vec(&blank_ts).unwrap(), None)
+                .unwrap_err()
+                .code,
+            "invalid_manifest"
+        );
+        let empty = json!({ "schema_version": 1, "locators": [] });
+        assert_eq!(
+            qualify_index_against_review(&serde_json::to_vec(&empty).unwrap(), None)
+                .unwrap_err()
+                .code,
+            "invalid_manifest"
+        );
+
+        let mut no_origin_url = complete_manifest_json();
+        no_origin_url["locator_uri"] = json!("https://mirror-a.example/model");
+        let mut no_origin_magnet = complete_manifest_json();
+        no_origin_magnet["locator_uri"] = json!("magnet:?xt=urn:btih:0123456789abcdef");
+
+        let index_bytes = serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "generated_at_utc": "2026-12-25T00:00:00Z",
+            "locators": [no_origin_url, no_origin_magnet]
+        }))
+        .unwrap();
+
+        let no_review = qualify_index_against_review(&index_bytes, None).unwrap();
+        assert_eq!(no_review.complete_match_count, 0);
+        assert!(!no_review.false_redundancy);
+        assert!(no_review.guidance.contains("protected"));
+
+        let review = sample_review(None, "transformers-safetensors-v1");
+        let distinct = qualify_index_against_review(&index_bytes, Some(&review)).unwrap();
+        assert_eq!(distinct.independent_origin_count, 2);
+        assert!(!distinct.false_redundancy);
+        assert!(distinct.guidance.contains("verify-local"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let index_path = dir.path().join("index.json");
+        std::fs::write(&index_path, &index_bytes).unwrap();
+        let from_file =
+            qualify_index_file(&index_path, &dir.path().join("unused.toml"), None).unwrap();
+        assert_eq!(from_file.nominal_locator_count, 2);
+        assert!(!from_file.network_contact);
     }
 }

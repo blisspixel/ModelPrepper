@@ -27,6 +27,41 @@ pub struct Config {
     /// Watch frequency and daily payload window. Neither changes review identity.
     #[serde(default)]
     pub schedule: ScheduleSettings,
+    /// Persistent dry-run retention preferences. Not part of policy digest.
+    #[serde(default, skip_serializing_if = "RetentionSettings::is_default")]
+    pub retention: RetentionSettings,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetentionSettings {
+    /// keep-all or make-room (automatic deletion remains disabled).
+    pub mode: String,
+    /// Newest revisions kept per watched model under make-room (min 1).
+    pub keep_revisions: usize,
+    /// Optional stash cap in bytes; None defaults to half of max_stored_bytes.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::settings::opt_size"
+    )]
+    pub stash_cap_bytes: Option<u64>,
+}
+
+impl Default for RetentionSettings {
+    fn default() -> Self {
+        Self {
+            mode: "keep-all".into(),
+            keep_revisions: 2,
+            stash_cap_bytes: None,
+        }
+    }
+}
+
+impl RetentionSettings {
+    pub fn is_default(&self) -> bool {
+        self.mode == "keep-all" && self.keep_revisions == 2 && self.stash_cap_bytes.is_none()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -204,6 +239,7 @@ impl Config {
             }],
             watches: vec![],
             schedule: ScheduleSettings::default(),
+            retention: RetentionSettings::default(),
         }
     }
 
@@ -275,6 +311,19 @@ impl Config {
             .map_err(|error| Error::new("invalid_config", error.message))?;
         crate::download_window::validate(&self.schedule.download_window_utc)
             .map_err(|error| Error::new("invalid_config", error.message))?;
+        crate::vault::RetentionMode::parse(&self.retention.mode)?;
+        if self.retention.keep_revisions == 0 {
+            return Err(Error::new(
+                "invalid_keep_revisions",
+                "keep_revisions must be at least 1; the newest sealed revision is never removed",
+            ));
+        }
+        if self.retention.stash_cap_bytes == Some(0) {
+            return Err(Error::new(
+                "invalid_size",
+                "stash_cap_bytes must be above zero",
+            ));
+        }
         if self.transfer.period != "utc-week" || self.approval.mode != "manual" {
             return Err(Error::new(
                 "unsupported_policy",

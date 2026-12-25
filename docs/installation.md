@@ -14,7 +14,7 @@ Keep the returned checksum, original config and previous binary. [Restore instru
 
 ## Install a preview
 
-For the native window, use the [desktop archives](desktop.md#download-the-preview). The commands below install or update only the CLI.
+For the native window, use the [desktop archives](desktop.md#download). The commands below install or update only the CLI.
 
 Install a CLI preview by naming the version. Replace `v0.25.0` with the preview you want from the [releases page](https://github.com/blisspixel/ModelPrepper/releases).
 
