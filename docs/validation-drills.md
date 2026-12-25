@@ -199,3 +199,47 @@ Use this checklist on a disposable Ubuntu 24.04 or 26.04 VM with the published `
 
 1. Restore a sealed small GGUF bundle (or RFC 8493 bag from `modelprepper export-bagit`) and a pinned CPU `llama.cpp` build from separate physical media onto a guest with no network adapter and empty caches.
 2. Run `modelprepper readiness --recipe "$RECIPE" --path "$RESTORED" --full-hash --json`, `modelprepper inspect-gguf --bundle "$RESTORED"`, and one asserted prompt. Remove a runtime-only file to confirm failure diagnosis, restore it, and record hashes and elapsed time here.
+
+## December 25, 2026 v0.25.0 VM and independent-media qualification drills
+
+All drills below used the published `v0.25.0` Linux `x86_64` prerelease archives built from `9992f5b77cdae7be0656bad3a954ece891929394` (`main` CI run `51714839648`, Release run `51719219927`). Temporary drill vaults and directories were removed after verification.
+
+### 1. Release provenance, clean-account onboarding, and proxy fail-closed (#112, #136, #137)
+
+- Verified `SHA256SUMS`, `SHA512SUMS`, and GitHub SLSA provenance v1 attestations via `gh attestation verify` (`--source-ref refs/tags/v0.25.0`, signer workflow `.github/workflows/release.yml`):
+  - `modelprepper-v0.25.0-x86_64-unknown-linux-gnu.tar.gz`: `90e5c2444e012016c9e5af6cc4ce812b6a21362f2966cb7880a6b8347257f208`
+  - `modelprepper-v0.25.0-desktop-x86_64-unknown-linux-gnu.tar.gz`: `884a2c7f88dd9c0735e6e7ec80e67010b870c387b3822fe5de4a2347ebd84cea`
+- On an Ubuntu 26.04 `x86_64` VM with isolated `HOME` and `XDG_CONFIG_HOME`, `setup --budget 40GB --reserve 5GB --yes`, `add --packs`, and `add Qwen/Qwen2.5-0.5B-Instruct --review` completed in 4 seconds (`transfer_authorized: false`, `decision: "pending"`, 999,602,607 selected payload bytes, zero weights fetched).
+- Adding an unreachable `socks5h` proxy caused `add Qwen/Qwen2.5-0.5B-Instruct --review` to fail closed with `source_unavailable` (`retry: "transient"`), no direct fallback, and no proxy endpoint or path disclosure.
+
+### 2. Bit-rot scrub, Reed-Solomon parity repair, Ed25519 signing, and encrypted backup/restore (#107, #238, #241, #244)
+
+- On a disposable ext4 HDD vault on the Ubuntu 26.04 VM:
+  - Imported a 262,162-byte two-file baseline, created 20% Cauchy Reed-Solomon parity (`10+2` shards, `103` stripes, `85,826`-byte sidecar), generated an Ed25519 owner key, signed the bundle manifest, and verified the signature against the public key (`verified`).
+  - Flipped one byte in the payload file (`weights.bin`). `scrub --oldest-first` reported `ok: false`, `damaged_copies: 1`, and left the damaged file untouched on disk.
+  - `parity repair` restored `weights.bin` (`repaired_shards: 1`, `verified_bytes: 262162`). Subsequent `scrub`, `verify-sealed` (`matched: true`), and `sign verify` (`ok: true`) all passed.
+  - Saved an `MPENC001` encrypted catalog snapshot (`--encrypt --passphrase-file`), removed the test catalog, confirmed a wrong passphrase failed with `decryption_failed`, and restored the catalog with the correct passphrase and `--sha256` (`vault_id` and `custody_count: 1` matched).
+- On the VM's persistent vault (upgraded from `0.21.0` to `0.25.0`, 17 models plus 14 sealed tool kits, `state: "ready"`, `damaged_copies: 0`):
+  - All 14 `local-tools/*` kits passed `parity create --redundancy-percent 10`, `parity verify`, `sign bundle`, and `sign verify`.
+  - `scrub --oldest-first --max-bytes 20GB` returned `ok: true`, `checked_copies: 0`, `budget_reached: true` because the oldest unverified copy exceeded 20 GB, confirming budget enforcement.
+  - Mirrored the catalog backup, config copy, and Ed25519 public key (excluding the private signing key) onto a separate physical Linux host.
+
+### 3. Offline GGUF runtime task, signed drill receipt, and cross-host BagIt recovery (#29, Wave 60)
+
+- **Ubuntu 26.04 VM (`llama.cpp` `b13708` CPU build + `Qwen/Qwen2.5-0.5B-Instruct-GGUF` commit `9217f5db79a29953eb74d5343926648285ec7e67`):**
+  - `restore-tools` recovered the sealed `llama.cpp` `b13708` kit, `view-export` wrote a read-only 2-file view (`491,411,375` logical / `491,413,504` allocated bytes), and `inspect-gguf` returned `status: "inspected"` with `0` findings.
+  - Under `unshare --net` with loopback up, empty routing table, and empty `HOME` / `XDG_CACHE_HOME`, `llama-cli` answered `"What is the capital of France? One word."` with `"Paris."` in 4 seconds (`206.2 t/s` prompt, `47.4 t/s` generation; evidence log SHA-256 `da7858d9c6e1c4d6538ce8cd1a856a23764272bf4d6f9f0cc9893606fd4ce0e2`).
+  - Signed a version-2 `selected-gguf-v1` recipe (`gguf-text-generation` capability, digest `1be4dc25ffb0a3d3cb1e482d003bca077d25b90a6f8b75e463dca59d8dd73daa`, model SHA-256 `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db`, runtime SHA-256 `7e955bf824571eaffc91f4b419f12a88f6a8648a36b199b054043517faa5d670`) with `sign drill`. `readiness --full-hash --evidence-log` returned `offline_readiness: "task_passed"`, `drill_signature: "verified"`, `evidence_log.status: "matched"`, and `verified_bytes: 493015544`.
+  - Temporarily moving `llama-cli` aside degraded `readiness` to `stale` with `1` diagnostic; restoring it returned `task_passed` and `drill_signature: "verified"`.
+- **Second physical Linux `x86_64` host (NVMe SSD, VM catalog absent):**
+  - Exported the sealed GGUF bundle via `export-bagit` (`3` payload files, `491,413,264` bytes) and transferred the bag, `llama.cpp` `b13708` archive, signed recipe, and evidence log.
+  - `verify-bagit` returned `ok: true`, `oxum_matched: true`. `import-bagit` imported cleanly into a fresh vault as `local-baseline`. `readiness --full-hash --evidence-log` returned `task_passed`, `drill_signature: "verified"`, `evidence_log.status: "matched"`, `verified_bytes: 493015544`, `unverified_bytes: 0`, `network_contact: false`.
+  - Under `unshare -rn` with loopback up, empty routing table, and empty `HOME` / `XDG_CACHE_HOME`, `llama-cli -ngl 0` answered `"Paris."` in 1 second (`461.6 t/s` prompt, `101.3 t/s` generation; evidence log SHA-256 `44331e9688babb1fbdf2a69a412a52e7308f52cc62ececeeb45c1dd1cc7c89e1`).
+  - Note for operators: in a Linux network namespace, `llama.cpp` `b13708` hung after `Loading model...` when `lo` was left down; bringing `lo` up (`ip link set lo up`, still zero routes) and passing `-ngl 0` completed cleanly.
+
+### Remaining open qualification boundaries
+
+- Clean-machine install, rollback, keyboard/DPI/screen-reader accessibility, and narrow-layout checks on Windows `x64` and macOS Apple silicon remain open before `v1.0.0` (`#112`, `#150`, `#224`).
+- Physical power-loss/unplug testing and live reboot-with-detached-disk qualification remain open (`#80`, `#107`).
+- Live Omarchy shell session verification (`#19`) and optional interactive write paths for MCP/TUI (`#151`) remain separate tracks.
+- Automatic retention removal (`#140`) stays gated on explicit owner sign-off and cross-OS recovery confidence; dependency holds `#148` and `#177` expire `2027-03-12`.
