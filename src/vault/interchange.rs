@@ -1,8 +1,12 @@
 //! Air-gapped interchange: RFC 8493 BagIt export and read-only vault diffs.
 //! Never contacts a network, never modifies the vault, and never grants trust.
 use super::{
-    BaselineImport, PreservedCopy, Status, adoption, check_path, db, is_link_or_reparse,
-    open_catalog, report, restore, scrub::verify_copy_dir, seal, watch::unix_now,
+    BaselineImport, PreservedCopy, Status, adoption,
+    backup::canonical_managed_path,
+    check_path, db, identities, is_link_or_reparse, open_catalog, report, restore,
+    scrub::{validated_bundle_dir, verify_copy_dir_with_manifest},
+    seal,
+    watch::unix_now,
 };
 use crate::{Config, Error, Result, integrity::hex, verify};
 use rusqlite::OptionalExtension;
@@ -11,10 +15,66 @@ use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const SNAPSHOT_LIMIT: u64 = 16 * 1024 * 1024;
 const TAG_FILE_LIMIT: u64 = 16 * 1024 * 1024;
+const MAX_BAG_DEPTH: usize = 64;
+const MAX_BAG_ENTRIES: usize = 100_000;
+
+fn reject_dot_components(path: &Path) -> Result<()> {
+    if path
+        .components()
+        .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+    {
+        return Err(Error::new(
+            "unsafe_path",
+            "output path must not contain '.' or '..' components",
+        ));
+    }
+    Ok(())
+}
+
+fn encode_bag_path(rel: &str) -> String {
+    rel.replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
+fn decode_bag_path(raw: &str) -> Result<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(Error::new(
+                    "bag_invalid",
+                    "BagIt manifest contains a truncated percent-escape",
+                ));
+            }
+            let code = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .map_err(|_| Error::new("bag_invalid", "invalid percent-escape in manifest"))?;
+            match code.to_ascii_uppercase().as_str() {
+                "25" => out.push(b'%'),
+                "0A" => out.push(b'\n'),
+                "0D" => out.push(b'\r'),
+                _ => {
+                    return Err(Error::new(
+                        "bag_invalid",
+                        "unsupported percent-escape in BagIt manifest",
+                    ));
+                }
+            }
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out)
+        .map_err(|_| Error::new("bag_invalid", "decoded BagIt manifest path is not UTF-8"))
+}
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct BagItVerification {
@@ -103,6 +163,7 @@ pub fn export_bagit(config: &Config, plan_id: &str, output_dir: &Path) -> Result
             "use an absolute path for --output",
         ));
     }
+    reject_dot_components(output_dir)?;
     check_path(output_dir)?;
     if output_dir.exists() {
         return Err(Error::new(
@@ -110,19 +171,30 @@ pub fn export_bagit(config: &Config, plan_id: &str, output_dir: &Path) -> Result
             "BagIt export destination already exists; choose a new directory",
         ));
     }
-    for managed in
-        std::iter::once(&config.catalog_path).chain(config.volumes.iter().map(|v| &v.path))
+    let candidate = canonical_managed_path(output_dir)?;
+    for managed in std::iter::once(&config.catalog_path)
+        .chain(std::iter::once(&config.stage_dir()))
+        .chain(config.volumes.iter().map(|v| &v.path))
     {
-        if crate::config::paths_overlap(output_dir, managed) {
+        if crate::config::paths_overlap(&candidate, &canonical_managed_path(managed)?) {
             return Err(Error::new(
                 "overlapping_vault_paths",
-                "BagIt export destination must be outside the catalog and every vault volume",
+                "BagIt export destination must be outside the catalog, staging folder, and every vault volume",
             ));
         }
     }
+    let output_parent = output_dir
+        .parent()
+        .ok_or_else(|| Error::new("unsafe_path", "choose a valid output directory"))?;
+    check_path(output_parent)?;
+    fs::create_dir_all(output_parent).map_err(super::io)?;
+    check_path(output_parent)?;
+
     let catalog = open_catalog(config, false)?;
+    let owner = identities(&catalog, config)?;
     let status: Status = report(&catalog, config)?;
-    let (volume_label, repo_id, revision, relative_dir, provenance): (
+    let (volume_label, repo_id, revision, relative_dir, provenance, manifest): (
+        String,
         String,
         String,
         String,
@@ -131,10 +203,19 @@ pub fn export_bagit(config: &Config, plan_id: &str, output_dir: &Path) -> Result
     ) = catalog
         .db
         .query_row(
-            "SELECT volume_label, repo_id, resolved_revision, relative_dir, provenance
+            "SELECT volume_label, repo_id, resolved_revision, relative_dir, provenance, manifest
              FROM custody WHERE plan_id = ?1",
             [plan_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()
         .map_err(db)?
@@ -145,30 +226,62 @@ pub fn export_bagit(config: &Config, plan_id: &str, output_dir: &Path) -> Result
         .iter()
         .find(|v| v.label == volume_label && v.state == "mounted")
         .ok_or_else(|| Error::new("volume_unavailable", "custody volume is not mounted"))?;
-    let source_dir = volume.path.join(&relative_dir);
-    verify_copy_dir(&source_dir, plan_id, &repo_id, &revision)?;
+    volume.require_identity(&owner.vault_id)?;
+    let source_dir = validated_bundle_dir(&volume.path, &repo_id, &revision, &relative_dir)?;
+    verify_copy_dir_with_manifest(
+        &source_dir,
+        plan_id,
+        &repo_id,
+        &revision,
+        "custody",
+        &provenance,
+        Some(&manifest),
+        true,
+    )?;
     let bundle_bytes = seal::read_capped(&source_dir.join(seal::BUNDLE_NAME), seal::BUNDLE_CAP)?;
     let bundle = seal::parse_published_bundle(&bundle_bytes)?;
 
-    let data_dir = output_dir.join("data");
+    let stage_temp = tempfile::Builder::new()
+        .prefix(".modelprepper-bag-")
+        .tempdir_in(output_parent)
+        .map_err(super::io)?;
+    let stage_root = stage_temp.path().to_path_buf();
+    let data_dir = stage_root.join("data");
     fs::create_dir_all(&data_dir).map_err(super::io)?;
     let mut manifest_256 = Vec::new();
     let mut manifest_512 = Vec::new();
     let mut total_bytes = 0u64;
     let mut count = 0usize;
 
-    let mut entries: Vec<(&str, PathBuf)> = bundle
+    let mut entries: Vec<(&seal::PublishedFile, PathBuf)> = bundle
         .files
         .iter()
-        .map(|f| (f.path.as_str(), verify::local_path(&source_dir, &f.path)))
+        .map(|f| (f, verify::local_path(&source_dir, &f.path)))
         .collect();
-    entries.sort_by_key(|(rel, _)| *rel);
+    entries.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path));
 
-    for (rel, src) in &entries {
-        let dst = verify::local_path(&data_dir, rel);
+    for (file, src) in &entries {
+        let meta = verify::metadata_nofollow(&source_dir, &file.path)?;
+        if !matches!(meta, Some(m) if m.is_file()) {
+            return Err(Error::new(
+                "unsafe_vault_path",
+                format!("{} is not a regular file", file.path),
+            ));
+        }
+        let dst = verify::local_path(&data_dir, &file.path);
         let (size, sha256, sha512) = copy_and_hash(src, &dst)?;
-        manifest_256.push(format!("{sha256}  data/{rel}"));
-        manifest_512.push(format!("{sha512}  data/{rel}"));
+        if size != file.size_bytes
+            || sha256 != file.sha256
+            || file.sha512.as_deref().is_some_and(|exp| sha512 != exp)
+        {
+            return Err(Error::new(
+                "hash_mismatch",
+                format!("{} changed during BagIt export", file.path),
+            ));
+        }
+        let encoded_rel = encode_bag_path(&file.path);
+        manifest_256.push(format!("{sha256}  data/{encoded_rel}"));
+        manifest_512.push(format!("{sha512}  data/{encoded_rel}"));
         total_bytes = total_bytes.saturating_add(size);
         count += 1;
     }
@@ -198,21 +311,31 @@ pub fn export_bagit(config: &Config, plan_id: &str, output_dir: &Path) -> Result
         ("manifest-sha256.txt", m256_bytes.as_bytes()),
         ("manifest-sha512.txt", m512_bytes.as_bytes()),
     ] {
-        let (_, d256, d512) = write_and_hash(&output_dir.join(name), bytes)?;
+        let (_, d256, d512) = write_and_hash(&stage_root.join(name), bytes)?;
         tag_256.push(format!("{d256}  {name}"));
         tag_512.push(format!("{d512}  {name}"));
     }
     tag_256.sort();
     tag_512.sort();
     write_and_hash(
-        &output_dir.join("tagmanifest-sha256.txt"),
+        &stage_root.join("tagmanifest-sha256.txt"),
         format!("{}\n", tag_256.join("\n")).as_bytes(),
     )?;
     write_and_hash(
-        &output_dir.join("tagmanifest-sha512.txt"),
+        &stage_root.join("tagmanifest-sha512.txt"),
         format!("{}\n", tag_512.join("\n")).as_bytes(),
     )?;
-    adoption::sync_dir(output_dir)?;
+    adoption::sync_dir(&data_dir)?;
+    adoption::sync_dir(&stage_root)?;
+    if output_dir.exists() {
+        return Err(Error::new(
+            "output_exists",
+            "BagIt export destination already exists; choose a new directory",
+        ));
+    }
+    fs::rename(&stage_root, output_dir).map_err(super::io)?;
+    let _ = stage_temp.keep();
+    adoption::sync_dir(output_parent)?;
 
     Ok(BagItExport {
         schema_version: 1,
@@ -246,28 +369,7 @@ pub fn verify_bagit(bag_dir: &Path) -> Result<BagItVerification> {
         ));
     }
 
-    let bagit_bytes = read_tag_file(&bag_dir.join("bagit.txt"))?;
-    let bagit_text = std::str::from_utf8(&bagit_bytes)
-        .map_err(|_| Error::new("bag_invalid", "bagit.txt is not valid UTF-8"))?;
-    let bagit_fields = parse_tag_fields(bagit_text);
-    if bagit_fields.get("BagIt-Version").map(String::as_str) != Some("1.0")
-        || bagit_fields
-            .get("Tag-File-Character-Encoding")
-            .map(String::as_str)
-            != Some("UTF-8")
-    {
-        return Err(Error::new(
-            "bag_invalid",
-            "bagit.txt must declare BagIt-Version 1.0 and UTF-8 encoding",
-        ));
-    }
-
-    let bag_info_bytes = read_tag_file(&bag_dir.join("bag-info.txt"))?;
-    let bag_info_text = std::str::from_utf8(&bag_info_bytes)
-        .map_err(|_| Error::new("bag_invalid", "bag-info.txt is not valid UTF-8"))?;
-    let bag_info = parse_tag_fields(bag_info_text);
-
-    // Verify tag manifests against every required core tag file and any extra listed tag files.
+    // Verify tag manifests against the exact bytes read for core tag files first.
     let tag256 = parse_manifest(&bag_dir.join("tagmanifest-sha256.txt"), 64, false)?;
     let tag512 = parse_manifest(&bag_dir.join("tagmanifest-sha512.txt"), 128, false)?;
     if tag256.len() != tag512.len() || !tag256.keys().eq(tag512.keys()) {
@@ -289,21 +391,56 @@ pub fn verify_bagit(bag_dir: &Path) -> Result<BagItVerification> {
             ));
         }
     }
+    let mut verified_tags: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for (rel, expected256) in &tag256 {
         let expected512 = &tag512[rel];
         let path = verify::local_path(bag_dir, rel);
-        let (_, actual256, actual512) = hash_regular_file(&path)?;
+        let (actual256, actual512, bytes) = if matches!(
+            rel.as_str(),
+            "bagit.txt" | "bag-info.txt" | "manifest-sha256.txt" | "manifest-sha512.txt"
+        ) {
+            let data = read_tag_file(&path)?;
+            let d256 = hex(&Sha256::digest(&data));
+            let d512 = hex(&Sha512::digest(&data));
+            (d256, d512, Some(data))
+        } else {
+            let (_, d256, d512) = hash_regular_file(&path)?;
+            (d256, d512, None)
+        };
         if actual256 != *expected256 || actual512 != *expected512 {
             return Err(Error::new(
                 "bag_checksum_mismatch",
                 format!("tag file {rel} failed checksum verification"),
             ));
         }
+        if let Some(data) = bytes {
+            verified_tags.insert(rel.clone(), data);
+        }
     }
 
-    // Parse and cross-check payload manifests.
-    let m256 = parse_manifest(&bag_dir.join("manifest-sha256.txt"), 64, true)?;
-    let m512 = parse_manifest(&bag_dir.join("manifest-sha512.txt"), 128, true)?;
+    let bagit_bytes = &verified_tags["bagit.txt"];
+    let bagit_text = std::str::from_utf8(bagit_bytes)
+        .map_err(|_| Error::new("bag_invalid", "bagit.txt is not valid UTF-8"))?;
+    let bagit_fields = parse_tag_fields(bagit_text);
+    if bagit_fields.get("BagIt-Version").map(String::as_str) != Some("1.0")
+        || bagit_fields
+            .get("Tag-File-Character-Encoding")
+            .map(String::as_str)
+            != Some("UTF-8")
+    {
+        return Err(Error::new(
+            "bag_invalid",
+            "bagit.txt must declare BagIt-Version 1.0 and UTF-8 encoding",
+        ));
+    }
+    let bag_info_bytes = &verified_tags["bag-info.txt"];
+    let bag_info_text = std::str::from_utf8(bag_info_bytes)
+        .map_err(|_| Error::new("bag_invalid", "bag-info.txt is not valid UTF-8"))?;
+    let bag_info = parse_tag_fields(bag_info_text);
+
+    // Parse and cross-check the exact verified payload manifest bytes.
+    let m256 = parse_manifest_bytes(&verified_tags["manifest-sha256.txt"], 64, true)?;
+    let m512 = parse_manifest_bytes(&verified_tags["manifest-sha512.txt"], 128, true)?;
     if m256.len() != m512.len() || !m256.keys().eq(m512.keys()) {
         return Err(Error::new(
             "bag_manifest_mismatch",
@@ -375,6 +512,21 @@ pub fn verify_bagit(bag_dir: &Path) -> Result<BagItVerification> {
     let bundle_path = data_dir.join(seal::BUNDLE_NAME);
     let (bundle_id, repo_id, resolved_revision, recorded_provenance) = if bundle_path.exists() {
         let bundle = seal::read_published_bundle(&bundle_path)?;
+        for file in &bundle.files {
+            let key = format!("data/{}", file.path);
+            let Some(m_sha256) = m256.get(&key) else {
+                return Err(Error::new(
+                    "bag_manifest_mismatch",
+                    format!("data/{} omits bundle file {}", seal::BUNDLE_NAME, file.path),
+                ));
+            };
+            if m_sha256 != &file.sha256 {
+                return Err(Error::new(
+                    "bag_checksum_mismatch",
+                    format!("{} differs from BagIt manifest", file.path),
+                ));
+            }
+        }
         (
             Some(bundle.bundle_id),
             Some(bundle.repo_id),
@@ -478,17 +630,33 @@ fn parse_manifest(
     require_data_prefix: bool,
 ) -> Result<BTreeMap<String, String>> {
     let bytes = read_tag_file(path)?;
-    let text = std::str::from_utf8(&bytes)
+    parse_manifest_bytes(&bytes, hex_len, require_data_prefix)
+}
+
+fn parse_manifest_bytes(
+    bytes: &[u8],
+    hex_len: usize,
+    require_data_prefix: bool,
+) -> Result<BTreeMap<String, String>> {
+    let text = std::str::from_utf8(bytes)
         .map_err(|_| Error::new("bag_invalid", "BagIt manifest is not valid UTF-8"))?;
     let mut entries = BTreeMap::new();
     for line in text.lines() {
         if line.trim().is_empty() {
             continue;
         }
-        let (digest, rel) = line
-            .split_once("  ")
+        let ws_pos = line
+            .find([' ', '\t'])
             .ok_or_else(|| Error::new("bag_invalid", "BagIt manifest line is malformed"))?;
-        let digest = digest.to_ascii_lowercase();
+        let digest = line[..ws_pos].to_ascii_lowercase();
+        let raw_rel = line[ws_pos..].trim_start_matches([' ', '\t']);
+        if raw_rel.is_empty() {
+            return Err(Error::new(
+                "bag_invalid",
+                "BagIt manifest line is missing path",
+            ));
+        }
+        let rel = decode_bag_path(raw_rel)?;
         crate::validation::validate_hex(&digest, hex_len)?;
         if require_data_prefix {
             let inner = rel.strip_prefix("data/").ok_or_else(|| {
@@ -496,9 +664,9 @@ fn parse_manifest(
             })?;
             crate::validation::validate_file_path(inner)?;
         } else {
-            crate::validation::validate_file_path(rel)?;
+            crate::validation::validate_file_path(&rel)?;
         }
-        if entries.insert(rel.to_owned(), digest).is_some() {
+        if entries.insert(rel.clone(), digest).is_some() {
             return Err(Error::new(
                 "bag_invalid",
                 format!("duplicate entry {rel} in BagIt manifest"),
@@ -508,42 +676,79 @@ fn parse_manifest(
     if entries.is_empty() {
         return Err(Error::new("bag_invalid", "BagIt manifest is empty"));
     }
+    crate::validation::unique_paths(
+        entries
+            .keys()
+            .map(|k| k.strip_prefix("data/").unwrap_or(k.as_str())),
+    )
+    .map_err(|_| {
+        Error::new(
+            "bag_invalid",
+            "BagIt manifest contains colliding file paths",
+        )
+    })?;
     Ok(entries)
 }
 
-fn collect_bag_files(data_root: &Path, current: &Path, out: &mut Vec<String>) -> Result<()> {
-    for entry in fs::read_dir(current).map_err(super::io)? {
-        let entry = entry.map_err(super::io)?;
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path).map_err(super::io)?;
-        if is_link_or_reparse(&meta) {
+fn collect_bag_files(data_root: &Path, start: &Path, out: &mut Vec<String>) -> Result<()> {
+    let mut stack = vec![(start.to_path_buf(), 0usize)];
+    let mut seen = 0usize;
+    while let Some((current, depth)) = stack.pop() {
+        if depth > MAX_BAG_DEPTH {
             return Err(Error::new(
                 "unsafe_path",
-                "BagIt data directory cannot contain symlinks or reparse points",
+                "BagIt data directory exceeds maximum nesting depth",
             ));
         }
-        if meta.is_dir() {
-            collect_bag_files(data_root, &path, out)?;
-        } else if meta.is_file() {
-            let rel = path
-                .strip_prefix(data_root)
-                .map_err(|_| Error::new("unsafe_path", "BagIt payload path escaped data root"))?;
-            let parts: Vec<&str> = rel
-                .components()
-                .map(|c| {
-                    c.as_os_str()
-                        .to_str()
-                        .ok_or_else(|| Error::new("unsafe_path", "BagIt paths must be UTF-8"))
-                })
-                .collect::<Result<_>>()?;
-            let inner = parts.join("/");
-            crate::validation::validate_file_path(&inner)?;
-            out.push(format!("data/{inner}"));
-        } else {
-            return Err(Error::new(
-                "unsafe_path",
-                "BagIt data directory contains a non-regular file",
-            ));
+        for entry in fs::read_dir(&current).map_err(super::io)? {
+            seen += 1;
+            if seen > MAX_BAG_ENTRIES {
+                return Err(Error::new(
+                    "unsafe_path",
+                    "BagIt data directory exceeds maximum entry count",
+                ));
+            }
+            let entry = entry.map_err(super::io)?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).map_err(super::io)?;
+            if is_link_or_reparse(&meta) {
+                return Err(Error::new(
+                    "unsafe_path",
+                    "BagIt data directory cannot contain symlinks or reparse points",
+                ));
+            }
+            if meta.is_dir() {
+                let rel = path
+                    .strip_prefix(data_root)
+                    .map_err(|_| Error::new("unsafe_path", "BagIt path escaped data root"))?;
+                if rel.as_os_str().len() > 240 {
+                    return Err(Error::new(
+                        "unsafe_path",
+                        "BagIt directory path exceeds length limit",
+                    ));
+                }
+                stack.push((path, depth + 1));
+            } else if meta.is_file() {
+                let rel = path.strip_prefix(data_root).map_err(|_| {
+                    Error::new("unsafe_path", "BagIt payload path escaped data root")
+                })?;
+                let parts: Vec<&str> = rel
+                    .components()
+                    .map(|c| {
+                        c.as_os_str()
+                            .to_str()
+                            .ok_or_else(|| Error::new("unsafe_path", "BagIt paths must be UTF-8"))
+                    })
+                    .collect::<Result<_>>()?;
+                let inner = parts.join("/");
+                crate::validation::validate_file_path(&inner)?;
+                out.push(format!("data/{inner}"));
+            } else {
+                return Err(Error::new(
+                    "unsafe_path",
+                    "BagIt data directory contains a non-regular file",
+                ));
+            }
         }
     }
     Ok(())
@@ -652,6 +857,12 @@ fn read_snapshot(path: &Path) -> Result<BTreeMap<String, PreservedCopy>> {
         .take(SNAPSHOT_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(super::io)?;
+    if bytes.len() as u64 > SNAPSHOT_LIMIT {
+        return Err(Error::new(
+            "invalid_snapshot",
+            "status snapshot exceeds 16 MiB limit",
+        ));
+    }
     let snapshot: StatusSnapshot = serde_json::from_slice(&bytes)
         .map_err(|_| Error::new("invalid_snapshot", "status snapshot is not valid JSON"))?;
     let mut map = BTreeMap::new();
@@ -788,9 +999,11 @@ mod tests {
         assert_eq!(diff.only_in_right.len(), 1);
         assert_eq!(diff.provenance_differences.len(), 1);
         let bag_text = crate::present::render_bagit_export(&exported, 80);
-        assert!(bag_text.contains("exported") && bag_text.contains("example/model"));
+        assert!(bag_text.contains("exported"));
+        assert!(bag_text.contains("example/model"));
         let diff_text = crate::present::render_vault_diff(&diff, 80);
-        assert!(diff_text.contains("differs") && diff_text.contains("example/extra"));
+        assert!(diff_text.contains("differs"));
+        assert!(diff_text.contains("example/extra"));
 
         // Identical snapshot diff, relative path, overlap, and missing plan guards.
         let same = vault_diff(&left_path, &left_path).unwrap();
@@ -829,7 +1042,8 @@ mod tests {
         assert!(!verified.upstream_provenance_established);
         assert_eq!(verified.repo_id.as_deref(), Some("example/model"));
         let vtext = crate::present::render_bagit_verification(&verified, 80);
-        assert!(vtext.contains("verified") && vtext.contains("example/model"));
+        assert!(vtext.contains("verified"));
+        assert!(vtext.contains("example/model"));
         assert_eq!(
             verify_bagit(Path::new("relative-bag")).unwrap_err().code,
             "unsafe_path"
@@ -948,7 +1162,8 @@ mod tests {
             &good_m512,
         );
         let no_oxum = verify_bagit(&bag).unwrap();
-        assert!(no_oxum.ok && !no_oxum.oxum_matched);
+        assert!(no_oxum.ok);
+        assert!(!no_oxum.oxum_matched);
         let dst_cfg = Config::default_for(root.join("c"), root.join("v"));
         assert_eq!(
             import_bagit(&dst_cfg, &bag, None).unwrap_err().code,
@@ -1047,7 +1262,10 @@ mod tests {
         assert_eq!(verify_bagit(&bag).unwrap_err().code, "bag_invalid");
 
         fs::write(bag.join("bagit.txt"), [0xFFu8, 0xFE]).unwrap();
-        assert_eq!(verify_bagit(&bag).unwrap_err().code, "bag_invalid");
+        assert_eq!(
+            verify_bagit(&bag).unwrap_err().code,
+            "bag_checksum_mismatch"
+        );
 
         // Symlink inside data/ is rejected without following.
         #[cfg(unix)]
@@ -1082,7 +1300,10 @@ mod tests {
             &format!("{}  data/f\n", hex(&Sha512::digest(b"x"))),
         );
         fs::write(bad_info_bag.join("bag-info.txt"), [0xFFu8, 0xFE]).unwrap();
-        assert_eq!(verify_bagit(&bad_info_bag).unwrap_err().code, "bag_invalid");
+        assert_eq!(
+            verify_bagit(&bad_info_bag).unwrap_err().code,
+            "bag_checksum_mismatch"
+        );
         // Tag manifest entry pointing to missing file fails with file_missing.
         write_tags(
             &bad_info_bag,
@@ -1130,5 +1351,177 @@ mod tests {
             parse_manifest(&trav_m, 64, false).unwrap_err().code,
             "unsafe_path"
         );
+
+        // Percent-encoding, tab delimiters, missing paths, and case collisions.
+        assert_eq!(encode_bag_path("a%b\r\nc"), "a%25b%0D%0Ac");
+        assert_eq!(decode_bag_path("a%25b%0D%0Ac").unwrap(), "a%b\r\nc");
+        assert_eq!(decode_bag_path("a%2").unwrap_err().code, "bag_invalid");
+        assert_eq!(decode_bag_path("a%ZZ").unwrap_err().code, "bag_invalid");
+        assert_eq!(
+            reject_dot_components(Path::new("/a/../b"))
+                .unwrap_err()
+                .code,
+            "unsafe_path"
+        );
+        assert_eq!(
+            reject_dot_components(Path::new("./a")).unwrap_err().code,
+            "unsafe_path"
+        );
+        assert_eq!(
+            parse_manifest_bytes(
+                format!("{}\tdata/f\n", hex(&Sha256::digest(b"x"))).as_bytes(),
+                64,
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            parse_manifest_bytes(
+                format!("{}   \n", hex(&Sha256::digest(b"x"))).as_bytes(),
+                64,
+                true
+            )
+            .unwrap_err()
+            .code,
+            "bag_invalid"
+        );
+        let colliding = format!(
+            "{}  data/Model.bin\n{}  data/model.bin\n",
+            hex(&Sha256::digest(b"a")),
+            hex(&Sha256::digest(b"b"))
+        );
+        assert_eq!(
+            parse_manifest_bytes(colliding.as_bytes(), 64, true)
+                .unwrap_err()
+                .code,
+            "bag_invalid"
+        );
+        // Bundle manifest inside data/ must match BagIt manifest files and digests.
+        let primary = root.join("bag-primary");
+        let mut cfg = Config::default_for(root.join("bag-catalog"), primary);
+        cfg.storage.min_free_bytes = 1024;
+        crate::vault::initialize(&cfg).unwrap();
+        let real_src = root.join("real-src");
+        fs::create_dir_all(&real_src).unwrap();
+        let file_bytes = b"hello";
+        fs::write(real_src.join("f.bin"), file_bytes).unwrap();
+        let imported = restore::import_baseline(
+            &cfg,
+            &real_src,
+            "example/m",
+            "0123456789abcdef0123456789abcdef01234567",
+            "primary",
+        )
+        .unwrap();
+        let mismatch_bag = root.join("mismatch-bag");
+        export_bagit(&cfg, &imported.plan_id, &mismatch_bag).unwrap();
+        let f_sha = hex(&Sha256::digest(file_bytes));
+        let f_512 = hex(&Sha512::digest(file_bytes));
+        let orig_bundle_path = mismatch_bag.join("data").join(seal::BUNDLE_NAME);
+        let orig_bundle: serde_json::Value =
+            serde_json::from_slice(&fs::read(&orig_bundle_path).unwrap()).unwrap();
+        let mut bad_bundle = orig_bundle.clone();
+        bad_bundle["files"][0]["path"] = serde_json::json!("unlisted.bin");
+        let b_bytes = serde_json::to_vec(&bad_bundle).unwrap();
+        fs::write(&orig_bundle_path, &b_bytes).unwrap();
+        let m256 = format!(
+            "{f_sha}  data/f.bin\n{}  data/{}\n",
+            hex(&Sha256::digest(&b_bytes)),
+            seal::BUNDLE_NAME
+        );
+        let m512 = format!(
+            "{f_512}  data/f.bin\n{}  data/{}\n",
+            hex(&Sha512::digest(&b_bytes)),
+            seal::BUNDLE_NAME
+        );
+        let oxum = format!("Payload-Oxum: {}.2\n", file_bytes.len() + b_bytes.len());
+        write_tags(&mismatch_bag, good_bagit, &oxum, &m256, &m512);
+        assert_eq!(
+            verify_bagit(&mismatch_bag).unwrap_err().code,
+            "bag_manifest_mismatch"
+        );
+        let mut wrong_hash_bundle = orig_bundle;
+        wrong_hash_bundle["files"][0]["sha256"] = serde_json::json!("f".repeat(64));
+        let wb_bytes = serde_json::to_vec(&wrong_hash_bundle).unwrap();
+        fs::write(&orig_bundle_path, &wb_bytes).unwrap();
+        let m256 = format!(
+            "{f_sha}  data/f.bin\n{}  data/{}\n",
+            hex(&Sha256::digest(&wb_bytes)),
+            seal::BUNDLE_NAME
+        );
+        let m512 = format!(
+            "{f_512}  data/f.bin\n{}  data/{}\n",
+            hex(&Sha512::digest(&wb_bytes)),
+            seal::BUNDLE_NAME
+        );
+        let oxum = format!("Payload-Oxum: {}.2\n", file_bytes.len() + wb_bytes.len());
+        write_tags(&mismatch_bag, good_bagit, &oxum, &m256, &m512);
+        assert_eq!(
+            verify_bagit(&mismatch_bag).unwrap_err().code,
+            "bag_checksum_mismatch"
+        );
+        // Depth limit and directory path length limit in collect_bag_files.
+        let deep_root = root.join("deep");
+        let mut cursor = deep_root.clone();
+        for i in 0..=MAX_BAG_DEPTH + 1 {
+            cursor = cursor.join(format!("d{i}"));
+        }
+        fs::create_dir_all(&cursor).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(
+            collect_bag_files(&deep_root, &deep_root, &mut out)
+                .unwrap_err()
+                .code,
+            "unsafe_path"
+        );
+        let long_root = root.join("longdir");
+        fs::create_dir_all(long_root.join("a".repeat(125)).join("b".repeat(125))).unwrap();
+        assert_eq!(
+            collect_bag_files(&long_root, &long_root, &mut out)
+                .unwrap_err()
+                .code,
+            "unsafe_path"
+        );
+        // export_bagit rejects dot components and stage_dir overlap.
+        assert_eq!(
+            export_bagit(&cfg, &"0".repeat(64), &root.join("x/../y"))
+                .unwrap_err()
+                .code,
+            "unsafe_path"
+        );
+        assert_eq!(
+            export_bagit(&cfg, &"0".repeat(64), &cfg.stage_dir().join("bag"))
+                .unwrap_err()
+                .code,
+            "overlapping_vault_paths"
+        );
+        // Valid tagmanifest over unsupported BagIt-Version fails with bag_invalid.
+        let bad_ver_bag = root.join("bad-ver-bag");
+        fs::create_dir_all(bad_ver_bag.join("data")).unwrap();
+        fs::write(bad_ver_bag.join("data/f"), b"x").unwrap();
+        write_tags(
+            &bad_ver_bag,
+            "BagIt-Version: 0.9\nTag-File-Character-Encoding: UTF-8\n",
+            "Payload-Oxum: 1.1\n",
+            &format!("{}  data/f\n", hex(&Sha256::digest(b"x"))),
+            &format!("{}  data/f\n", hex(&Sha512::digest(b"x"))),
+        );
+        assert_eq!(verify_bagit(&bad_ver_bag).unwrap_err().code, "bag_invalid");
+        // Omitting Payload-Oxum succeeds with oxum_matched == false.
+        let no_oxum_bag = root.join("no-oxum-bag");
+        fs::create_dir_all(no_oxum_bag.join("data")).unwrap();
+        fs::write(no_oxum_bag.join("data/f"), b"x").unwrap();
+        write_tags(
+            &no_oxum_bag,
+            good_bagit,
+            "Bagging-Date: 2026-12-25\n",
+            &format!("{}  data/f\n", hex(&Sha256::digest(b"x"))),
+            &format!("{}  data/f\n", hex(&Sha512::digest(b"x"))),
+        );
+        let no_oxum = verify_bagit(&no_oxum_bag).unwrap();
+        assert!(no_oxum.ok);
+        assert!(!no_oxum.oxum_matched);
     }
 }

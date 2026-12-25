@@ -81,13 +81,24 @@ pub fn verify_selection(
         let status = file_status(root, file, progress)?;
         if status == "match" {
             let lower = file.path.to_ascii_lowercase();
+            const MAX_TEMPLATE_BYTES: u64 = 2 * 1024 * 1024;
             if (lower.ends_with(".jinja")
                 || lower == "tokenizer_config.json"
                 || lower.ends_with("/tokenizer_config.json"))
-                && file.size_bytes <= 2 * 1024 * 1024
-                && let Ok(text) = fs::read_to_string(local_path(root, &file.path))
+                && file.size_bytes <= MAX_TEMPLATE_BYTES
+                && matches!(metadata_nofollow(root, &file.path), Ok(Some(m)) if m.is_file())
+                && let Ok(fh) = File::open(local_path(root, &file.path))
             {
-                template_findings.extend(crate::vault::lint_template_text(&file.path, &text));
+                let mut text = String::new();
+                use std::io::Read;
+                if fh
+                    .take(MAX_TEMPLATE_BYTES + 1)
+                    .read_to_string(&mut text)
+                    .is_ok()
+                    && text.len() as u64 <= MAX_TEMPLATE_BYTES
+                {
+                    template_findings.extend(crate::vault::lint_template_text(&file.path, &text));
+                }
             }
             selected.push(file.path.clone());
         } else if status == "missing" && !file.required {
@@ -266,28 +277,50 @@ pub(crate) fn metadata_nofollow(root: &Path, rel: &str) -> Result<Option<fs::Met
     Ok(None)
 }
 
-fn walk(root: &Path, dir: &Path, files: &mut Vec<String>) -> Result<()> {
-    for entry in fs::read_dir(dir)
-        .map_err(|error| Error::new("input_read_failed", format!("{}: {error}", dir.display())))?
-    {
-        let entry = entry.map_err(|error| Error::new("input_read_failed", error.to_string()))?;
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|error| Error::new("input_read_failed", error.to_string()))?;
-        let rel = path
-            .strip_prefix(root)
-            .map_err(|_| Error::new("unsafe_path", "walked outside the local model directory"))?;
-        let rel = rel
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        // A directory junction is a directory and a reparse point. Record the
-        // link itself and do not list the tree it points at.
-        if link_or_reparse(&meta) || meta.is_file() {
-            files.push(rel);
-        } else if meta.is_dir() {
-            walk(root, &path, files)?;
+fn walk(root: &Path, start: &Path, files: &mut Vec<String>) -> Result<()> {
+    const MAX_WALK_DEPTH: usize = 64;
+    const MAX_WALK_ENTRIES: usize = 200_000;
+    let mut stack = vec![(start.to_path_buf(), 0usize)];
+    let mut seen = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > MAX_WALK_DEPTH {
+            return Err(Error::new(
+                "unsafe_path",
+                "local model directory exceeds maximum nesting depth",
+            ));
+        }
+        for entry in fs::read_dir(&dir).map_err(|error| {
+            Error::new("input_read_failed", format!("{}: {error}", dir.display()))
+        })? {
+            seen += 1;
+            if seen > MAX_WALK_ENTRIES {
+                return Err(Error::new(
+                    "unsafe_path",
+                    "local model directory exceeds maximum entry count",
+                ));
+            }
+            let entry =
+                entry.map_err(|error| Error::new("input_read_failed", error.to_string()))?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|error| Error::new("input_read_failed", error.to_string()))?;
+            let rel = path.strip_prefix(root).map_err(|_| {
+                Error::new("unsafe_path", "walked outside the local model directory")
+            })?;
+            let rel = rel
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            // A directory junction is a directory and a reparse point. Record the
+            // link itself and do not list the tree it points at.
+            if link_or_reparse(&meta) || meta.is_file() {
+                files.push(rel);
+            } else if meta.is_dir() {
+                stack.push((path, depth + 1));
+            } else {
+                files.push(rel);
+            }
         }
     }
     Ok(())
@@ -557,6 +590,18 @@ mod tests {
         assert!(report.ok);
         assert!(!report.template_findings.is_empty());
         assert_eq!(report.template_findings[0].path, "chat_template.jinja");
+
+        let deep_root = tmp.path().join("deep");
+        let mut cur = deep_root.clone();
+        for i in 0..=66 {
+            cur = cur.join(format!("d{i}"));
+        }
+        fs::create_dir_all(&cur).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(
+            walk(&deep_root, &deep_root, &mut out).unwrap_err().code,
+            "unsafe_path"
+        );
     }
 
     struct ChunkWatch<'a> {

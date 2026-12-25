@@ -256,7 +256,11 @@ impl StagingSession {
                 CASE WHEN length(prefix_sha256)=64 THEN prefix_sha256 END FROM checkpoint WHERE id=1",
             [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(journal)?;
         let identity = row.0.ok_or_else(invalid)?;
-        let bytes: u64 = row.1.ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+        let bytes_text = row.1.ok_or_else(invalid)?;
+        if bytes_text.is_empty() || !bytes_text.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        let bytes: u64 = bytes_text.parse().map_err(|_| invalid())?;
         let prefix_sha256 = row.2.ok_or_else(invalid)?;
         validate_hex(&prefix_sha256, 64).map_err(|_| invalid())?;
         if identity != self.identity || bytes > self.expected.size_bytes {
@@ -401,6 +405,9 @@ impl StagingSession {
         self.spent_bytes()?;
         let checkpoint = self.checkpoint()?;
         if checkpoint.bytes != 0 {
+            return Ok(false);
+        }
+        if crate::vault::check_path(source_path).is_err() {
             return Ok(false);
         }
         let meta = match fs::symlink_metadata(source_path) {

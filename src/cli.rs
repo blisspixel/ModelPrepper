@@ -1033,6 +1033,9 @@ pub enum PreviewCommand {
         /// Verify this retained log against the digest in a version 2 prior drill.
         #[arg(long)]
         evidence_log: Option<PathBuf>,
+        /// Require the recorded drill Ed25519 signature to match this 64-hex public key.
+        #[arg(long)]
+        public_key: Option<String>,
         /// Directory containing the recipe's retained runtime artifact. Defaults to the model directory.
         #[arg(long)]
         runtime_root: Option<PathBuf>,
@@ -1538,7 +1541,7 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
                 &located_config(&config)?,
                 &output,
                 None,
-                passphrase.as_deref(),
+                passphrase.as_deref().map(Vec::as_slice),
             )?;
             show(&view, &snapshot, true, |snapshot| {
                 crate::present::render_catalog_backup(snapshot, view.color, view.columns)
@@ -1563,7 +1566,7 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
                 &located_config(&config)?,
                 &snapshot,
                 sha256.as_deref(),
-                passphrase.as_deref(),
+                passphrase.as_deref().map(Vec::as_slice),
                 |_, _| {},
             )?;
             show(&view, &report, true, |report| {
@@ -1701,10 +1704,12 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
             let config = Config::default_for(catalog, volume);
             config.validate()?;
             if let Some(parent) = output.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+                crate::vault::check_path(parent)?;
                 std::fs::create_dir_all(parent).map_err(|e| {
                     Error::new("config_write_failed", format!("{}: {e}", parent.display()))
                 })?;
             }
+            crate::vault::check_path(&output)?;
             let text = toml::to_string_pretty(&config)
                 .map_err(|e| Error::new("invalid_config", e.to_string()))?;
             let mut file = OpenOptions::new()
@@ -2152,8 +2157,8 @@ fn execute_runtime_release(action: RuntimeReleaseAction, view: View) -> Result<C
                         "provide --snapshot or both --repo and --tag",
                     ));
                 };
-                let loaded = config.as_deref().map(located_config).transpose()?;
-                crate::runtime_release::inspect_live(loaded.as_ref(), r, t)?
+                let proxy = network_proxy(config)?;
+                crate::runtime_release::inspect_live(proxy.as_deref(), r, t)?
             };
             show(&view, &report, true, |r| {
                 crate::present::render_runtime_release(r, view.columns)
@@ -2208,15 +2213,17 @@ fn execute_preview(cmd: PreviewCommand, _quiet: bool, view: View) -> Result<Comm
             path,
             full_hash,
             evidence_log,
+            public_key,
             runtime_root,
         } => {
             let recipe = crate::readiness::Recipe::parse(&read_text(&recipe)?)?;
-            let report = crate::readiness::preflight(
+            let report = crate::readiness::preflight_pinned(
                 &recipe,
                 &path,
                 runtime_root.as_deref(),
                 full_hash,
                 evidence_log.as_deref(),
+                public_key.as_deref(),
             )?;
             let log_ok = report.evidence_log.as_ref().is_none_or(|log| log.matched());
             show(&view, &report, log_ok, |report| {
@@ -2566,6 +2573,7 @@ fn verify_local(
         Some(selected) => selected.iter().any(|chosen| chosen.path == file.path),
         None => crate::plan::admitted(file),
     };
+    crate::vault::check_path(&path)?;
     let report =
         crate::verify::verify_selection(&inventory, &path, &admit, &mut |file, done, total| {
             progress.update("verifying", file, done, total);

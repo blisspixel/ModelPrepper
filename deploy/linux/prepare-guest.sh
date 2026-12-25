@@ -66,38 +66,53 @@ for tool in blkid findmnt lsblk mount useradd install chattr; do
 done
 case "$mountpoint" in /?*) ;; *) die "--mountpoint must be absolute" ;; esac
 case "$state" in /?*) ;; *) die "--state must be absolute" ;; esac
+while [ "$mountpoint" != / ] && [ "${mountpoint%/}" != "$mountpoint" ]; do mountpoint=${mountpoint%/}; done
+while [ "$state" != / ] && [ "${state%/}" != "$state" ]; do state=${state%/}; done
 for safe_path in "$mountpoint" "$state"; do
 	case "$safe_path" in
 	*[[:space:]\\]* | */./* | */../* | */. | */..) die "unsafe directory path: $safe_path" ;;
 	esac
 done
+valid_username() {
+	printf '%s\n' "$1" | LC_ALL=C grep -Eq '^[a-z_][a-z0-9_-]{0,31}$'
+}
+valid_username "$account" || die "invalid --account username: $account"
 [ "$account" != root ] || die "--account cannot be root"
-[ "$intake_owner" != root ] || die "--intake-owner cannot be root"
+if [ -n "$intake_owner" ]; then
+	valid_username "$intake_owner" || die "invalid --intake-owner username: $intake_owner"
+	[ "$intake_owner" != root ] || die "--intake-owner cannot be root"
+fi
+if id -- "$account" >/dev/null 2>&1; then
+	[ "$(id -u -- "$account")" -ne 0 ] || die "--account cannot resolve to UID 0"
+fi
+if [ -n "$intake_owner" ]; then
+	id -- "$intake_owner" >/dev/null 2>&1 || die "no such user: $intake_owner"
+	[ "$(id -u -- "$intake_owner")" -ne 0 ] || die "--intake-owner cannot resolve to UID 0"
+fi
 check_no_symlinks() {
 	p=$1
 	while [ "$p" != / ] && [ -n "$p" ]; do
 		[ ! -L "$p" ] || die "$1 cannot be or traverse a symlink ($p)"
-		p=$(dirname "$p")
+		p=$(dirname -- "$p")
 	done
 }
 check_no_symlinks "$mountpoint"
 check_no_symlinks "$state"
 
-[ ! -L "$data_device" ] || true
-device=$(readlink -f "$data_device")
+device=$(readlink -f -- "$data_device")
 [ -b "$device" ] || die "$data_device is not a block device"
-[ "$(lsblk -dno TYPE "$device")" = disk ] || die "$data_device is not a whole disk"
-if findmnt -rn -S "$device" >/dev/null 2>&1 || [ "$(lsblk -no MOUNTPOINTS "$device" | tr -d '[:space:]')" != "" ]; then
+[ "$(lsblk -dno TYPE -- "$device")" = disk ] || die "$data_device is not a whole disk"
+if findmnt -rn -S "$device" >/dev/null 2>&1 || [ "$(lsblk -no MOUNTPOINTS -- "$device" | tr -d '[:space:]')" != "" ]; then
 	mounted_on=$(findmnt -rn -S "$device" -o TARGET || true)
 	[ "$mounted_on" = "$mountpoint" ] || die "$device is in use (mounted at '${mounted_on:-a partition}')"
 fi
 
-fstype=$(blkid -p -s TYPE -o value "$device" 2>/dev/null || true)
+fstype=$(blkid -p -s TYPE -o value -- "$device" 2>/dev/null || true)
 if [ "$format" -eq 1 ] && [ -z "$fstype" ]; then
-	[ "$(lsblk -no NAME "$device" | wc -l)" -eq 1 ] || die "$device has partitions; refusing to format"
-	[ -z "$(blkid -p -o value "$device" 2>/dev/null || true)" ] || die "$device has a signature; refusing to format"
+	[ "$(lsblk -no NAME -- "$device" | wc -l)" -eq 1 ] || die "$device has partitions; refusing to format"
+	[ -z "$(blkid -p -o value -- "$device" 2>/dev/null || true)" ] || die "$device has a signature; refusing to format"
 	# One inode per MiB is ample for model bundles and keeps fsck fast on a large disk.
-	mkfs.ext4 -q -L model-data -m 1 -T largefile "$device"
+	mkfs.ext4 -q -L model-data -m 1 -T largefile -- "$device"
 	fstype=ext4
 fi
 case "$fstype" in
@@ -105,7 +120,7 @@ ext4 | xfs | btrfs) ;;
 '') die "$device has no filesystem; pass --format to create ext4" ;;
 *) die "$device holds $fstype; ModelPrepper needs a local ext4, xfs or btrfs filesystem" ;;
 esac
-uuid=$(blkid -s UUID -o value "$device")
+uuid=$(blkid -s UUID -o value -- "$device")
 printf '%s\n' "$uuid" | LC_ALL=C grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' ||
 	die "unexpected filesystem UUID '$uuid' on $device"
 
@@ -136,47 +151,74 @@ if [ -z "$visible_id" ] || [ "$(findmnt -rn --mountpoint "$mountpoint" -o ID)" !
 	die "the data mount is hidden or ambiguous"
 fi
 
-if ! id "$account" >/dev/null 2>&1; then
-	useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$account"
+if ! id -- "$account" >/dev/null 2>&1; then
+	useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin -- "$account"
 fi
+[ "$(id -u -- "$account")" -ne 0 ] || die "--account cannot resolve to UID 0"
 [ ! -L "$state" ] || die "$state cannot be a symlink"
-install -d -o "$account" -g "$account" -m 0700 "$state"
+install -d -o "$account" -g "$account" -m 0700 -- "$state"
 for sub in vault stage incoming; do
 	[ ! -L "$mountpoint/$sub" ] || die "$mountpoint/$sub cannot be a symlink"
 done
-install -d -o "$account" -g "$account" -m 0700 "$mountpoint/vault"
-install -d -o "$account" -g "$account" -m 0700 "$mountpoint/stage"
+install -d -o "$account" -g "$account" -m 0700 -- "$mountpoint/vault"
+install -d -o "$account" -g "$account" -m 0700 -- "$mountpoint/stage"
 if [ -n "$intake_owner" ]; then
-	id "$intake_owner" >/dev/null 2>&1 || die "no such user: $intake_owner"
+	id -- "$intake_owner" >/dev/null 2>&1 || die "no such user: $intake_owner"
 	# setgid keeps new intake files in the vault account's group so adoption can read them.
-	install -d -o "$intake_owner" -g "$account" -m 2750 "$mountpoint/incoming"
+	install -d -o "$intake_owner" -g "$account" -m 2750 -- "$mountpoint/incoming"
 else
-	install -d -o "$account" -g "$account" -m 0750 "$mountpoint/incoming"
+	install -d -o "$account" -g "$account" -m 0750 -- "$mountpoint/incoming"
 fi
+
+tmp_bin=''
+tmp_unit=''
+tmp_timer=''
+cleanup_tmp() {
+	[ -z "$tmp_bin" ] || rm -f -- "$tmp_bin"
+	[ -z "$tmp_unit" ] || rm -f -- "$tmp_unit"
+	[ -z "$tmp_timer" ] || rm -f -- "$tmp_timer"
+}
+trap cleanup_tmp EXIT
 
 if [ -n "$binary" ]; then
 	if [ -L "$binary" ] || [ ! -f "$binary" ]; then
 		die "$binary must be a regular file"
 	fi
+	check_no_symlinks /usr/local/bin
+	if [ -L /usr/local/bin/modelprepper ] || [ -d /usr/local/bin/modelprepper ]; then
+		die "/usr/local/bin/modelprepper must not be a symlink or directory"
+	fi
 	tmp_bin=$(mktemp /usr/local/bin/.modelprepper.XXXXXX)
-	trap 'rm -f -- "$tmp_bin" "${tmp_unit:-}"' EXIT
-	install -o root -g root -m 0755 "$binary" "$tmp_bin"
+	install -o root -g root -m 0755 -- "$binary" "$tmp_bin"
 	# shellcheck disable=SC2016 # $1 is intentionally evaluated inside the child sh from argv
-	ver_out=$(su -s /bin/sh "$account" -c '"$1" --version' sh "$tmp_bin") || die "$binary failed version check"
+	ver_out=$(su -s /bin/sh -- "$account" -c '"$1" --version' sh "$tmp_bin") || die "$binary failed version check"
 	case "$ver_out" in modelprepper\ *) ;; *) die "unexpected binary version output: $ver_out" ;; esac
-	mv -f "$tmp_bin" /usr/local/bin/modelprepper
+	mv -f -- "$tmp_bin" /usr/local/bin/modelprepper
+	tmp_bin=''
 fi
 
 if [ -n "$units" ]; then
 	if [ "$mountpoint" != /srv/model-data ] || [ "$account" != modelprepper ] || [ "$state" != /var/lib/modelprepper ]; then
 		die "--units expects the default mountpoint, account and state paths used by the shipped units"
 	fi
+	check_no_symlinks /etc/systemd/system
+	for unit_name in modelprepper-vault.service modelprepper-vault.timer; do
+		if [ -L "$units/$unit_name" ] || [ ! -f "$units/$unit_name" ]; then
+			die "$units/$unit_name must be a regular file"
+		fi
+		if [ -L "/etc/systemd/system/$unit_name" ] || [ -d "/etc/systemd/system/$unit_name" ]; then
+			die "/etc/systemd/system/$unit_name must not be a symlink or directory"
+		fi
+	done
 	tmp_unit=$(mktemp /etc/systemd/system/.modelprepper-vault.service.XXXXXX)
-	trap 'rm -f -- "${tmp_bin:-}" "$tmp_unit"' EXIT
-	sed "s/REPLACE_WITH_DATA_UUID/$uuid/g" "$units/modelprepper-vault.service" >"$tmp_unit"
-	chmod 0644 "$tmp_unit"
-	mv -f "$tmp_unit" /etc/systemd/system/modelprepper-vault.service
-	install -m 0644 "$units/modelprepper-vault.timer" /etc/systemd/system/modelprepper-vault.timer
+	sed "s/REPLACE_WITH_DATA_UUID/$uuid/g" -- "$units/modelprepper-vault.service" >"$tmp_unit"
+	chmod 0644 -- "$tmp_unit"
+	mv -f -- "$tmp_unit" /etc/systemd/system/modelprepper-vault.service
+	tmp_unit=''
+	tmp_timer=$(mktemp /etc/systemd/system/.modelprepper-vault.timer.XXXXXX)
+	install -m 0644 -- "$units/modelprepper-vault.timer" "$tmp_timer"
+	mv -f -- "$tmp_timer" /etc/systemd/system/modelprepper-vault.timer
+	tmp_timer=''
 	systemctl daemon-reload
 	systemd-analyze verify --generators=yes /etc/systemd/system/modelprepper-vault.service /etc/systemd/system/modelprepper-vault.timer
 fi

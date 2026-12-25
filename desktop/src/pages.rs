@@ -254,9 +254,14 @@ impl Desktop {
                         report.starter_list_date
                     ),
                 );
-                if let Ok(packs) = modelprepper::fit::capability_packs(None)
-                    && let Some(pack_id) = packs.recommended_pack_id
-                {
+                let packs = modelprepper::fit::capability_packs_with(
+                    report.hardware.clone(),
+                    report.network_route,
+                    report.available_disk_bytes,
+                    report.reserve_bytes,
+                    report.remaining_storage_bytes,
+                );
+                if let Some(pack_id) = packs.recommended_pack_id {
                     note(
                         ui,
                         &format!(

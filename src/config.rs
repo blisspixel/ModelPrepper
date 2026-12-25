@@ -520,25 +520,40 @@ pub(crate) fn paths_overlap(left: &Path, right: &Path) -> bool {
 }
 
 fn comparable_path(path: &Path) -> PathBuf {
-    let mut text = String::new();
+    let mut prefix = String::new();
+    let mut has_root = false;
+    let mut parts: Vec<String> = Vec::new();
     for component in path.components() {
         match component {
-            std::path::Component::Prefix(prefix) => text.push_str(&prefix_text(&prefix)),
-            std::path::Component::RootDir => text.push(std::path::MAIN_SEPARATOR),
-            std::path::Component::CurDir => text.push('.'),
+            std::path::Component::Prefix(p) => prefix = prefix_text(&p),
+            std::path::Component::RootDir => {
+                has_root = true;
+                parts.clear();
+            }
+            std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
-                if !text.is_empty() && !text.ends_with(std::path::MAIN_SEPARATOR) {
-                    text.push(std::path::MAIN_SEPARATOR);
+                if let Some(last) = parts.last()
+                    && last != ".."
+                {
+                    parts.pop();
+                } else if !has_root {
+                    parts.push("..".into());
                 }
-                text.push_str("..");
             }
             std::path::Component::Normal(part) => {
-                if !text.is_empty() && !text.ends_with(std::path::MAIN_SEPARATOR) {
-                    text.push(std::path::MAIN_SEPARATOR);
-                }
-                text.push_str(&part.to_string_lossy().to_lowercase());
+                parts.push(part.to_string_lossy().to_lowercase());
             }
         }
+    }
+    let mut text = prefix;
+    if has_root {
+        text.push(std::path::MAIN_SEPARATOR);
+    }
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            text.push(std::path::MAIN_SEPARATOR);
+        }
+        text.push_str(part);
     }
     PathBuf::from(text)
 }
@@ -863,6 +878,20 @@ mod tests {
         assert!(paths_overlap(&catalog, &catalog.join("nested")));
         assert!(!paths_overlap(&catalog, &catalog_sibling));
         assert!(!paths_overlap(&catalog, &models));
+        assert!(paths_overlap(
+            Path::new("/tmp/../vault/bag"),
+            Path::new("/vault")
+        ));
+        assert!(paths_overlap(
+            Path::new("/vault/./sub"),
+            Path::new("/vault")
+        ));
+        assert!(!paths_overlap(
+            Path::new("/tmp/../other"),
+            Path::new("/vault")
+        ));
+        assert!(paths_overlap(Path::new("../a"), Path::new("../a/b")));
+        assert!(!paths_overlap(Path::new("../../a"), Path::new("../a")));
     }
 
     #[cfg(windows)]

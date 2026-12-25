@@ -1,6 +1,6 @@
 [package]
 name = "modelprepper"
-version = "0.25.0"
+version = "0.25.1"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -29,6 +29,7 @@ terminal_size = "0.4.4"
 socket2 = "0.6"
 uuid = { version = "1", features = ["v4"] }
 aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm", "alloc"] }
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 [target.'cfg(windows)'.dependencies]
 volume-kind = { path = "crates/volume-kind", version = "0.1.0" }

@@ -4,7 +4,9 @@
 //! SHA-256/SHA-512 hashes.
 use super::{
     adoption, check_path, db, identities, is_link_or_reparse, open_catalog, report,
-    scrub::verify_copy_dir, seal, watch::unix_now,
+    scrub::{validated_bundle_dir, verify_copy_dir_with_manifest},
+    seal,
+    watch::unix_now,
 };
 use crate::{Config, Error, Result, integrity::hex, validation::validate_hex};
 use aws_lc_rs::{
@@ -17,10 +19,12 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 
 pub const BUNDLE_SIG_NAME: &str = ".modelprepper-bundle.sig.json";
 pub const BUNDLE_SIG_TMP: &str = ".modelprepper-bundle.sig.tmp";
-const BUNDLE_SIG_DOMAIN: &[u8] = b"modelprepper-bundle-sig-v1\0";
+const BUNDLE_SIG_DOMAIN_V1: &[u8] = b"modelprepper-bundle-sig-v1\0";
+const BUNDLE_SIG_DOMAIN_V2: &[u8] = b"modelprepper-bundle-sig-v2\0";
 const KEY_FILE_CAP: u64 = 4096;
 const SIG_FILE_CAP: u64 = 16 * 1024;
 const OMS_FILE_CAP: u64 = 2 * 1024 * 1024;
@@ -132,21 +136,28 @@ pub(crate) fn load_ed25519_keypair(key_path: &Path) -> Result<(Ed25519KeyPair, S
             "signing key must be a regular file within 4 KiB",
         ));
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Zeroizing::new(Vec::new());
     File::open(key_path)
         .map_err(super::io)?
         .take(KEY_FILE_CAP + 1)
         .read_to_end(&mut bytes)
         .map_err(super::io)?;
+    if bytes.len() as u64 > KEY_FILE_CAP {
+        return Err(Error::new(
+            "invalid_key_file",
+            "signing key file exceeds 4 KiB limit",
+        ));
+    }
     let parsed: Ed25519KeyFile = serde_json::from_slice(&bytes)
         .map_err(|_| Error::new("invalid_key_file", "signing key JSON is malformed"))?;
+    let seed_hex = Zeroizing::new(parsed.seed_hex);
     if parsed.schema_version != 1 || parsed.algorithm != "ed25519" {
         return Err(Error::new(
             "invalid_key_file",
             "unsupported signing key schema or algorithm",
         ));
     }
-    let seed = decode_hex(&parsed.seed_hex, 32)?;
+    let seed = Zeroizing::new(decode_hex(&seed_hex, 32)?);
     let expected_pk = decode_hex(&parsed.public_key_hex, 32)?;
     let kp = Ed25519KeyPair::from_seed_and_public_key(&seed, &expected_pk)
         .map_err(|_| Error::new("invalid_key_file", "Ed25519 seed/public key mismatch"))?;
@@ -177,35 +188,53 @@ pub fn keygen(output: &Path) -> Result<KeygenReport> {
         ));
     }
     let rng = SystemRandom::new();
-    let mut seed = [0u8; 32];
-    rng.fill(&mut seed)
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rng.fill(seed.as_mut())
         .map_err(|_| Error::new("crypto_failed", "system randomness unavailable"))?;
-    let kp = Ed25519KeyPair::from_seed_unchecked(&seed)
+    let kp = Ed25519KeyPair::from_seed_unchecked(seed.as_ref())
         .map_err(|_| Error::new("crypto_failed", "failed to derive Ed25519 key pair"))?;
     let public_key_hex = hex(kp.public_key().as_ref());
+    let seed_hex = Zeroizing::new(hex(seed.as_ref()));
     let body = Ed25519KeyFile {
         schema_version: 1,
         algorithm: "ed25519".into(),
-        seed_hex: hex(&seed),
+        seed_hex: seed_hex.as_str().to_owned(),
         public_key_hex: public_key_hex.clone(),
     };
-    let mut json =
-        serde_json::to_vec_pretty(&body).map_err(|e| Error::new("output_failed", e.to_string()))?;
+    let mut json = Zeroizing::new(
+        serde_json::to_vec_pretty(&body).map_err(|e| Error::new("output_failed", e.to_string()))?,
+    );
     json.push(b'\n');
 
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| Error::new("unsafe_path", "choose a valid signing key directory"))?;
+    check_path(parent)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".modelprepper-key-")
+        .tempfile_in(parent)
+        .map_err(super::io)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(super::io)?;
     }
-    let mut file = opts.open(output).map_err(super::io)?;
-    file.write_all(&json).map_err(super::io)?;
-    file.sync_all().map_err(super::io)?;
-    if let Some(parent) = output.parent() {
-        adoption::sync_dir(parent)?;
-    }
+    temp.as_file_mut().write_all(&json).map_err(super::io)?;
+    temp.as_file().sync_all().map_err(super::io)?;
+    temp.persist_noclobber(output).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::new(
+                "output_exists",
+                "refusing to overwrite an existing signing key file",
+            )
+        } else {
+            super::io(e.error)
+        }
+    })?;
+    adoption::sync_dir(parent)?;
 
     Ok(KeygenReport {
         schema_version: 1,
@@ -216,6 +245,14 @@ pub fn keygen(output: &Path) -> Result<KeygenReport> {
         network_contact: false,
         transfer_authorized: false,
     })
+}
+
+fn bundle_sig_message_v2(signed_at_unix: u64, bundle_bytes: &[u8]) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(BUNDLE_SIG_DOMAIN_V2.len() + 8 + bundle_bytes.len());
+    msg.extend_from_slice(BUNDLE_SIG_DOMAIN_V2);
+    msg.extend_from_slice(&signed_at_unix.to_le_bytes());
+    msg.extend_from_slice(bundle_bytes);
+    msg
 }
 
 /// Sign one verified custody bundle manifest with an owner Ed25519 key.
@@ -230,12 +267,28 @@ pub fn sign_bundle(
     let catalog = open_catalog(config, false)?;
     let owner = identities(&catalog, config)?;
     let status = report(&catalog, config)?;
-    let (volume_label, repo_id, revision, relative_dir): (String, String, String, String) = catalog
+    let (volume_label, repo_id, revision, relative_dir, provenance, manifest): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = catalog
         .db
         .query_row(
-            "SELECT volume_label, repo_id, resolved_revision, relative_dir FROM custody WHERE plan_id = ?1",
+            "SELECT volume_label, repo_id, resolved_revision, relative_dir, provenance, manifest FROM custody WHERE plan_id = ?1",
             [plan_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()
         .map_err(db)?
@@ -251,20 +304,27 @@ pub fn sign_bundle(
             )
         })?;
     vol.require_identity(&owner.vault_id)?;
-    let bundle_dir = vol.path.join(&relative_dir);
-    verify_copy_dir(&bundle_dir, plan_id, &repo_id, &revision)?;
+    let bundle_dir = validated_bundle_dir(&vol.path, &repo_id, &revision, &relative_dir)?;
+    verify_copy_dir_with_manifest(
+        &bundle_dir,
+        plan_id,
+        &repo_id,
+        &revision,
+        "custody",
+        &provenance,
+        Some(&manifest),
+        true,
+    )?;
     let bundle_bytes = seal::read_capped(&bundle_dir.join(seal::BUNDLE_NAME), seal::BUNDLE_CAP)?;
     let bundle_sha256 = hex(&Sha256::digest(&bundle_bytes));
 
-    let mut msg = Vec::with_capacity(BUNDLE_SIG_DOMAIN.len() + bundle_bytes.len());
-    msg.extend_from_slice(BUNDLE_SIG_DOMAIN);
-    msg.extend_from_slice(&bundle_bytes);
+    let msg = bundle_sig_message_v2(now, &bundle_bytes);
     let sig_hex = hex(kp.sign(&msg).as_ref());
 
     let doc = BundleSignatureFile {
-        schema_version: 1,
+        schema_version: 2,
         algorithm: "ed25519".into(),
-        domain: "modelprepper-bundle-sig-v1".into(),
+        domain: "modelprepper-bundle-sig-v2".into(),
         bundle_id: plan_id.to_owned(),
         bundle_sha256: bundle_sha256.clone(),
         public_key_hex: public_key_hex.clone(),
@@ -340,17 +400,28 @@ pub fn verify_bundle_signature(
         .take(SIG_FILE_CAP + 1)
         .read_to_end(&mut sig_bytes)
         .map_err(super::io)?;
-    let sig: BundleSignatureFile = serde_json::from_slice(&sig_bytes)
-        .map_err(|_| Error::new("signature_invalid", "bundle signature JSON is malformed"))?;
-    if sig.schema_version != 1
-        || sig.algorithm != "ed25519"
-        || sig.domain != "modelprepper-bundle-sig-v1"
-    {
+    if sig_bytes.len() as u64 > SIG_FILE_CAP {
         return Err(Error::new(
             "signature_invalid",
-            "unsupported bundle signature format or domain",
+            "bundle signature exceeds 16 KiB limit",
         ));
     }
+    let sig: BundleSignatureFile = serde_json::from_slice(&sig_bytes)
+        .map_err(|_| Error::new("signature_invalid", "bundle signature JSON is malformed"))?;
+    let is_v2 = match (
+        sig.schema_version,
+        sig.algorithm.as_str(),
+        sig.domain.as_str(),
+    ) {
+        (1, "ed25519", "modelprepper-bundle-sig-v1") => false,
+        (2, "ed25519", "modelprepper-bundle-sig-v2") => true,
+        _ => {
+            return Err(Error::new(
+                "signature_invalid",
+                "unsupported bundle signature format or domain",
+            ));
+        }
+    };
     let bundle_bytes = seal::read_capped(&bundle_dir.join(seal::BUNDLE_NAME), seal::BUNDLE_CAP)?;
     let bundle = seal::parse_published_bundle(&bundle_bytes)?;
     let actual_sha256 = hex(&Sha256::digest(&bundle_bytes));
@@ -368,9 +439,14 @@ pub fn verify_bundle_signature(
             "signature public key does not match --public-key",
         ));
     }
-    let mut msg = Vec::with_capacity(BUNDLE_SIG_DOMAIN.len() + bundle_bytes.len());
-    msg.extend_from_slice(BUNDLE_SIG_DOMAIN);
-    msg.extend_from_slice(&bundle_bytes);
+    let msg = if is_v2 {
+        bundle_sig_message_v2(sig.signed_at_unix, &bundle_bytes)
+    } else {
+        let mut legacy = Vec::with_capacity(BUNDLE_SIG_DOMAIN_V1.len() + bundle_bytes.len());
+        legacy.extend_from_slice(BUNDLE_SIG_DOMAIN_V1);
+        legacy.extend_from_slice(&bundle_bytes);
+        legacy
+    };
     verify_ed25519(&sig.public_key_hex, &msg, &sig.signature_hex)?;
 
     Ok(BundleSignatureVerifyReport {
@@ -414,6 +490,12 @@ pub fn inspect_oms_envelope(path: &Path) -> Result<OmsInspectionReport> {
         .take(OMS_FILE_CAP + 1)
         .read_to_end(&mut bytes)
         .map_err(super::io)?;
+    if bytes.len() as u64 > OMS_FILE_CAP {
+        return Err(Error::new(
+            "oms_invalid",
+            "OMS envelope exceeds 2 MiB limit",
+        ));
+    }
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| Error::new("oms_invalid", "OMS envelope is not valid JSON"))?;
     let Some(obj) = value.as_object() else {
@@ -691,6 +773,48 @@ mod tests {
         );
         assert!(!stale_tmp.exists());
         let sig_path = imported.path.join(BUNDLE_SIG_NAME);
+        // v2 signatures bind signed_at_unix; mutating the timestamp invalidates verification.
+        let mut v2_doc: serde_json::Value =
+            serde_json::from_slice(&fs::read(&sig_path).unwrap()).unwrap();
+        assert_eq!(v2_doc["schema_version"], 2);
+        assert_eq!(v2_doc["domain"], "modelprepper-bundle-sig-v2");
+        v2_doc["signed_at_unix"] =
+            serde_json::json!(v2_doc["signed_at_unix"].as_u64().unwrap() + 1);
+        fs::write(&sig_path, serde_json::to_vec(&v2_doc).unwrap()).unwrap();
+        assert_eq!(
+            verify_bundle_signature(&imported.path, None)
+                .unwrap_err()
+                .code,
+            "signature_invalid"
+        );
+        // Legacy v1 bundle signatures remain accepted for backwards compatibility.
+        let bundle_bytes =
+            seal::read_capped(&imported.path.join(seal::BUNDLE_NAME), seal::BUNDLE_CAP).unwrap();
+        let (kp, pk_hex) = load_ed25519_keypair(&key_path).unwrap();
+        let mut legacy_msg = Vec::with_capacity(BUNDLE_SIG_DOMAIN_V1.len() + bundle_bytes.len());
+        legacy_msg.extend_from_slice(BUNDLE_SIG_DOMAIN_V1);
+        legacy_msg.extend_from_slice(&bundle_bytes);
+        let legacy_sig = hex(kp.sign(&legacy_msg).as_ref());
+        fs::write(
+            &sig_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "algorithm": "ed25519",
+                "domain": "modelprepper-bundle-sig-v1",
+                "bundle_id": imported.plan_id,
+                "bundle_sha256": hex(&Sha256::digest(&bundle_bytes)),
+                "public_key_hex": pk_hex,
+                "signature_hex": legacy_sig,
+                "signed_at_unix": 1234
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            verify_bundle_signature(&imported.path, Some(&pk_hex))
+                .unwrap()
+                .ok
+        );
         fs::write(&sig_path, b"not-json").unwrap();
         assert_eq!(
             verify_bundle_signature(&imported.path, None)

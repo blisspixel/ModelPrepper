@@ -75,15 +75,27 @@ fetch() {
         hdr="$work/fetch.headers"
         part="$work/fetch.part"
         rm -f -- "$hdr" "$part"
-        curl --disable --fail --silent --show-error --proto '=https' \
+        curl --disable --globoff --fail --silent --show-error --proto '=https' \
             --tlsv1.2 --max-filesize "$max_bytes" --dump-header "$hdr" \
             --connect-timeout 10 --max-time 120 --output "$part" "$url" || return $?
         if [ -s "$hdr" ]; then
-            status=$(awk 'NR==1 { print $2 }' "$hdr" | tr -d '\r')
+            status=$(awk '
+                /^HTTP\/[0-9]/ { code=$2 }
+                END { sub(/\r$/, "", code); print code }
+            ' "$hdr")
             case "$status" in
                 301|302|303|307|308)
                     [ "$hop" -lt 5 ] || fail 'Release endpoint exceeded redirect limit.'
-                    loc=$(awk 'tolower($1)=="location:" { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' "$hdr")
+                    loc=$(awk '
+                        /^HTTP\/[0-9]/ { loc="" }
+                        tolower($1)=="location:" {
+                            line=$0
+                            sub(/^[^:]*:[[:space:]]*/, "", line)
+                            sub(/\r$/, "", line)
+                            loc=line
+                        }
+                        END { print loc }
+                    ' "$hdr")
                     [ -n "$loc" ] || fail 'Redirect has no valid Location header.'
                     case "$loc" in
                         https://*) url=$loc ;;
@@ -115,10 +127,90 @@ else
     if [ "$version" = latest ]; then
         fetch https://api.github.com/repos/blisspixel/ModelPrepper/releases/latest "$work/release.json" 1048576 || \
             fail 'no stable release could be resolved; build from source or specify a published version'
-        if LC_ALL=C grep -Eq '"(draft|prerelease)"[[:space:]]*:[[:space:]]*true' "$work/release.json"; then
-            fail 'latest release is a prerelease or draft; specify an explicit --version'
+        if command -v jq >/dev/null 2>&1; then
+            if jq -e '(.draft == true) or (.prerelease == true)' "$work/release.json" >/dev/null 2>&1; then
+                fail 'latest release is a prerelease or draft; specify an explicit --version'
+            fi
+            version=$(jq -r '.tag_name // ""' "$work/release.json" 2>/dev/null || true)
+        else
+            parsed=$(awk '
+                {
+                    text = text $0 "\n"
+                }
+                END {
+                    len = length(text)
+                    depth = 0
+                    in_str = 0
+                    esc = 0
+                    after_colon = 0
+                    key = ""
+                    expect_val = ""
+                    draft = "false"
+                    prerelease = "false"
+                    tag = ""
+                    i = 1
+                    while (i <= len) {
+                        c = substr(text, i, 1)
+                        if (in_str) {
+                            if (esc) {
+                                esc = 0
+                                if (depth == 1 && expect_val == "tag_name") sbuf = sbuf c
+                            } else if (c == "\\") {
+                                esc = 1
+                            } else if (c == "\"") {
+                                in_str = 0
+                                if (depth == 1 && !after_colon && expect_val == "") {
+                                    key = sbuf
+                                } else if (depth == 1 && expect_val == "tag_name") {
+                                    if (tag == "") tag = sbuf
+                                    expect_val = ""
+                                }
+                            } else if (depth == 1) {
+                                sbuf = sbuf c
+                            }
+                        } else {
+                            if (c == "{" || c == "[") {
+                                depth++
+                            } else if (c == "}" || c == "]") {
+                                depth--
+                                if (depth == 1 && expect_val != "") expect_val = ""
+                            } else if (c == "\"") {
+                                in_str = 1
+                                sbuf = ""
+                            } else if (depth == 1 && c == ":") {
+                                after_colon = 1
+                                if (key == "tag_name" || key == "draft" || key == "prerelease") {
+                                    expect_val = key
+                                }
+                                key = ""
+                            } else if (depth == 1 && c == ",") {
+                                after_colon = 0
+                                expect_val = ""
+                                key = ""
+                            } else if (depth == 1 && expect_val != "" && c !~ /[ \t\r\n]/) {
+                                if (expect_val == "draft" && substr(text, i, 4) == "true") {
+                                    draft = "true"
+                                    expect_val = ""
+                                } else if (expect_val == "prerelease" && substr(text, i, 4) == "true") {
+                                    prerelease = "true"
+                                    expect_val = ""
+                                } else {
+                                    expect_val = ""
+                                }
+                            }
+                        }
+                        i++
+                    }
+                    print draft "\t" prerelease "\t" tag
+                }
+            ' "$work/release.json")
+            IFS='	' read -r is_draft is_pre version <<EOF
+$parsed
+EOF
+            if [ "$is_draft" = "true" ] || [ "$is_pre" = "true" ]; then
+                fail 'latest release is a prerelease or draft; specify an explicit --version'
+            fi
         fi
-        version=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$work/release.json")
         case "$version" in
             *-*|v0.1.0|'') fail 'no stable release could be resolved; build from source or specify a published version' ;;
         esac

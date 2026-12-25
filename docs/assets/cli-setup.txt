@@ -1,12 +1,12 @@
 preview  no files written
-  models  /home/pueo/.cache/tmp/modelprepper-demo-uY81CQ/vault/models
-  catalog  /home/pueo/.cache/tmp/modelprepper-demo-uY81CQ/vault/catalog
-  downloads  /home/pueo/.cache/tmp/modelprepp...-uY81CQ/vault/modelprepper-stage
-  config  /home/pueo/.cache/tmp/modelprepper-demo-uY81CQ/config.toml
-  disk free  1.0 TB (955.8 GiB)
+  models  /tmp/modelprepper-demo-z8oU7E/vault/models
+  catalog  /tmp/modelprepper-demo-z8oU7E/vault/catalog
+  downloads  /tmp/modelprepper-demo-z8oU7E/vault/modelprepper-stage
+  config  /tmp/modelprepper-demo-z8oU7E/config.toml
+  disk free  32.1 GB (29.9 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
-  spare at limit  1.0 TB (953.9 GiB)
+  spare at limit  30.1 GB (28.1 GiB)
   weekly limit (direct)  5.0 TB (4.5 TiB)
   Transfers need approval and extra disk space.
   No downloads or scheduled checks.
