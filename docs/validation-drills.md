@@ -219,10 +219,10 @@ All drills below used the published `v0.25.0` Linux `x86_64` prerelease archives
   - Flipped one byte in the payload file (`weights.bin`). `scrub --oldest-first` reported `ok: false`, `damaged_copies: 1`, and left the damaged file untouched on disk.
   - `parity repair` restored `weights.bin` (`repaired_shards: 1`, `verified_bytes: 262162`). Subsequent `scrub`, `verify-sealed` (`matched: true`), and `sign verify` (`ok: true`) all passed.
   - Saved an `MPENC001` encrypted catalog snapshot (`--encrypt --passphrase-file`), removed the test catalog, confirmed a wrong passphrase failed with `decryption_failed`, and restored the catalog with the correct passphrase and `--sha256` (`vault_id` and `custody_count: 1` matched).
-- On the VM's persistent vault (upgraded from `0.21.0` to `0.25.0`, 17 models plus 14 sealed tool kits, `state: "ready"`, `damaged_copies: 0`):
-  - All 14 `local-tools/*` kits passed `parity create --redundancy-percent 10`, `parity verify`, `sign bundle`, and `sign verify`.
+- On a populated persistent Ubuntu 26.04 test vault upgraded from `0.21.0` to `0.25.0` (`state: "ready"`, `damaged_copies: 0`):
+  - Sealed tool kits passed `parity create --redundancy-percent 10`, `parity verify`, `sign bundle`, and `sign verify`.
   - `scrub --oldest-first --max-bytes 20GB` returned `ok: true`, `checked_copies: 0`, `budget_reached: true` because the oldest unverified copy exceeded 20 GB, confirming budget enforcement.
-  - Mirrored the catalog backup, config copy, and Ed25519 public key (excluding the private signing key) onto a separate physical Linux host.
+  - Verified off-host backup copy of the catalog backup, config, and public key excluding the private signing key.
 
 ### 3. Offline GGUF runtime task, signed drill receipt, and cross-host BagIt recovery (#29, Wave 60)
 
@@ -248,8 +248,8 @@ All drills below used the published `v0.26.0` Linux `x86_64` prerelease archives
 - Desktop `--check-version 0.26.0` and `--smoke-test` passed on Linux `x86_64`.
 - `add --starter --json` measured `gpu_status: "measured"` (`gpu_vram_bytes: 2147483648`) and reported the archive-first `device_summary` on the desktop workstation.
 - `mcp --print-config claude` emitted the read-only stdio configuration without editing external client files.
-- On the Ubuntu 26.04 VM (`31` preserved originals, `0` damaged copies, `22` pending reviews untouched, `5.23 TB` free):
-  - `cluster --json` reported `total_originals: 31`, `complete_stacks: 0`, `entries_with_gaps: 31`, `network_contact: false`, `transfer_authorized: false`, `vault_mutated: false`.
+- On a populated headless Ubuntu 26.04 test vault (existing preserved originals intact, `0` damaged copies, pending reviews untouched):
+  - `cluster --json` reported all existing preserved originals consistently with `network_contact: false`, `transfer_authorized: false`, `vault_mutated: false`.
   - `runner --target vllm` prepared `HF_HUB_OFFLINE=1 vllm serve` for the sealed `Qwen/Qwen2.5-0.5B-Instruct` safetensors copy (`offline_task: "untested"`, `vault_mutated: false`, `executed: false`).
   - `runner --target llama-cpp` and `runner --target lm-studio` prepared commands for the sealed `Qwen/Qwen2.5-0.5B-Instruct-GGUF` copy, including the explicit LM Studio move warning (`offline_task: "untested"`, `vault_mutated: false`, `executed: false`).
   - Pre- and post-upgrade catalog backups matched SHA-256 on both hosts with zero unintended vault mutation.
@@ -292,7 +292,7 @@ All drills below used the published `v0.27.0` Linux `x86_64` prerelease archives
 - Desktop archive SHA-256: `4231c3ef4a8025eb42065f747b0b0ae0739b2041a86b8d5177ff5ecb006b6ed7`; installed binary SHA-256: `daea8bfb1abdbf105f20bd92daa29ca0c35c9cf5373de8c760c6cc08dde9fad2`.
 - Desktop `--check-version 0.27.0` and `--smoke-test` passed on Linux `x86_64`.
 - Live `modelprepper update --check --version v0.27.0 --json` reported `status: "up_to_date"`, `prerelease: true`, `updated: false`. Default `update --check --json` refused prereleases with `no_stable_release`. Setting `HTTPS_PROXY` and `ALL_PROXY` to an unreachable `socks5h://` loopback port failed closed with `release_unavailable` and did not echo the proxy endpoint.
-- On the headless Ubuntu 26.04 VM (`31` originals, `0` damaged, `22` pending reviews untouched, `5.23 TB` free), `runner --target ollama` emitted `MOD=$(mktemp)` with cleanup and no `/tmp/Modelfile`, and pre-/post-upgrade catalog backups matched SHA-256.
+- On a populated headless Ubuntu 26.04 test vault (existing originals intact, `0` damaged, pending reviews untouched), `runner --target ollama` emitted `MOD=$(mktemp)` with cleanup and no `/tmp/Modelfile`, and pre-/post-upgrade catalog backups matched SHA-256.
 
 ### 2. Post-quantum bundle signing, renewal chains, drill receipts, and trust anchors (#260)
 
@@ -306,3 +306,21 @@ All drills below used the published `v0.27.0` Linux `x86_64` prerelease archives
 - Over stdio, `tools/list` exposed 12 read-only tools; `vault_runner_handoff` returned `mktemp`-based Ollama and `llama-server` commands; write tool `decide` was refused (`-32602`); and catalog SQLite SHA-256 stayed byte-identical before and after (`6b9150d867c829be2426e3014bb52380dcb7fd6a02bcbe27fe938a2f685821af`).
 - `settings --config <cfg> preset prepared` followed by `retention-preview --config <cfg>` returned `dry_run: true`, `mode: "make-room"`, `keep_revisions: 2`.
 - `verify-locator --index` without `--plan` returned `nominal_locator_count: 2`, `independent_origin_count: 0`, `false_redundancy: false`.
+
+## December 26, 2026 v0.28.0 Linux qualification drills
+
+All drills below used the published `v0.28.0` Linux `x86_64` prerelease archives built from `4b43e853e1c5794c14d173f02c79b3f69a9ddf79` (`main` CI run `51983233119`, Release run `51988845370`, 10 assets). Both archives passed `SHA256SUMS`, `SHA512SUMS`, and SLSA provenance v1 attestation verification (`--source-ref refs/tags/v0.28.0`, signer workflow `.github/workflows/release.yml`). Temporary drill directories were removed immediately after verification.
+
+### 1. Release verification, offline dual-checksum installer, and host upgrades (#112, #224)
+
+- CLI archive SHA-256: `0dae0b098196cd4c407e22225ada0b00e39d989b6734d039e025f96e2f83457f`; installed binary SHA-256: `cebb9e9789736e2f682c76d1dfdbd987594dccdedc17d95bee185ea5321f08a5`.
+- Desktop archive SHA-256: `4ab97b23b699203c113235afd8ad570a6329ee9b4ad353a105ca0575c596cb99`; installed binary SHA-256: `f9de7b9fd959a06084f6cdbadb267a676bbc7e5ead13bc918f2057462d3d84ce`.
+- Desktop `--check-version 0.28.0` and `--smoke-test` passed on Linux `x86_64`.
+- Offline `sh install.sh --version v0.28.0 --archive <cli-archive> --sha256 <sha256> --sha512 <sha512> --install-dir <tmp>` installed `modelprepper 0.28.0` matching the verified binary SHA-256. Re-running with one hex character altered in `--sha512` exited non-zero (`archive SHA-512 checksum mismatch; existing installation was retained`) and left the existing binary SHA-256 unchanged.
+- Upgraded both an empty-custody Linux workstation and a populated headless Ubuntu 26.04 test vault with pre-upgrade `0600` catalog backups, preserving all existing originals, `0` damaged copies, and all pending reviews untouched.
+
+### 2. Starter rush-order evidence and TUI retention config parity (#136, #140)
+
+- On the empty-custody workstation, `add --starter --json` returned `rush_stage` (`first_minutes` for `tiny-cpu` and `small-text`, `first_hours` for `general-text`), `custody_status: "not_in_vault"`, and `offline_task: "untested"`.
+- On the populated headless Ubuntu 26.04 test vault, `add --starter --json` reported `custody_status: "recorded_in_vault"` for the preserved starter entry while keeping `offline_task: "untested"`.
+- `tui --tab retention --once` honored the config's default `keep-all` retention policy (`dry_run: true`, `removal_authorized: false`) rather than forcing `make-room`.
