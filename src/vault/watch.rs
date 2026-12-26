@@ -605,7 +605,7 @@ pub(super) fn reserve_remaining_charge(
     Ok(true)
 }
 
-pub(super) fn unix_now() -> Result<u64> {
+pub(crate) fn unix_now() -> Result<u64> {
     unix_now_from(SystemTime::now())
 }
 

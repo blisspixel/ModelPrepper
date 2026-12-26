@@ -123,6 +123,19 @@ pub struct DrillRecord {
     pub observation: Option<DrillObservation>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PriorDrillSignature {
+    pub algorithm: String,
+    pub key_id: String,
+    pub public_key_hex: String,
+    pub signature_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_public_key_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_signature_hex: Option<String>,
+}
+
 /// Operator evidence from a previous run. The optional log path comes from the operator.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -139,9 +152,19 @@ pub struct DrillObservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_algorithm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_key_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer_public_key_hex: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_public_key_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_signature_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_signatures: Option<Vec<PriorDrillSignature>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -193,17 +216,104 @@ impl DrillObservation {
         if let Some(h) = &self.template_sha256 {
             validate_hex(h, 64)?;
         }
+        let validate_sig_tuple = |alg_opt: Option<&str>,
+                                  key_id_opt: Option<&str>,
+                                  pk_hex: &str,
+                                  sig_hex: &str,
+                                  sec_pk: Option<&str>,
+                                  sec_sig: Option<&str>|
+         -> Result<()> {
+            let alg = match alg_opt {
+                Some(raw) => crate::vault::SignatureAlgorithm::parse(raw).map_err(|_| {
+                    Error::new("invalid_recipe", "unsupported drill signature algorithm")
+                })?,
+                None => crate::vault::SignatureAlgorithm::Ed25519,
+            };
+            if let Some(kid) = key_id_opt {
+                validate_hex(kid, 64)?;
+            }
+            match alg {
+                crate::vault::SignatureAlgorithm::Ed25519 => {
+                    if sec_pk.is_some() || sec_sig.is_some() {
+                        return Err(Error::new(
+                            "invalid_recipe",
+                            "unexpected secondary signature field for ed25519 drill receipt",
+                        ));
+                    }
+                    validate_hex(pk_hex, 64)?;
+                    validate_hex(sig_hex, 128)?;
+                }
+                crate::vault::SignatureAlgorithm::MlDsa65 => {
+                    if sec_pk.is_some() || sec_sig.is_some() {
+                        return Err(Error::new(
+                            "invalid_recipe",
+                            "unexpected secondary signature field for ml-dsa-65 drill receipt",
+                        ));
+                    }
+                    validate_hex(pk_hex, 1952 * 2)?;
+                    validate_hex(sig_hex, 3309 * 2)?;
+                }
+                crate::vault::SignatureAlgorithm::HybridEd25519MlDsa65 => {
+                    let (Some(pq_pk), Some(pq_sig)) = (sec_pk, sec_sig) else {
+                        return Err(Error::new(
+                            "invalid_recipe",
+                            "hybrid drill signature requires secondary_public_key_hex and secondary_signature_hex",
+                        ));
+                    };
+                    validate_hex(pk_hex, 64)?;
+                    validate_hex(sig_hex, 128)?;
+                    validate_hex(pq_pk, 1952 * 2)?;
+                    validate_hex(pq_sig, 3309 * 2)?;
+                }
+            }
+            Ok(())
+        };
         match (&self.signer_public_key_hex, &self.signature_hex) {
             (Some(pk), Some(sig)) => {
-                validate_hex(pk, 64)?;
-                validate_hex(sig, 128)?;
+                validate_sig_tuple(
+                    self.signature_algorithm.as_deref(),
+                    self.signer_key_id.as_deref(),
+                    pk,
+                    sig,
+                    self.secondary_public_key_hex.as_deref(),
+                    self.secondary_signature_hex.as_deref(),
+                )?;
             }
-            (None, None) => {}
+            (None, None) => {
+                if self.signature_algorithm.is_some()
+                    || self.signer_key_id.is_some()
+                    || self.secondary_public_key_hex.is_some()
+                    || self.secondary_signature_hex.is_some()
+                {
+                    return Err(Error::new(
+                        "invalid_recipe",
+                        "drill signature metadata requires signer_public_key_hex and signature_hex",
+                    ));
+                }
+            }
             _ => {
                 return Err(Error::new(
                     "invalid_recipe",
                     "drill signature requires both signer_public_key_hex and signature_hex",
                 ));
+            }
+        }
+        if let Some(priors) = &self.prior_signatures {
+            if priors.len() > 16 {
+                return Err(Error::new(
+                    "invalid_recipe",
+                    "prior_signatures exceeds maximum of 16 entries",
+                ));
+            }
+            for prior in priors {
+                validate_sig_tuple(
+                    Some(&prior.algorithm),
+                    Some(&prior.key_id),
+                    &prior.public_key_hex,
+                    &prior.signature_hex,
+                    prior.secondary_public_key_hex.as_deref(),
+                    prior.secondary_signature_hex.as_deref(),
+                )?;
             }
         }
         Ok(())
@@ -270,6 +380,12 @@ pub struct Report {
     pub recorded_drill: Option<DrillRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drill_signature: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill_signature_algorithm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill_post_quantum_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill_historical_signatures: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence_log: Option<EvidenceLog>,
     pub offline_readiness: &'static str,
@@ -533,6 +649,9 @@ impl Recipe {
 pub struct DrillSignReport {
     pub schema_version: u32,
     pub status: &'static str,
+    pub algorithm: &'static str,
+    pub key_id: String,
+    pub prior_signature_count: usize,
     pub recipe_digest: String,
     pub output_path: std::path::PathBuf,
     pub public_key_hex: String,
@@ -541,12 +660,16 @@ pub struct DrillSignReport {
 }
 
 impl DrillRecord {
-    /// Canonical bytes covered by an owner Ed25519 drill receipt signature.
+    /// Canonical bytes covered by a legacy v1 Ed25519 drill receipt signature.
     pub fn signature_message(&self) -> Result<Vec<u8>> {
         let mut unsigned = self.clone();
         if let Some(obs) = unsigned.observation.as_mut() {
             obs.signer_public_key_hex = None;
             obs.signature_hex = None;
+            obs.signature_algorithm = None;
+            obs.signer_key_id = None;
+            obs.secondary_public_key_hex = None;
+            obs.secondary_signature_hex = None;
         }
         let body = serde_json::to_vec(&unsigned)
             .map_err(|e| Error::new("output_failed", e.to_string()))?;
@@ -555,9 +678,39 @@ impl DrillRecord {
         msg.extend_from_slice(&body);
         Ok(msg)
     }
+
+    /// Canonical bytes covered by a versioned v2 drill receipt signature.
+    /// Keeps `prior_signatures` inside the signed body so stripping history invalidates it.
+    pub fn signature_message_v2(
+        &self,
+        alg: crate::vault::SignatureAlgorithm,
+        key_id: &str,
+    ) -> Result<Vec<u8>> {
+        let mut unsigned = self.clone();
+        if let Some(obs) = unsigned.observation.as_mut() {
+            obs.signer_public_key_hex = None;
+            obs.signature_hex = None;
+            obs.signature_algorithm = None;
+            obs.signer_key_id = None;
+            obs.secondary_public_key_hex = None;
+            obs.secondary_signature_hex = None;
+        }
+        let body = serde_json::to_vec(&unsigned)
+            .map_err(|e| Error::new("output_failed", e.to_string()))?;
+        let mut msg = Vec::with_capacity(32 + alg.as_str().len() + key_id.len() + body.len());
+        msg.extend_from_slice(b"modelprepper-drill-sig-v2\0");
+        msg.extend_from_slice(alg.as_str().as_bytes());
+        msg.push(0);
+        msg.extend_from_slice(key_id.as_bytes());
+        msg.push(0);
+        msg.extend_from_slice(&body);
+        Ok(msg)
+    }
 }
 
-/// Sign a readiness recipe's version-2 `recorded_drill` with an owner Ed25519 key.
+/// Sign a readiness recipe's version-2 `recorded_drill` with an owner key
+/// (`ed25519`, `ml-dsa-65`, or `hybrid-ed25519-ml-dsa-65`). When the observation
+/// already carries a valid signature, preserves it in `prior_signatures`.
 pub fn sign_drill_recipe(
     recipe_path: &Path,
     key_path: &Path,
@@ -580,7 +733,11 @@ pub fn sign_drill_recipe(
     let raw = crate::cli::read_text(recipe_path)?;
     let mut recipe = Recipe::parse(&raw)?;
     let expected_digest = recipe.digest();
-    let (kp, public_key_hex) = crate::vault::load_ed25519_keypair(key_path)?;
+    let owner_key = crate::vault::load_owner_keypair(key_path)?;
+    let alg = owner_key.algorithm();
+    let key_id = owner_key.key_id().to_owned();
+    let public_key_hex = owner_key.primary_public_key_hex().to_owned();
+    let secondary_public_key_hex = owner_key.secondary_public_key_hex().map(str::to_owned);
     let Some(drill) = recipe.recorded_drill.as_mut() else {
         return Err(Error::new(
             "missing_drill_record",
@@ -593,19 +750,93 @@ pub fn sign_drill_recipe(
             "recorded drill recipe_digest does not match this recipe",
         ));
     }
-    let Some(obs) = drill.observation.as_mut() else {
+    let Some(existing_obs) = drill.observation.clone() else {
         return Err(Error::new(
             "missing_evidence_digest",
             "signing requires a version 2 drill observation",
         ));
     };
-    obs.signer_public_key_hex = None;
-    obs.signature_hex = None;
-    let msg = drill.signature_message()?;
-    let sig_hex = crate::integrity::hex(kp.sign(&msg).as_ref());
+    let mut priors = existing_obs.prior_signatures.clone().unwrap_or_default();
+    if let (Some(prev_pk), Some(prev_sig)) = (
+        existing_obs.signer_public_key_hex.as_deref(),
+        existing_obs.signature_hex.as_deref(),
+    ) {
+        let prev_alg = match existing_obs.signature_algorithm.as_deref() {
+            Some(raw_alg) => crate::vault::SignatureAlgorithm::parse(raw_alg)?,
+            None => crate::vault::SignatureAlgorithm::Ed25519,
+        };
+        let prev_pk_bytes = crate::vault::decode_hex(prev_pk, prev_alg.primary_pk_bytes())?;
+        let prev_sec_pk_bytes = match (prev_alg, existing_obs.secondary_public_key_hex.as_deref()) {
+            (crate::vault::SignatureAlgorithm::HybridEd25519MlDsa65, Some(raw_sec)) => {
+                Some(crate::vault::decode_hex(raw_sec, 1952)?)
+            }
+            _ => None,
+        };
+        let prev_key_id = existing_obs.signer_key_id.clone().unwrap_or_else(|| {
+            crate::vault::compute_key_id(prev_alg, &prev_pk_bytes, prev_sec_pk_bytes.as_deref())
+        });
+        let prev_msg =
+            if existing_obs.signature_algorithm.is_none() && existing_obs.signer_key_id.is_none() {
+                drill.signature_message()?
+            } else {
+                drill.signature_message_v2(prev_alg, &prev_key_id)?
+            };
+        crate::vault::verify_owner_signature(
+            prev_alg,
+            prev_pk,
+            existing_obs.secondary_public_key_hex.as_deref(),
+            &prev_msg,
+            prev_sig,
+            existing_obs.secondary_signature_hex.as_deref(),
+        )?;
+        if priors.len() >= 16 {
+            return Err(Error::new(
+                "signature_invalid",
+                "prior_signatures reached maximum of 16 entries",
+            ));
+        }
+        priors.push(PriorDrillSignature {
+            algorithm: prev_alg.as_str().to_owned(),
+            key_id: prev_key_id,
+            public_key_hex: prev_pk.to_ascii_lowercase(),
+            signature_hex: prev_sig.to_ascii_lowercase(),
+            secondary_public_key_hex: existing_obs
+                .secondary_public_key_hex
+                .as_deref()
+                .map(str::to_ascii_lowercase),
+            secondary_signature_hex: existing_obs
+                .secondary_signature_hex
+                .as_deref()
+                .map(str::to_ascii_lowercase),
+        });
+    }
+    let prior_signature_count = priors.len();
     if let Some(obs) = drill.observation.as_mut() {
+        obs.signer_public_key_hex = None;
+        obs.signature_hex = None;
+        obs.signature_algorithm = None;
+        obs.signer_key_id = None;
+        obs.secondary_public_key_hex = None;
+        obs.secondary_signature_hex = None;
+        obs.prior_signatures = (!priors.is_empty()).then_some(priors);
+    }
+    let use_legacy_v1 =
+        alg == crate::vault::SignatureAlgorithm::Ed25519 && prior_signature_count == 0;
+    let msg = if use_legacy_v1 {
+        drill.signature_message()?
+    } else {
+        drill.signature_message_v2(alg, &key_id)?
+    };
+    let (sig_hex, secondary_signature_hex) = owner_key.sign_message(&msg)?;
+    if let Some(obs) = drill.observation.as_mut() {
+        if !use_legacy_v1 {
+            obs.signature_algorithm = Some(alg.as_str().to_owned());
+            obs.signer_key_id = Some(key_id.clone());
+        }
         obs.signer_public_key_hex = Some(public_key_hex.clone());
         obs.signature_hex = Some(sig_hex);
+        obs.secondary_public_key_hex = secondary_public_key_hex;
+        obs.secondary_signature_hex = secondary_signature_hex;
     }
     let mut json = serde_json::to_vec_pretty(&recipe)
         .map_err(|e| Error::new("output_failed", e.to_string()))?;
@@ -621,6 +852,9 @@ pub fn sign_drill_recipe(
     Ok(DrillSignReport {
         schema_version: 1,
         status: "signed",
+        algorithm: alg.as_str(),
+        key_id,
+        prior_signature_count,
         recipe_digest: recipe.digest(),
         output_path: output_path.to_path_buf(),
         public_key_hex,
@@ -642,7 +876,8 @@ pub fn preflight(
 }
 
 /// Inspect offline readiness, optionally requiring the recorded drill signature
-/// to match a pinned 64-hex Ed25519 owner public key.
+/// to match a pinned 64-hex Ed25519 owner public key or key_id.
+#[cfg(test)]
 pub fn preflight_pinned(
     recipe: &Recipe,
     path: &Path,
@@ -651,9 +886,36 @@ pub fn preflight_pinned(
     evidence_path: Option<&Path>,
     expected_public_key: Option<&str>,
 ) -> Result<Report> {
+    preflight_with_policy(
+        recipe,
+        path,
+        runtime_root,
+        full_hash,
+        evidence_path,
+        expected_public_key,
+        crate::vault::SignaturePolicy::AllowLegacy,
+        None,
+    )
+}
+
+/// Inspect offline readiness under an explicit signature policy and optional trust anchor set.
+#[allow(clippy::too_many_arguments)]
+pub fn preflight_with_policy(
+    recipe: &Recipe,
+    path: &Path,
+    runtime_root: Option<&Path>,
+    full_hash: bool,
+    evidence_path: Option<&Path>,
+    expected_public_key: Option<&str>,
+    signature_policy: crate::vault::SignaturePolicy,
+    trust_anchor_path: Option<&Path>,
+) -> Result<Report> {
     if let Some(pk) = expected_public_key {
         validate_hex(pk, 64)?;
     }
+    let trust_anchor = trust_anchor_path
+        .map(crate::vault::load_trust_anchor)
+        .transpose()?;
     recipe.check_profile()?;
     if runtime_root.is_some() && recipe.runtime.artifact.retention != Retention::Retained {
         return Err(Error::new(
@@ -816,6 +1078,12 @@ pub fn preflight_pinned(
                 .is_some_and(|exp| observed_template_sha256.as_deref() != Some(exp));
             runtime_drift || template_drift
         });
+    let mut drill_signature_algorithm: Option<String> = None;
+    let mut drill_post_quantum_verified: Option<bool> = None;
+    let mut drill_historical_signatures: Option<usize> = None;
+    let require_sig = expected_public_key.is_some()
+        || trust_anchor.is_some()
+        || signature_policy != crate::vault::SignaturePolicy::AllowLegacy;
     let drill_signature = recipe.recorded_drill.as_ref().and_then(|d| {
         let obs = d.observation.as_ref();
         let (pk, sig) = match obs.and_then(|o| {
@@ -826,32 +1094,105 @@ pub fn preflight_pinned(
         }) {
             Some(pair) => pair,
             None => {
-                return expected_public_key.map(|_| "missing");
+                return require_sig.then_some("missing");
             }
         };
+        let obs = obs.expect("observation present when signature present");
+        let alg = match obs.signature_algorithm.as_deref() {
+            Some(raw) => match crate::vault::SignatureAlgorithm::parse(raw) {
+                Ok(a) => a,
+                Err(_) => return Some("invalid"),
+            },
+            None => crate::vault::SignatureAlgorithm::Ed25519,
+        };
+        drill_signature_algorithm = Some(alg.as_str().to_owned());
+        drill_historical_signatures = obs.prior_signatures.as_ref().map(Vec::len);
+        let Ok(pk_bytes) = crate::vault::decode_hex(pk, alg.primary_pk_bytes()) else {
+            return Some("invalid");
+        };
+        let sec_pk_bytes = match (alg, obs.secondary_public_key_hex.as_deref()) {
+            (crate::vault::SignatureAlgorithm::HybridEd25519MlDsa65, Some(raw_sec)) => {
+                match crate::vault::decode_hex(raw_sec, 1952) {
+                    Ok(b) => Some(b),
+                    Err(_) => return Some("invalid"),
+                }
+            }
+            (crate::vault::SignatureAlgorithm::HybridEd25519MlDsa65, None) => {
+                return Some("invalid");
+            }
+            _ => None,
+        };
+        let computed_key_id = crate::vault::compute_key_id(alg, &pk_bytes, sec_pk_bytes.as_deref());
+        if let Some(recorded_id) = obs.signer_key_id.as_deref()
+            && !recorded_id.eq_ignore_ascii_case(&computed_key_id)
+        {
+            return Some("invalid");
+        }
         if let Some(expected) = expected_public_key
             && !pk.eq_ignore_ascii_case(expected)
+            && !computed_key_id.eq_ignore_ascii_case(expected)
         {
             return Some("key_mismatch");
         }
-        let ok = d
-            .signature_message()
-            .ok()
-            .is_some_and(|msg| crate::vault::verify_ed25519(pk, &msg, sig).is_ok());
-        Some(if ok { "verified" } else { "invalid" })
+        let now_unix = crate::vault::watch_unix_now().unwrap_or(obs.observed_at_unix);
+        if let Err(err) = crate::vault::evaluate_policy_and_anchor(
+            alg,
+            &computed_key_id,
+            pk,
+            obs.secondary_public_key_hex.as_deref(),
+            obs.observed_at_unix,
+            now_unix,
+            signature_policy,
+            trust_anchor.as_ref(),
+        ) {
+            return Some(match err.code {
+                "signature_key_revoked" => "key_revoked",
+                "signature_key_mismatch" => "key_mismatch",
+                _ => "policy_rejected",
+            });
+        }
+        let msg = if obs.signature_algorithm.is_none() && obs.signer_key_id.is_none() {
+            d.signature_message()
+        } else {
+            d.signature_message_v2(alg, &computed_key_id)
+        };
+        let ok = msg.ok().is_some_and(|m| {
+            crate::vault::verify_owner_signature(
+                alg,
+                pk,
+                obs.secondary_public_key_hex.as_deref(),
+                &m,
+                sig,
+                obs.secondary_signature_hex.as_deref(),
+            )
+            .is_ok()
+        });
+        if ok {
+            drill_post_quantum_verified = Some(alg.is_post_quantum());
+            Some("verified")
+        } else {
+            drill_post_quantum_verified = Some(false);
+            Some("invalid")
+        }
     });
     let next = if evidence_log.as_ref().is_some_and(|log| !log.matched()) {
         offline_readiness = "stale";
         "locate the original log matching the recorded drill SHA-256".into()
     } else if drill_signature == Some("missing") {
         offline_readiness = "stale";
-        "recorded drill is missing an Ed25519 signature required by --public-key".into()
+        "recorded drill is missing an owner signature required by policy or --public-key".into()
     } else if drill_signature == Some("key_mismatch") {
         offline_readiness = "stale";
-        "recorded drill signer public key does not match --public-key".into()
+        "recorded drill signer public key or key_id does not match policy or --public-key".into()
+    } else if drill_signature == Some("key_revoked") {
+        offline_readiness = "stale";
+        "recorded drill signer key is revoked in the trust anchor set".into()
+    } else if drill_signature == Some("policy_rejected") {
+        offline_readiness = "stale";
+        "recorded drill signature algorithm or expiry does not satisfy signature policy".into()
     } else if drill_signature == Some("invalid") {
         offline_readiness = "stale";
-        "recorded drill Ed25519 signature did not verify".into()
+        "recorded drill signature did not verify".into()
     } else if drill_binding_drift {
         offline_readiness = "stale";
         "recorded drill runtime or template digest no longer matches the retained files".into()
@@ -895,6 +1236,9 @@ pub fn preflight_pinned(
         unverified_bytes,
         recorded_drill: recipe.recorded_drill.clone(),
         drill_signature,
+        drill_signature_algorithm,
+        drill_post_quantum_verified,
+        drill_historical_signatures,
         evidence_log,
         offline_readiness,
         capabilities,
@@ -1847,8 +2191,13 @@ mod tests {
             evidence_sha256: sha(b"fixture log"),
             runtime_sha256: None,
             template_sha256: None,
+            signature_algorithm: None,
+            signer_key_id: None,
             signer_public_key_hex: None,
             signature_hex: None,
+            secondary_public_key_hex: None,
+            secondary_signature_hex: None,
+            prior_signatures: None,
         });
         recipe.recorded_drill = Some(drill.clone());
         let recipe = Recipe::parse(&serde_json::to_string(&recipe).unwrap()).unwrap();
@@ -1967,8 +2316,13 @@ mod tests {
             evidence_sha256: sha(b"log"),
             runtime_sha256: None,
             template_sha256: None,
+            signature_algorithm: None,
+            signer_key_id: None,
             signer_public_key_hex: None,
             signature_hex: None,
+            secondary_public_key_hex: None,
+            secondary_signature_hex: None,
+            prior_signatures: None,
         };
         observation.validate().unwrap();
         observation.outbound_attempts = OutboundAttempts::Observed(Vec::new());
@@ -3012,8 +3366,13 @@ mod tests {
                     evidence_sha256: sha(b"log"),
                     runtime_sha256: obs_rt,
                     template_sha256: obs_tpl,
+                    signature_algorithm: None,
+                    signer_key_id: None,
                     signer_public_key_hex: None,
                     signature_hex: None,
+                    secondary_public_key_hex: None,
+                    secondary_signature_hex: None,
+                    prior_signatures: None,
                 }),
             });
             r.validate().unwrap();
@@ -3079,8 +3438,13 @@ mod tests {
             evidence_sha256: sha(b"log"),
             runtime_sha256: None,
             template_sha256: None,
+            signature_algorithm: None,
+            signer_key_id: None,
             signer_public_key_hex: None,
             signature_hex: None,
+            secondary_public_key_hex: None,
+            secondary_signature_hex: None,
+            prior_signatures: None,
         });
         recipe.recorded_drill = Some(drill);
         let root = fs::canonicalize(&dir).unwrap();
@@ -3170,8 +3534,13 @@ mod tests {
             evidence_sha256: sha(b"log"),
             runtime_sha256: None,
             template_sha256: Some(tpl_sha),
+            signature_algorithm: None,
+            signer_key_id: None,
             signer_public_key_hex: None,
             signature_hex: None,
+            secondary_public_key_hex: None,
+            secondary_signature_hex: None,
+            prior_signatures: None,
         });
         assert_eq!(
             preflight(&tpl_recipe, &root).unwrap().offline_readiness,
@@ -3285,5 +3654,165 @@ mod tests {
             .unwrap()
             .task = " ".into();
         assert_eq!(obs_blank.validate().unwrap_err().code, "invalid_recipe");
+    }
+
+    #[test]
+    fn pq_and_hybrid_drill_receipts_renewal_and_trust_anchor_policy() {
+        let (_temp, dir, mut recipe) = prepared_runtime();
+        let mut drill = matching_drill(&recipe, DrillResult::TaskPassed);
+        drill.schema_version = 2;
+        drill.observation = Some(DrillObservation {
+            observed_at_unix: 100,
+            runtime_source: "retained".into(),
+            runtime_license: "MIT".into(),
+            task: "prompt".into(),
+            isolation: Isolation::NoInterface,
+            outbound_attempts: OutboundAttempts::NoneObserved,
+            evidence_sha256: sha(b"log"),
+            runtime_sha256: None,
+            template_sha256: None,
+            signature_algorithm: None,
+            signer_key_id: None,
+            signer_public_key_hex: None,
+            signature_hex: None,
+            secondary_public_key_hex: None,
+            secondary_signature_hex: None,
+            prior_signatures: None,
+        });
+        recipe.recorded_drill = Some(drill);
+        let root = fs::canonicalize(&dir).unwrap();
+        let recipe_path = root.join("recipe.json");
+        fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
+
+        let ed_key = root.join("ed.key");
+        let pq_key = root.join("pq.key");
+        let hyb_key = root.join("hyb.key");
+        crate::vault::keygen(&ed_key).unwrap();
+        let pq_gen =
+            crate::vault::keygen_with_algorithm(&pq_key, crate::vault::SignatureAlgorithm::MlDsa65)
+                .unwrap();
+        let hyb_gen = crate::vault::keygen_with_algorithm(
+            &hyb_key,
+            crate::vault::SignatureAlgorithm::HybridEd25519MlDsa65,
+        )
+        .unwrap();
+
+        // Sign legacy Ed25519 v1 first, verify rejected under PqRequired.
+        let ed_signed_path = root.join("ed-signed.json");
+        sign_drill_recipe(&recipe_path, &ed_key, &ed_signed_path).unwrap();
+        let ed_signed = Recipe::parse(&fs::read_to_string(&ed_signed_path).unwrap()).unwrap();
+        let rej = preflight_with_policy(
+            &ed_signed,
+            &root,
+            None,
+            false,
+            None,
+            None,
+            crate::vault::SignaturePolicy::PqRequired,
+            None,
+        )
+        .unwrap();
+        assert_eq!(rej.drill_signature, Some("policy_rejected"));
+        assert_eq!(rej.offline_readiness, "stale");
+
+        // Renew legacy Ed25519 receipt into hybrid v2 preserving prior_signatures.
+        let hyb_signed_path = root.join("hyb-signed.json");
+        let hyb_rep = sign_drill_recipe(&ed_signed_path, &hyb_key, &hyb_signed_path).unwrap();
+        assert_eq!(hyb_rep.algorithm, "hybrid-ed25519-ml-dsa-65");
+        assert_eq!(hyb_rep.prior_signature_count, 1);
+        assert!(crate::present::render_drill_sign(&hyb_rep, 80).contains("prior sigs"));
+
+        let hyb_signed = Recipe::parse(&fs::read_to_string(&hyb_signed_path).unwrap()).unwrap();
+        let ok = preflight_with_policy(
+            &hyb_signed,
+            &root,
+            None,
+            false,
+            None,
+            Some(&hyb_gen.key_id),
+            crate::vault::SignaturePolicy::HybridRequired,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ok.drill_signature, Some("verified"));
+        assert_eq!(ok.drill_post_quantum_verified, Some(true));
+        assert_eq!(ok.drill_historical_signatures, Some(1));
+        assert_eq!(ok.offline_readiness, "task_passed");
+        assert!(crate::present::render_readiness(&ok, false, 120).contains("post-quantum"));
+
+        // Stripping prior_signatures invalidates the v2 signature.
+        let mut stripped_prior = hyb_signed.clone();
+        stripped_prior
+            .recorded_drill
+            .as_mut()
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap()
+            .prior_signatures = None;
+        let bad_hist = preflight(&stripped_prior, &root).unwrap();
+        assert_eq!(bad_hist.drill_signature, Some("invalid"));
+        assert_eq!(bad_hist.offline_readiness, "stale");
+
+        // ML-DSA-65 standalone receipt verifies under PqRequired and fails when revoked in anchor.
+        let pq_signed_path = root.join("pq-signed.json");
+        sign_drill_recipe(&recipe_path, &pq_key, &pq_signed_path).unwrap();
+        let pq_signed = Recipe::parse(&fs::read_to_string(&pq_signed_path).unwrap()).unwrap();
+        let anchor_path = root.join("revoked-pq-anchor.json");
+        fs::write(
+            &anchor_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "keys": [{
+                    "key_id": pq_gen.key_id,
+                    "algorithm": "ml-dsa-65",
+                    "public_key_hex": pq_gen.public_key_hex,
+                    "status": "revoked"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let revoked = preflight_with_policy(
+            &pq_signed,
+            &root,
+            None,
+            false,
+            None,
+            None,
+            crate::vault::SignaturePolicy::PqRequired,
+            Some(&anchor_path),
+        )
+        .unwrap();
+        assert_eq!(revoked.drill_signature, Some("key_revoked"));
+        assert_eq!(revoked.offline_readiness, "stale");
+
+        // Stripping hybrid secondary field fails recipe validation.
+        let mut stripped_hyb = hyb_signed;
+        stripped_hyb
+            .recorded_drill
+            .as_mut()
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap()
+            .secondary_signature_hex = None;
+        assert_eq!(stripped_hyb.validate().unwrap_err().code, "invalid_recipe");
+
+        // Unsigned receipt under PqRequired reports missing -> stale.
+        let unsigned = Recipe::parse(&fs::read_to_string(&recipe_path).unwrap()).unwrap();
+        let missing = preflight_with_policy(
+            &unsigned,
+            &root,
+            None,
+            false,
+            None,
+            None,
+            crate::vault::SignaturePolicy::PqRequired,
+            None,
+        )
+        .unwrap();
+        assert_eq!(missing.drill_signature, Some("missing"));
+        assert_eq!(missing.offline_readiness, "stale");
     }
 }

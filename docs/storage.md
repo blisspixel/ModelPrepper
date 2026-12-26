@@ -164,7 +164,7 @@ ModelPrepper keeps no telemetry, remote account state, or hidden background log 
 - **Catalog and lock:** `catalog.sqlite3` (plus SQLite `-wal`/`-shm` sidecars while open) and `writer.lock` inside `catalog_path`. Holds reviews, grants, custody rows, replica records, alerts, protection pins, and `verification_history`.
 - **Staging:** `transfer.stage_path` (or `modelprepper-stage` beside the default volume). Holds partial ranged files and checkpoint journals while transfers are unfinished.
 - **Volumes:** `.modelprepper-volume.json` and preserved bundle folders under each configured volume path, plus optional `.modelprepper-parity.bin`, `.modelprepper-bundle.sig.json`, and `.modelprepper-protected.json` sidecars.
-- **Optional backups and keys:** any path passed to `catalog-backup --output` or `sign keygen --output`. Keep private Ed25519 signing keys off shared machines and encrypt catalog snapshots with `--encrypt` when storing them on removable media.
+- **Optional backups and keys:** any path passed to `catalog-backup --output` or `sign keygen --output`. Keep private signing keys (Ed25519, ML-DSA-65, or hybrid; see [post-quantum signing](post-quantum-signing.md)) off shared machines and encrypt catalog snapshots with `--encrypt` when storing them on removable media.
 
 For device-seizure protection, store `catalog_path`, staging, and vault volumes on operating-system full-disk encryption (for example LUKS/dm-crypt on Linux, FileVault on macOS, or BitLocker on Windows). ModelPrepper does not manage or read disk-encryption keys.
 

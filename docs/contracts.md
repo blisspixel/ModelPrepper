@@ -257,6 +257,10 @@ Metadata responses and individual configuration files are limited to 2 MiB. A sh
 
 Resolution returns mode=resolved_inventory and transfer_authorized=false. Output JSON is an inspection result, not a persisted approval or trusted transfer plan. Feeding its inventory into the local preview retains local_inventory_untrusted.
 
+## Owner signatures and post-quantum profiles
+
+Owner signing for sealed bundle manifests and readiness drill receipts supports `ed25519` (legacy v1/v2 compatible), `ml-dsa-65` (FIPS 204), and `hybrid-ed25519-ml-dsa-65` (schema-2 keys, v3 bundle sidecars, v2 drill signatures) via `aws-lc-rs 1.20.0` (non-FIPS build). See [post-quantum signing](post-quantum-signing.md) for canonical domains, monotonic verification policies (`allow-legacy`, `pq-required`, `hybrid-required`), trust-anchor revocation and classical deprecation checks, and non-destructive signature renewal (`sign bundle --renew`, `sign drill`). Signatures never replace custody hashes, verify licenses, or authorize transfers.
+
 ## Implemented vault foundation
 
 A bare first launch selects `setup` only if stdin, stdout and stderr are terminals and the default configuration path is missing. It does not open an existing catalog. `setup` reports `setup_preview` without writes. `--budget` and `--yes` together create a new config and initialize the selected folder, returning `vault_created`. Explicit relative paths resolve from the working directory. The saved paths are absolute. An existing config, linked path, overlapping location or nonempty root is refused. A saved config survives an interrupted initialization. This path never approves a transfer. `workspace_bytes` stays null.
