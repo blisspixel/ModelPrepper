@@ -78,6 +78,16 @@ pub struct RunnerHandoff {
     pub transfer_authorized: bool,
 }
 
+fn reject_control_chars(path: &str) -> Result<()> {
+    if path.chars().any(char::is_control) {
+        return Err(Error::new(
+            "unsafe_path",
+            "path contains control characters",
+        ));
+    }
+    Ok(())
+}
+
 fn posix_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('\'');
@@ -118,6 +128,10 @@ pub fn handoff(config: &Config, plan_id: &str, target: RunnerTarget) -> Result<R
 
     let (gguf_paths, has_gguf, has_safetensors) = pick_weights(&bundle_dir, &file_paths);
     let bundle_str = bundle_dir.display().to_string();
+    reject_control_chars(&bundle_str)?;
+    for p in &gguf_paths {
+        reject_control_chars(p)?;
+    }
     let quoted_dir = posix_quote(&bundle_str);
     let first_gguf = gguf_paths
         .first()
@@ -145,23 +159,17 @@ pub fn handoff(config: &Config, plan_id: &str, target: RunnerTarget) -> Result<R
             warnings.push("llama.cpp reads the model file in place without moving it; prefer exporting a read-only view if you want isolation from custody.".into());
         }
         RunnerTarget::Ollama => {
-            if has_gguf {
+            let from_target = if has_gguf {
                 if gguf_paths.len() > 1 {
-                    let pattern = format!("{bundle_str}/*.gguf");
-                    commands.push(format!(
-                        "printf 'FROM %s\\n' {} > /tmp/Modelfile && ollama create local-model -f /tmp/Modelfile",
-                        posix_quote(&pattern)
-                    ));
-                } else {
-                    commands.push(format!(
-                        "printf 'FROM %s\\n' {quoted_gguf} > /tmp/Modelfile && ollama create local-model -f /tmp/Modelfile"
-                    ));
+                    warnings.push("Multiple GGUF weight shards were found; verify Ollama handles this split-GGUF layout or export a read-only view before importing.".into());
                 }
+                quoted_gguf.as_str()
             } else {
-                commands.push(format!(
-                    "printf 'FROM %s\\n' {quoted_dir} > /tmp/Modelfile && ollama create local-model -f /tmp/Modelfile"
-                ));
-            }
+                quoted_dir.as_str()
+            };
+            commands.push(format!(
+                "MOD=$(mktemp) && printf 'FROM %s\\n' {from_target} > \"$MOD\" && ollama create local-model -f \"$MOD\" && rm -f \"$MOD\""
+            ));
             warnings.push("Ollama copies bytes into its own blob store, duplicating disk usage; keep the sealed vault copy intact.".into());
         }
         RunnerTarget::LmStudio => {
@@ -281,6 +289,8 @@ mod tests {
         assert!(lm.warnings.iter().any(|w| w.contains("MOVES")));
 
         let ollama = handoff(&config, &gguf.plan_id, RunnerTarget::Ollama).unwrap();
+        assert!(ollama.commands[0].contains("MOD=$(mktemp)"));
+        assert!(!ollama.commands[0].contains("/tmp/Modelfile"));
         assert!(ollama.warnings.iter().any(|w| w.contains("blob store")));
 
         let jan = handoff(&config, &gguf.plan_id, RunnerTarget::Jan).unwrap();
@@ -318,7 +328,7 @@ mod tests {
             handoff(&config, &st.plan_id, RunnerTarget::Ollama)
                 .unwrap()
                 .commands[0]
-                .contains("FROM %s\\n' '")
+                .contains("MOD=$(mktemp) && printf 'FROM %s\\n' '")
         );
         assert!(
             handoff(&config, &st.plan_id, RunnerTarget::LmStudio)
@@ -336,9 +346,9 @@ mod tests {
         );
 
         let src_multi = root.join("src-multi");
-        fs::create_dir_all(&src_multi).unwrap();
-        fs::write(src_multi.join("part-00001-of-00002.gguf"), b"g1").unwrap();
-        fs::write(src_multi.join("part-00002-of-00002.gguf"), b"g2").unwrap();
+        fs::create_dir_all(src_multi.join("Q4_K_M")).unwrap();
+        fs::write(src_multi.join("Q4_K_M/part-00001-of-00002.gguf"), b"g1").unwrap();
+        fs::write(src_multi.join("Q4_K_M/part-00002-of-00002.gguf"), b"g2").unwrap();
         fs::write(src_multi.join("mmproj-f16.gguf"), b"mm").unwrap();
         let multi = crate::vault::import_baseline(
             &config,
@@ -349,10 +359,28 @@ mod tests {
         )
         .unwrap();
         let ollama_multi = handoff(&config, &multi.plan_id, RunnerTarget::Ollama).unwrap();
-        assert!(ollama_multi.commands[0].contains("/*.gguf"));
+        assert!(ollama_multi.commands[0].contains("MOD=$(mktemp)"));
+        let expected_shard = Path::new("Q4_K_M")
+            .join("part-00001-of-00002.gguf")
+            .display()
+            .to_string();
+        assert!(ollama_multi.commands[0].contains(&expected_shard));
+        assert!(!ollama_multi.commands[0].contains("/*.gguf"));
+        assert!(!ollama_multi.commands[0].contains("/tmp/Modelfile"));
+        assert!(
+            ollama_multi
+                .warnings
+                .iter()
+                .any(|w| w.contains("split-GGUF"))
+        );
         assert_eq!(ollama_multi.weight_paths.len(), 2);
 
         assert_eq!(posix_quote("it's/ok"), "'it'\\''s/ok'");
+        assert_eq!(
+            reject_control_chars("/tmp/bad\npath").unwrap_err().code,
+            "unsafe_path"
+        );
+        reject_control_chars("/tmp/good-path").unwrap();
 
         assert_eq!(
             handoff(&config, &"0".repeat(64), RunnerTarget::LlamaCpp)

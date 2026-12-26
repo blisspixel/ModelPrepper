@@ -42,6 +42,8 @@ fn native_cli_reports_version_help_and_argument_failures() {
         assert!(output.status.success());
         assert!(!output.stdout.is_empty());
     }
+    let dir = TempDir::new().unwrap();
+    let missing_config = dir.path().join("missing-config.toml");
     for args in [
         vec![],
         vec!["pull"],
@@ -57,7 +59,12 @@ fn native_cli_reports_version_help_and_argument_failures() {
             "-1",
         ],
     ] {
-        assert!(!binary(&args).status.success());
+        let output = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+            .env("MODELPREPPER_CONFIG", &missing_config)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "expected failure for {args:?}");
     }
 }
 

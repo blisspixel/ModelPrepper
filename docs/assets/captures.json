@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-26T04:44:45+00:00",
+  "captured_at": "2026-12-26T11:10:06+00:00",
   "platform": "Linux",
-  "version": "modelprepper 0.26.0",
-  "source_digest": "dd06bf2b447898d825f880dec0330f2bb6da6f94b06ea01985874aee73513f15",
+  "version": "modelprepper 0.27.0",
+  "source_digest": "1ee698ca487dd030e92832028c4794573c14ae8f7aae7c841db6d53a1f190c48",
   "captures": [
     {
       "command": "modelprepper --help",
@@ -16,22 +16,22 @@
       "command": "modelprepper setup --root vault --config config.toml --reserve 1GB --budget 1GB",
       "output": "cli-setup.txt",
       "image": "cli-setup.png",
-      "output_sha256": "e74f5f90fc96aa454e3b36991ee76714a1a3c77a45a6fb386db475280e478a7d",
-      "image_sha256": "3a1a60242a585327c4ce81078d9896b0ec9da7004d55c3659a2f7f22d551a749"
+      "output_sha256": "8af354918c2e52b30bcd63bb5ba82c2e181ebc2dad4ec1495ee89da91e3b4493",
+      "image_sha256": "a07dc71406d0dadae352d781d2917645843990104de02b3df033b11850aac198"
     },
     {
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "04d080d94371620b43c63319ccbadfe230faf701134d4faccbd27df64aa4dd73",
-      "image_sha256": "458a3e0bc190d98310843e6ffeae32f1e1f92681994bbe9b529cd824c8f2215c"
+      "output_sha256": "0753cdd8fb7e1fc7e04ea47d55f3c98c690b13837e9cb3ef32a1268df93c5af7",
+      "image_sha256": "506dae033dbffd132050c12d79cf360ea888a90146c69a7327c93fd9e80af9c2"
     },
     {
       "command": "modelprepper add Qwen/Qwen2.5-0.5B-Instruct --config config.toml",
       "output": "cli-add.txt",
       "image": "cli-add.png",
-      "output_sha256": "b43bdd4b07e771d2c9f79763dbe9183caaae40b133c5ebfb66dbe5352fe0d556",
-      "image_sha256": "53b4d4aa6509111af15696c4edc56f564474cadec0cae6a94b4902289166894f"
+      "output_sha256": "b52facd7a141b19a49b07df72ecf2696fbe5d7c6bb85abe0b11dc71de12b32e4",
+      "image_sha256": "9a3db63fdbe08fc683ec909e3f7b05d141367d5db80f6aeb04a7e4b7b8db1866"
     }
   ]
 }

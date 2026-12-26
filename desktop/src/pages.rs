@@ -892,6 +892,25 @@ pub(super) fn library(
                                         });
                                     }
                                 }
+                                if kind == "Preserved" && !tools {
+                                    let run_btn = ui.button("Run offline").on_hover_text(format!(
+                                        "Generate read-only runner commands for {}",
+                                        copy.repo_id
+                                    ));
+                                    run_btn.widget_info(|| {
+                                        WidgetInfo::labeled(
+                                            Role::Button,
+                                            ui.is_enabled(),
+                                            format!("Run offline: {}", copy.repo_id),
+                                        )
+                                    });
+                                    if run_btn.clicked() {
+                                        *submit = Some(Job::RunnerHandoff {
+                                            plan: copy.plan_id.clone(),
+                                            target: modelprepper::runner::RunnerTarget::LlamaCpp,
+                                        });
+                                    }
+                                }
                                 if kind == "Preserved" && status.volumes.len() > 1 {
                                     replica::offer(ui, status, copy, submit);
                                 }

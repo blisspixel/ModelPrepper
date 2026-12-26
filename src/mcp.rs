@@ -260,6 +260,7 @@ fn allowed_args(tool_name: &str) -> Option<&'static [&'static str]> {
         | "vault_cluster" | "starter_list" => Some(&[]),
         "vault_tool_links" => Some(&["plan"]),
         "vault_retention_preview" => Some(&["mode", "keep_revisions"]),
+        "vault_runner_handoff" => Some(&["plan", "target"]),
         "tool_guide" => Some(&["topic"]),
         "catalog_languages" => Some(&["lang"]),
         _ => None,
@@ -326,6 +327,31 @@ fn handle_tool_call(config_path: &Path, id: Value, params: Option<&Value>) -> Va
                 Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
             };
             call_vault_retention_preview(config_path, mode, keep_revisions)
+        }
+        "vault_runner_handoff" => {
+            let plan = match optional_string_arg(args, "plan") {
+                Ok(Some(p)) if !p.trim().is_empty() => p,
+                Ok(_) => {
+                    return rpc_error(
+                        id,
+                        ERR_INVALID_PARAMS,
+                        "argument `plan` must be a non-empty string",
+                    );
+                }
+                Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+            };
+            let target = match optional_string_arg(args, "target") {
+                Ok(Some(t)) if !t.trim().is_empty() => t,
+                Ok(_) => {
+                    return rpc_error(
+                        id,
+                        ERR_INVALID_PARAMS,
+                        "argument `target` must be a non-empty string",
+                    );
+                }
+                Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
+            };
+            call_vault_runner_handoff(config_path, plan, target)
         }
         "starter_list" => call_starter_list(config_path),
         "tool_guide" => match optional_string_arg(args, "topic") {
@@ -460,6 +486,12 @@ fn call_vault_retention_preview(
     to_value(crate::vault::retention_preview(&located, policy)?)
 }
 
+fn call_vault_runner_handoff(config_path: &Path, plan: &str, target: &str) -> Result<Value> {
+    let located = load_located(config_path)?;
+    let parsed_target = crate::runner::RunnerTarget::parse(target)?;
+    to_value(crate::runner::handoff(&located, plan, parsed_target)?)
+}
+
 fn call_starter_list(config_path: &Path) -> Result<Value> {
     let located = match std::fs::symlink_metadata(config_path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -573,6 +605,27 @@ pub fn tool_definitions() -> Vec<Value> {
             "annotations": annotations
         }),
         json!({
+            "name": "vault_runner_handoff",
+            "description": "Generate read-only quoted runner hand-off commands and copy/move warnings for one preserved model plan without executing a runner or mutating the vault (same report as `modelprepper runner --json`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "plan": {
+                        "type": "string",
+                        "description": "64-character hex plan ID of the preserved model copy."
+                    },
+                    "target": {
+                        "type": "string",
+                        "enum": ["llama-cpp", "ollama", "lm-studio", "jan", "vllm"],
+                        "description": "Target local runtime runner."
+                    }
+                },
+                "required": ["plan", "target"],
+                "additionalProperties": false
+            },
+            "annotations": annotations
+        }),
+        json!({
             "name": "starter_list",
             "description": "Return the offline dated starter list paired with local hardware memory and disk fit estimates (same report as `modelprepper add --starter --json`).",
             "inputSchema": empty_schema,
@@ -660,17 +713,29 @@ fn redacted_error_message(error: &Error) -> String {
 pub fn print_harness_config(harness: &str, config_path: Option<&Path>) -> Result<Value> {
     let mut args = vec!["mcp".to_owned()];
     if let Some(cfg) = config_path {
+        let cfg_text = cfg.display().to_string();
+        if cfg_text.chars().any(char::is_control) {
+            return Err(Error::new(
+                "unsafe_path",
+                "configuration path contains control characters",
+            ));
+        }
         args.push("--config".to_owned());
-        args.push(cfg.display().to_string());
+        args.push(cfg_text);
     }
     let key = harness.trim().to_ascii_lowercase();
     let quoted_args = args
         .iter()
         .map(|a| {
-            if a.contains(' ') || a.contains('\'') {
-                format!("'{}'", a.replace('\'', "'\\''"))
-            } else {
+            let safe = !a.is_empty()
+                && a.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b'.' | b'_' | b'/' | b'@' | b':' | b'+' | b'-')
+                });
+            if safe {
                 a.clone()
+            } else {
+                format!("'{}'", a.replace('\'', "'\\''"))
             }
         })
         .collect::<Vec<_>>()
@@ -889,7 +954,7 @@ mod tests {
         assert_eq!(lines[1]["result"], json!({}));
 
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 12);
         for tool in tools {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             assert_eq!(tool["annotations"]["destructiveHint"], false);
@@ -1026,6 +1091,79 @@ mod tests {
         .unwrap();
         assert_eq!(langs["result"]["isError"], false);
         assert_eq!(langs["result"]["structuredContent"]["active"]["tag"], "la");
+
+        // vault_runner_handoff matches core runner::handoff and rejects invalid inputs.
+        let src_dir = cfg.parent().unwrap().join("tiny-model");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("model.gguf"), b"tiny-gguf").unwrap();
+        let mut located = load_located(&cfg).unwrap();
+        located.inspect_only = false;
+        let imported = crate::vault::import_baseline(
+            &located,
+            &src_dir,
+            "example/mcp-runner",
+            "0123456789abcdef0123456789abcdef01234567",
+            "primary",
+        )
+        .unwrap();
+        let direct = crate::runner::handoff(
+            &located,
+            &imported.plan_id,
+            crate::runner::RunnerTarget::Ollama,
+        )
+        .unwrap();
+        let via_mcp = handle_line(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "run",
+                "method": "tools/call",
+                "params": {
+                    "name": "vault_runner_handoff",
+                    "arguments": { "plan": imported.plan_id, "target": "ollama" }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(via_mcp["result"]["isError"], false);
+        assert_eq!(
+            via_mcp["result"]["structuredContent"],
+            serde_json::to_value(direct).unwrap()
+        );
+        for bad_runner in [
+            json!({ "name": "vault_runner_handoff", "arguments": {} }),
+            json!({ "name": "vault_runner_handoff", "arguments": { "plan": imported.plan_id } }),
+            json!({ "name": "vault_runner_handoff", "arguments": { "plan": 123, "target": "llama-cpp" } }),
+            json!({ "name": "vault_runner_handoff", "arguments": { "plan": imported.plan_id, "target": 42 } }),
+        ] {
+            let resp = handle_line(
+                &cfg,
+                &json!({"jsonrpc":"2.0","id":"rb","method":"tools/call","params": bad_runner})
+                    .to_string(),
+            )
+            .unwrap();
+            assert_eq!(resp["error"]["code"], ERR_INVALID_PARAMS);
+        }
+        let bad_target = handle_line(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "rt",
+                "method": "tools/call",
+                "params": {
+                    "name": "vault_runner_handoff",
+                    "arguments": { "plan": imported.plan_id, "target": "unknown" }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(bad_target["result"]["isError"], true);
+        assert_eq!(
+            bad_target["result"]["structuredContent"]["error"]["code"],
+            "invalid_usage"
+        );
     }
 
     #[test]
@@ -1270,6 +1408,21 @@ mod tests {
                 .unwrap_err()
                 .code,
             "invalid_usage"
+        );
+        let metachars =
+            print_harness_config("claude", Some(Path::new("/tmp/$HOME/my;vault/config.toml")))
+                .unwrap();
+        assert!(
+            metachars["command"]
+                .as_str()
+                .unwrap()
+                .contains("'/tmp/$HOME/my;vault/config.toml'")
+        );
+        assert_eq!(
+            print_harness_config("claude", Some(Path::new("/tmp/bad\nconfig.toml")))
+                .unwrap_err()
+                .code,
+            "unsafe_path"
         );
     }
 }

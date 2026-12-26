@@ -104,6 +104,20 @@ pub enum Job {
         manifest: PathBuf,
         plan: Option<String>,
     },
+    VerifyLocatorIndex {
+        index: PathBuf,
+        plan: Option<String>,
+    },
+    RunnerHandoff {
+        plan: String,
+        target: modelprepper::runner::RunnerTarget,
+    },
+    VerifySignature {
+        bundle: PathBuf,
+        expected_public_key: Option<String>,
+        policy: vault::SignaturePolicy,
+        trust_anchor: Option<PathBuf>,
+    },
     CheckDesktopUpdate {
         preview: bool,
     },
@@ -141,6 +155,9 @@ pub enum Report {
     Discovery(Box<modelprepper::hub_discovery::DiscoverySnapshot>),
     NewsInbox(Box<modelprepper::news::NewsInboxReport>),
     Locator(Box<modelprepper::locator::LocatorQualificationReport>),
+    LocatorIndex(Box<modelprepper::locator::LocatorIndexReport>),
+    Runner(Box<modelprepper::runner::RunnerHandoff>),
+    SignatureVerified(Box<vault::BundleSignatureVerifyReport>),
     DesktopUpdate(Box<modelprepper::update::UpdateReport>),
 }
 
@@ -833,8 +850,7 @@ fn execute(
         }
         Job::RetentionPreview => {
             let located = load()?.0;
-            let mut policy = vault::RetentionPolicy::default_for(&located);
-            policy.mode = vault::RetentionMode::MakeRoom;
+            let policy = vault::RetentionPolicy::default_for(&located);
             vault::retention_preview(&located, policy)
                 .map(Box::new)
                 .map(Report::Retention)
@@ -869,6 +885,29 @@ fn execute(
                 .map(Box::new)
                 .map(Report::Locator)
         }
+        Job::VerifyLocatorIndex { index, plan } => {
+            modelprepper::locator::qualify_index_file(&index, path, plan.as_deref())
+                .map(Box::new)
+                .map(Report::LocatorIndex)
+        }
+        Job::RunnerHandoff { plan, target } => {
+            modelprepper::runner::handoff(&load()?.0, &plan, target)
+                .map(Box::new)
+                .map(Report::Runner)
+        }
+        Job::VerifySignature {
+            bundle,
+            expected_public_key,
+            policy,
+            trust_anchor,
+        } => vault::verify_bundle_signature_with_options(
+            &bundle,
+            expected_public_key.as_deref(),
+            policy,
+            trust_anchor.as_deref(),
+        )
+        .map(Box::new)
+        .map(Report::SignatureVerified),
         Job::CheckDesktopUpdate { preview } => desktop_update(path, preview, None, None),
         Job::SaveDesktopUpdate {
             preview,

@@ -42,8 +42,8 @@ pub use signing::{
     BUNDLE_SIG_NAME, BUNDLE_SIG_TMP, BundleSignatureReport, BundleSignatureVerifyReport,
     KeygenReport, OmsInspectionReport, SignatureAlgorithm, SignaturePolicy, TrustAnchorKey,
     TrustAnchorSet, inspect_oms_envelope, keygen, keygen_with_algorithm, load_trust_anchor,
-    sign_bundle, sign_bundle_with_options, verify_bundle_signature,
-    verify_bundle_signature_with_options,
+    sign_bundle, sign_bundle_with_options, validate_expected_key_or_id_hex,
+    verify_bundle_signature, verify_bundle_signature_with_options,
 };
 pub(crate) use signing::{
     compute_key_id, decode_hex, evaluate_policy_and_anchor, load_owner_keypair,
