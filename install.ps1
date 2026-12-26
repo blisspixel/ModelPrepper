@@ -6,10 +6,17 @@ param(
     [string]$ArchivePath,
     [string]$Sha256,
     [string]$Sha512,
-    [switch]$NoPath
+    [switch]$NoPath,
+    [string]$VerifyOnlineSource
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$verifySource = $PSBoundParameters.ContainsKey('VerifyOnlineSource')
+if ($verifySource) {
+    if ($VerifyOnlineSource -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Expected a full source commit.' }
+    if ($Version -eq 'latest') { throw 'Online verification requires an explicit version.' }
+    $ghPath = (Get-Command gh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+}
 if ($env:OS -ne 'Windows_NT') { throw 'Use install.sh on Linux or macOS.' }
 $architecture = $env:PROCESSOR_ARCHITECTURE
 if ($env:PROCESSOR_ARCHITEW6432) { $architecture = $env:PROCESSOR_ARCHITEW6432 }
@@ -110,6 +117,7 @@ try {
         }
     }
     if ($Version -cnotmatch '^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$') { throw 'Version must be a release tag such as v0.2.0.' }
+    if ($Version -match '\s') { throw 'Invalid version.' }
     $asset = "modelprepper-$Version-x86_64-pc-windows-msvc.zip"
     $stagedArchive = Join-Path $work $asset
     if (!$ArchivePath) {
@@ -159,6 +167,13 @@ try {
         finally { $hashStream512.Dispose(); $hasher512.Dispose() }
         if ($actualHash512 -cne $Sha512) { throw 'Archive SHA-512 checksum mismatch. Existing installation was retained.' }
     }
+    if ($verifySource) {
+        & $ghPath attestation verify $stagedArchive --hostname github.com `
+            --repo blisspixel/ModelPrepper --deny-self-hosted-runners `
+            --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml `
+            --source-ref "refs/tags/$Version" --source-digest $VerifyOnlineSource
+        if ($LASTEXITCODE -ne 0) { throw 'Release provenance verification failed.' }
+    }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $limit = [int64]134217728
     $zip = [IO.Compression.ZipFile]::OpenRead($stagedArchive)
@@ -189,7 +204,8 @@ try {
         }
     } finally { $zip.Dispose() }
     $actualVersion = & $executable --version
-    if ($LASTEXITCODE -ne 0 -or !($actualVersion -is [string]) -or $actualVersion -cne "modelprepper $($Version.Substring(1))") { throw 'Binary version does not match release tag.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Binary version check failed to run successfully. Check platform and runtime compatibility.' }
+    if (!($actualVersion -is [string]) -or $actualVersion -cne "modelprepper $($Version.Substring(1))") { throw 'Binary version does not match release tag.' }
     $walk = $InstallDir
     while ($walk) {
         $walkItem = Get-Item -Force -LiteralPath $walk -ErrorAction SilentlyContinue

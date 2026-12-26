@@ -78,6 +78,17 @@ impl Case {
         digest512: Option<&str>,
         version: &str,
     ) -> Result<Output> {
+        let mut command = self.install_command(archive, digest, digest512, version);
+        crate::run::capture(&mut command, Duration::from_secs(30))
+    }
+
+    fn install_command(
+        &self,
+        archive: &Path,
+        digest: &str,
+        digest512: Option<&str>,
+        version: &str,
+    ) -> Command {
         let script = crate::root().join(if WINDOWS { "install.ps1" } else { "install.sh" });
         let mut command = if WINDOWS {
             let mut command = Command::new("powershell");
@@ -117,7 +128,7 @@ impl Case {
         for name in ["TMPDIR", "TMP", "TEMP"] {
             command.env(name, &self.root);
         }
-        crate::run::capture(&mut command, Duration::from_secs(30))
+        command
     }
 
     fn install(&self) -> Result<Output> {
@@ -544,6 +555,25 @@ fn checksum_mismatch_retains_previous_binary(case: &Case) -> Result<()> {
 }
 
 fn wrong_version_and_bad_arguments_do_not_install(case: &Case) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let script = format!("#!/bin/sh\necho 'modelprepper {}'\nexit 1\n", case.version);
+        let archive = tar_gz(vec![
+            TarEntry::file("modelprepper", script.as_bytes(), 0o755),
+            TarEntry::file("LICENSE", b"test", 0o644),
+        ])
+        .map_err(io("tar"))?;
+        fs::create_dir(&case.destination).map_err(io("destination"))?;
+        fs::write(&case.executable, b"previous").map_err(io("existing executable"))?;
+        let result = case.install_archive(&archive, "failed-check.tar.gz")?;
+        ensure!(
+            !result.ok() && result.stderr.contains("version check failed"),
+            "{}",
+            result.stderr
+        );
+        ensure!(read(&case.executable)? == b"previous");
+        fs::remove_file(&case.executable).map_err(io("fixture"))?;
+    }
     for version in ["v999.0.0", "bad/version"] {
         ensure!(
             !case
@@ -764,9 +794,69 @@ fn sha512_verification_and_mismatch_rejection(case: &Case) -> Result<()> {
     Ok(())
 }
 
+fn release_provenance_before_install(case: &Case) -> Result<()> {
+    let verifier = case.root.join(if WINDOWS { "gh.cmd" } else { "gh" });
+    let script = if WINDOWS {
+        "@echo off\r\necho %* > \"%MP_RECORD%\"\r\nexit /b %MP_STATUS%\r\n"
+    } else {
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$MP_RECORD\"\nexit \"$MP_STATUS\"\n"
+    };
+    fs::write(&verifier, script).map_err(io("verifier"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&verifier, fs::Permissions::from_mode(0o755)).map_err(io("mode"))?;
+    }
+    let original = std::env::var_os("PATH").ok_or("missing PATH")?;
+    let path = std::env::join_paths(
+        std::iter::once(case.root.clone()).chain(std::env::split_paths(&original)),
+    )
+    .map_err(|e| e.to_string())?;
+    let record = case.root.join("verification");
+    let version = format!("v{}", case.version);
+    let commit = "a".repeat(40);
+    let run = |source: &str, status: &str| {
+        let mut command = case.install_command(&case.archive, &case.digest, None, &version);
+        command
+            .env("PATH", &path)
+            .env("MP_RECORD", &record)
+            .env("MP_STATUS", status)
+            .arg(if WINDOWS {
+                "-VerifyOnlineSource"
+            } else {
+                "--verify-online-source"
+            })
+            .arg(source);
+        crate::run::capture(&mut command, Duration::from_secs(30))
+    };
+    fs::create_dir(&case.destination).map_err(io("destination"))?;
+    fs::write(&case.executable, b"previous").map_err(io("existing executable"))?;
+    ensure!(!run("short", "0")?.ok());
+    ensure!(!record.exists());
+    let denied = run(&commit, "1")?;
+    ensure!(
+        !denied.ok() && denied.stderr.contains("provenance verification failed"),
+        "{}",
+        denied.stderr
+    );
+    ensure!(read(&case.executable)? == b"previous");
+    let args = fs::read_to_string(&record).map_err(io("record"))?;
+    ensure!(args.starts_with("attestation verify "), "{args}");
+    ensure!(args.contains(&format!("modelprepper-{version}-")), "{args}");
+    ensure!(args.trim().ends_with(&format!("--hostname github.com --repo blisspixel/ModelPrepper --deny-self-hosted-runners --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml --source-ref refs/tags/{version} --source-digest {commit}")), "{args}");
+    let accepted = run(&commit, "0")?;
+    ensure!(accepted.ok(), "{}", accepted.stderr);
+    ensure!(read(&case.executable)? == read(&case.binary)?);
+    Ok(())
+}
+
 type Test = fn(&Case) -> Result<()>;
 
-const TESTS: [(&str, Test); 14] = [
+const TESTS: [(&str, Test); 15] = [
+    (
+        "release_provenance_before_install",
+        release_provenance_before_install,
+    ),
     (
         "installed_cli_adds_a_disk_to_an_initialized_vault",
         installed_cli_adds_a_disk_to_an_initialized_vault,

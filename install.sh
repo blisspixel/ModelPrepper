@@ -8,24 +8,35 @@ install_dir="${HOME:?HOME is required}/.local/bin"
 archive=
 checksum=
 checksum512=
+source_commit=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --version|--install-dir|--archive|--sha256|--sha512)
+        --version|--install-dir|--archive|--sha256|--sha512|--verify-online-source)
             [ "$#" -ge 2 ] || fail "$1 requires a value"
             case "$1" in
                 --version) version=$2 ;; --install-dir) install_dir=$2 ;;
                 --archive) archive=$2 ;; --sha256) checksum=$2 ;;
                 --sha512) checksum512=$2 ;;
+                --verify-online-source)
+                    [ -z "$source_commit" ] || fail 'duplicate source commit'
+                    case "$2" in *[!0123456789abcdef]*) fail 'invalid source commit' ;; esac
+                    [ "${#2}" -eq 40 ] || fail 'expected a full source commit'
+                    source_commit=$2 ;;
             esac
             shift 2 ;;
         --help)
             printf '%s\n' 'Usage: sh install.sh [--version v0.1.0] [--install-dir DIR]' \
+                'Online provenance: add --verify-online-source COMMIT with an explicit --version (requires gh)' \
                 'Offline: sh install.sh --version v0.1.0 --archive FILE --sha256 HEX [--sha512 HEX]' \
                 'Installs a native binary only. No vault, models, or schedule are created.'
             exit 0 ;;
         *) fail "unknown option: $1" ;;
     esac
 done
+if [ -n "$source_commit" ]; then
+    [ "$version" != latest ] || fail 'online verification requires an explicit version'
+    command -v gh >/dev/null 2>&1 || fail 'online verification requires GitHub CLI'
+fi
 [ -n "$install_dir" ] || fail 'install directory cannot be empty'
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64) target=x86_64-unknown-linux-gnu ;;
@@ -226,6 +237,7 @@ EOF
         esac
     fi
 fi
+case "$version" in *[!0123456789a-zA-Z.-]*) fail 'invalid version' ;; esac
 printf '%s\n' "$version" | LC_ALL=C grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$' || fail 'version must be a release tag such as v0.2.0'
 asset="modelprepper-$version-$target.tar.gz"
 staged_archive="$work/$asset"
@@ -250,6 +262,13 @@ printf '%s\n' "$checksum" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || fail 'SHA-256 
 if [ -n "$checksum512" ]; then
     printf '%s\n' "$checksum512" | LC_ALL=C grep -Eq '^[0-9a-f]{128}$' || fail 'SHA-512 must be 128 lowercase hexadecimal characters'
     [ "$(hash_file_512 "$archive")" = "$checksum512" ] || fail 'archive SHA-512 checksum mismatch; existing installation was retained'
+fi
+if [ -n "$source_commit" ]; then
+    GH_PROMPT_DISABLED=1 gh attestation verify "$archive" --hostname github.com \
+        --repo blisspixel/ModelPrepper --deny-self-hosted-runners \
+        --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml \
+        --source-ref "refs/tags/$version" --source-digest "$source_commit" ||
+        fail 'release provenance verification failed'
 fi
 expected_entries=$(printf '%s\n' LICENSE modelprepper)
 # Cap tar listing output against tiny gzip bombs while preserving tar's exit status.
@@ -291,7 +310,9 @@ for entry in modelprepper LICENSE; do
 done
 [ -f "$work/modelprepper" ] && [ ! -L "$work/modelprepper" ] || fail 'invalid executable entry'
 chmod 755 "$work/modelprepper"
-[ "$("$work/modelprepper" --version)" = "modelprepper ${version#v}" ] || fail 'binary version does not match release tag'
+actual_version=$("$work/modelprepper" --version) ||
+    fail 'binary version check failed to run successfully. Check platform and runtime compatibility.'
+[ "$actual_version" = "modelprepper ${version#v}" ] || fail 'binary version does not match release tag'
 case "$install_dir" in /*) ;; *) install_dir="$(pwd)/$install_dir" ;; esac
 while [ "$install_dir" != / ]; do
     case "$install_dir" in

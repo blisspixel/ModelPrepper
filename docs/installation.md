@@ -48,7 +48,23 @@ curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/instal
 
 These follow the native bootstrap pattern used by [Codex CLI](https://github.com/openai/codex) and [Claude Code](https://code.claude.com/docs/en/setup). ModelPrepper selects a platform binary, resolves a stable release, verifies its archive SHA-256 against `SHA256SUMS` (`cargo xtask package` also publishes `SHA512SUMS`, and `modelprepper update` verifies both), validates archive contents, checks the executable version, and replaces an installation only after those checks succeed. No Rust, Python, Node, model server, or GPU is needed to install or run it.
 
-The bootstrap and checksums come from project-controlled GitHub hosting. Checksums detect mismatched bytes; they are not an independent signature or protection against compromise of that hosting account. For stricter custody, review and retain the script, pin its commit, and obtain trusted checksums separately. Signed release provenance is a separate release gate.
+The bootstrap and checksums come from project-controlled GitHub hosting. Checksums detect mismatched bytes. Review and retain the installer at a trusted revision and obtain trusted checksums separately.
+
+## Verify release provenance before extraction
+
+Use a trusted [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) on your PATH with access to public attestations. Set the tag and the independently reviewed 40-character lowercase source commit for that release. Use the installer from a revision that supports this option.
+
+```sh
+sh install.sh --version "${TAG:?set TAG}" --verify-online-source "${COMMIT:?set COMMIT}"
+```
+
+```powershell
+.\install.ps1 -Version $Tag -VerifyOnlineSource $Commit
+```
+
+This option contacts GitHub even for a local archive. After hashing the staged archive, the installer requires signed build provenance for those bytes from the ModelPrepper release workflow on GitHub-hosted runners, the exact tag ref and the supplied source commit. A missing verifier, unsupported flags, unavailable attestation or mismatch stops installation before extraction. A build dispatched from a branch may lack the required tag evidence.
+
+Omit this option for disconnected use and supply the usual trusted offline checksums. The option applies to this installation only. The built-in updater has its own checksum policy. A matching attestation identifies the build source and workflow. Review that source and the bootstrap script separately.
 
 ## Paths and platform boundaries
 
