@@ -30,7 +30,7 @@ Linux and macOS:
 curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.25.0
 ```
 
-The installer verifies the archive against the release `SHA256SUMS` and checks the executable version before installing. Later, `modelprepper update --version <tag>` moves to another preview.
+The installer verifies the archive against the release `SHA256SUMS` (and `SHA512SUMS` when published on online installs, or via optional `--sha512` / `-Sha512` for offline archives) and checks the executable version before installing. Later, `modelprepper update --version <tag>` moves to another preview.
 
 ## One-command release installation
 

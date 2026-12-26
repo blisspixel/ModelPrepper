@@ -325,12 +325,19 @@ impl Desktop {
                                 picked_repo = Some(entry.repo_id);
                             }
                         });
+                        let stage_label = match entry.rush_stage {
+                            "first_minutes" => "First minutes",
+                            "first_hours" => "First hours",
+                            other => other,
+                        };
                         note(
                             ui,
                             &format!(
-                                "~{} disk, {}+ RAM  /  {}",
+                                "{}  /  ~{} disk, {}+ RAM  /  Offline task: {}  /  {}",
+                                stage_label,
                                 bytes(entry.approx_disk_bytes),
                                 bytes(entry.min_ram_bytes),
+                                entry.offline_task,
                                 entry.summary
                             ),
                         );

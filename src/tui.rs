@@ -72,8 +72,7 @@ impl TuiSnapshot {
         let overview = vault::overview(config)?;
         let alerts = vault::alerts(config)?;
         let protected = vault::protected_plans(config)?;
-        let mut policy = RetentionPolicy::default_for(config);
-        policy.mode = RetentionMode::MakeRoom;
+        let policy = RetentionPolicy::default_for(config);
         let retention = vault::retention_preview(config, policy)?;
         let tool_links = vault::tool_links(config, None, false)?;
         Ok(Self {
@@ -344,7 +343,7 @@ pub fn run_session<R: BufRead, W: Write>(
     let mut show_help = false;
     let mut status_note: Option<String> = None;
 
-    let mut make_room = true;
+    let mut make_room = snap.retention.policy.mode == RetentionMode::MakeRoom;
 
     loop {
         let mut frame = render_screen(&snap, tab, &filter, show_help);
@@ -432,10 +431,15 @@ pub fn run_session<R: BufRead, W: Write>(
             "r" | "refresh" => {
                 match load_config(config_path).and_then(|mut cfg| {
                     let mut next = TuiSnapshot::load(&cfg)?;
-                    cfg.inspect_only = true;
-                    if !make_room {
+                    let target_mode = if make_room {
+                        RetentionMode::MakeRoom
+                    } else {
+                        RetentionMode::KeepAll
+                    };
+                    if next.retention.policy.mode != target_mode {
+                        cfg.inspect_only = true;
                         let mut policy = RetentionPolicy::default_for(&cfg);
-                        policy.mode = RetentionMode::KeepAll;
+                        policy.mode = target_mode;
                         next.retention = vault::retention_preview(&cfg, policy)?;
                     }
                     Ok(next)
@@ -555,7 +559,8 @@ mod tests {
         let mut out = Vec::new();
         run_session(&cfg_path, TuiTab::Overview, Cursor::new(commands), &mut out).unwrap();
         let rendered = String::from_utf8(out).unwrap();
-        assert!(rendered.contains("Retention mode set to keep-all."));
+        assert!(rendered.contains("mode: keep-all"));
+        assert!(rendered.contains("Retention mode set to make-room."));
         assert!(rendered.contains("ModelPrepper Terminal View (read-only, offline)"));
         assert!(rendered.contains("example/alpha"));
         assert!(rendered.contains("[Protected]"));
@@ -792,6 +797,8 @@ mod tests {
         assert!(rendered.contains("Notice: Command exceeded 256-byte limit and was ignored."));
         assert!(rendered.contains("Keyboard commands:"));
 
+        // Persisted [retention] mode = make-room loads directly and persists toggles across refresh.
+        crate::settings::set(&cfg_path, "retention", "make-room").unwrap();
         let mut mode_out = Vec::new();
         run_session(
             &cfg_path,
@@ -801,6 +808,7 @@ mod tests {
         )
         .unwrap();
         let mode_rendered = String::from_utf8(mode_out).unwrap();
+        assert!(mode_rendered.contains("mode: make-room"));
         assert!(mode_rendered.contains("Retention mode set to keep-all."));
         assert!(mode_rendered.contains("Reloaded local catalog state."));
         assert!(mode_rendered.contains("Retention mode set to make-room."));

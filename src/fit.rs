@@ -24,6 +24,7 @@ pub struct StarterModel {
     pub id: &'static str,
     pub repo_id: &'static str,
     pub role: &'static str,
+    pub rush_stage: &'static str,
     pub suggested_profile: &'static str,
     pub approx_disk_bytes: u64,
     pub min_ram_bytes: u64,
@@ -35,12 +36,15 @@ pub struct StarterAssessment {
     pub id: &'static str,
     pub repo_id: &'static str,
     pub role: &'static str,
+    pub rush_stage: &'static str,
     pub suggested_profile: &'static str,
     pub approx_disk_bytes: u64,
     pub min_ram_bytes: u64,
     pub summary: &'static str,
     pub disk_fit: &'static str,
     pub memory_fit: &'static str,
+    pub custody_status: &'static str,
+    pub offline_task: &'static str,
     pub review_command: String,
     pub license_checked: bool,
     pub availability_checked: bool,
@@ -71,6 +75,7 @@ pub const STARTER_MODELS: &[StarterModel] = &[
         id: "tiny-cpu",
         repo_id: "HuggingFaceTB/SmolLM2-135M-Instruct",
         role: "text",
+        rush_stage: "first_minutes",
         suggested_profile: "publisher-safetensors-v1",
         approx_disk_bytes: 350_000_000,
         min_ram_bytes: 1_000_000_000,
@@ -80,6 +85,7 @@ pub const STARTER_MODELS: &[StarterModel] = &[
         id: "small-text",
         repo_id: "Qwen/Qwen2.5-0.5B-Instruct",
         role: "text",
+        rush_stage: "first_minutes",
         suggested_profile: "publisher-safetensors-v1",
         approx_disk_bytes: 1_100_000_000,
         min_ram_bytes: 2_000_000_000,
@@ -89,6 +95,7 @@ pub const STARTER_MODELS: &[StarterModel] = &[
         id: "general-text",
         repo_id: "Qwen/Qwen2.5-3B-Instruct",
         role: "text",
+        rush_stage: "first_hours",
         suggested_profile: "publisher-safetensors-v1",
         approx_disk_bytes: 6_500_000_000,
         min_ram_bytes: 8_000_000_000,
@@ -252,12 +259,15 @@ pub fn assess_entry(
         id: entry.id,
         repo_id: entry.repo_id,
         role: entry.role,
+        rush_stage: entry.rush_stage,
         suggested_profile: entry.suggested_profile,
         approx_disk_bytes: entry.approx_disk_bytes,
         min_ram_bytes: entry.min_ram_bytes,
         summary: entry.summary,
         disk_fit,
         memory_fit,
+        custody_status: "vault_not_checked",
+        offline_task: "untested",
         review_command: format!("modelprepper add {} --review", entry.repo_id),
         license_checked: false,
         availability_checked: false,
@@ -268,12 +278,18 @@ pub fn assess_entry(
 /// Build an offline starter report using optional vault limits and route.
 pub fn starter_report(config: Option<&Config>) -> Result<StarterReport> {
     let hardware = probe_hardware();
-    let (route, available, reserve, limit) = match config {
+    let (route, available, reserve, limit, preserved_repos) = match config {
         Some(cfg) => {
             let route = crate::network::label(cfg.proxy());
             let mut view = cfg.clone();
             view.inspect_only = true;
             let status = crate::vault::overview(&view).ok();
+            let preserved_repos = status.as_ref().map(|s| {
+                s.preserved
+                    .iter()
+                    .map(|p| p.repo_id.to_ascii_lowercase())
+                    .collect::<std::collections::BTreeSet<_>>()
+            });
             let remaining = status
                 .as_ref()
                 .and_then(|s| s.summary.recorded_bytes)
@@ -289,11 +305,26 @@ pub fn starter_report(config: Option<&Config>) -> Result<StarterReport> {
                     })
                     .and_then(|v| v.available_bytes)
             });
-            (route, free, Some(cfg.storage.min_free_bytes), remaining)
+            (
+                route,
+                free,
+                Some(cfg.storage.min_free_bytes),
+                remaining,
+                preserved_repos,
+            )
         }
-        None => (crate::network::label(None), None, None, None),
+        None => (crate::network::label(None), None, None, None, None),
     };
     let mut report = starter_report_with(hardware, route, available, reserve, limit);
+    if let Some(repos) = preserved_repos {
+        for entry in &mut report.entries {
+            entry.custody_status = if repos.contains(&entry.repo_id.to_ascii_lowercase()) {
+                "recorded_in_vault"
+            } else {
+                "not_in_vault"
+            };
+        }
+    }
     report.storage_limit_bytes = config.map(|cfg| cfg.storage.max_stored_bytes);
     Ok(report)
 }
@@ -405,6 +436,7 @@ pub fn capability_packs_with(
                 id: def.id,
                 repo_id: def.models[0],
                 role: "pack",
+                rush_stage: "first_hours",
                 suggested_profile: "publisher-safetensors-v1",
                 approx_disk_bytes: def.disk,
                 min_ram_bytes: def.min_ram,
@@ -781,5 +813,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read_host_gpu_vram_from(&drm), Some(17_179_869_184));
+    }
+
+    #[test]
+    fn starter_report_separates_rush_stage_custody_and_untested_task() {
+        let no_vault = starter_report(None).unwrap();
+        assert_eq!(no_vault.entries[0].rush_stage, "first_minutes");
+        assert_eq!(no_vault.entries[1].rush_stage, "first_minutes");
+        assert_eq!(no_vault.entries[2].rush_stage, "first_hours");
+        assert!(
+            no_vault
+                .entries
+                .iter()
+                .all(|e| e.custody_status == "vault_not_checked" && e.offline_task == "untested")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let mut cfg = Config::default_for(root.join("catalog"), root.join("primary"));
+        cfg.storage.min_free_bytes = 0;
+        crate::vault::initialize(&cfg).unwrap();
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("model.safetensors"), b"weights").unwrap();
+        crate::vault::import_baseline(
+            &cfg,
+            &src,
+            "Qwen/Qwen2.5-0.5B-Instruct",
+            "0123456789abcdef0123456789abcdef01234567",
+            "primary",
+        )
+        .unwrap();
+
+        let with_vault = starter_report(Some(&cfg)).unwrap();
+        assert_eq!(with_vault.entries[0].custody_status, "not_in_vault");
+        assert_eq!(with_vault.entries[1].custody_status, "recorded_in_vault");
+        assert_eq!(with_vault.entries[1].offline_task, "untested");
+        assert_eq!(with_vault.entries[2].custody_status, "not_in_vault");
+        let rendered = crate::present::render_starter(&with_vault, false, 100);
+        assert!(rendered.contains("stage: first_minutes"));
+        assert!(rendered.contains("custody: recorded_in_vault"));
+        assert!(rendered.contains("offline task: untested"));
     }
 }

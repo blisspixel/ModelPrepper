@@ -5,6 +5,7 @@ param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'ModelPrepper\bin'),
     [string]$ArchivePath,
     [string]$Sha256,
+    [string]$Sha512,
     [switch]$NoPath
 )
 $ErrorActionPreference = 'Stop'
@@ -95,6 +96,7 @@ try {
         if ($Version -eq 'latest' -or !$Sha256) { throw 'Offline installation requires -Version and -Sha256 from trusted release checksums.' }
     } else {
         if ($Sha256) { throw '-Sha256 is only supported with -ArchivePath.' }
+        if ($Sha512) { throw '-Sha512 is only supported with -ArchivePath.' }
         if ($Version -eq 'latest') {
             try {
                 $releaseFile = Join-Path $work 'release.json'
@@ -121,6 +123,20 @@ try {
         if ($matchesFound.Count -ne 1 -or $matchesFound[0] -cnotmatch ('^[0-9a-f]{64}  ' + [regex]::Escape($asset) + '$')) { throw 'Release checksum entry is missing, invalid, or duplicated.' }
         $Sha256 = $matchesFound[0].Substring(0, 64)
         Invoke-SafeDownload -Uri "$base/$asset" -OutFile $stagedArchive -MaxBytes 134217728 -Accept ''
+        $manifest512 = Join-Path $work 'SHA512SUMS'
+        $hasManifest512 = $false
+        try {
+            Invoke-SafeDownload -Uri "$base/SHA512SUMS" -OutFile $manifest512 -MaxBytes 262144 -Accept ''
+            $hasManifest512 = $true
+        } catch {}
+        if ($hasManifest512) {
+            $matches512 = @(Get-Content -LiteralPath $manifest512 | Where-Object {
+                $fields = @($_ -split '\s+')
+                $fields.Count -eq 2 -and $fields[1] -ceq $asset
+            })
+            if ($matches512.Count -ne 1 -or $matches512[0] -cnotmatch ('^[0-9a-f]{128}  ' + [regex]::Escape($asset) + '$')) { throw 'Release SHA-512 checksum entry is missing, invalid, or duplicated.' }
+            $Sha512 = $matches512[0].Substring(0, 128)
+        }
     } else {
         $resolvedArchive = [IO.Path]::GetFullPath($ArchivePath)
         if (![IO.File]::Exists($resolvedArchive)) { throw 'Archive does not exist.' }
@@ -135,6 +151,14 @@ try {
     try { $actualHash = [BitConverter]::ToString($hasher.ComputeHash($hashStream)).Replace('-', '').ToLowerInvariant() }
     finally { $hashStream.Dispose(); $hasher.Dispose() }
     if ($actualHash -cne $Sha256) { throw 'Archive checksum mismatch. Existing installation was retained.' }
+    if ($Sha512) {
+        if ($Sha512 -cnotmatch '^[0-9a-f]{128}$') { throw 'Sha512 must be 128 lowercase hexadecimal characters.' }
+        $hashStream512 = [IO.File]::OpenRead($stagedArchive)
+        $hasher512 = [Security.Cryptography.SHA512]::Create()
+        try { $actualHash512 = [BitConverter]::ToString($hasher512.ComputeHash($hashStream512)).Replace('-', '').ToLowerInvariant() }
+        finally { $hashStream512.Dispose(); $hasher512.Dispose() }
+        if ($actualHash512 -cne $Sha512) { throw 'Archive SHA-512 checksum mismatch. Existing installation was retained.' }
+    }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $limit = [int64]134217728
     $zip = [IO.Compression.ZipFile]::OpenRead($stagedArchive)

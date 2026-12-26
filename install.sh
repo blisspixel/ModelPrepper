@@ -7,18 +7,20 @@ version=latest
 install_dir="${HOME:?HOME is required}/.local/bin"
 archive=
 checksum=
+checksum512=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --version|--install-dir|--archive|--sha256)
+        --version|--install-dir|--archive|--sha256|--sha512)
             [ "$#" -ge 2 ] || fail "$1 requires a value"
             case "$1" in
                 --version) version=$2 ;; --install-dir) install_dir=$2 ;;
                 --archive) archive=$2 ;; --sha256) checksum=$2 ;;
+                --sha512) checksum512=$2 ;;
             esac
             shift 2 ;;
         --help)
             printf '%s\n' 'Usage: sh install.sh [--version v0.1.0] [--install-dir DIR]' \
-                'Offline: sh install.sh --version v0.1.0 --archive FILE --sha256 HEX' \
+                'Offline: sh install.sh --version v0.1.0 --archive FILE --sha256 HEX [--sha512 HEX]' \
                 'Installs a native binary only. No vault, models, or schedule are created.'
             exit 0 ;;
         *) fail "unknown option: $1" ;;
@@ -42,6 +44,13 @@ elif command -v shasum >/dev/null 2>&1; then
     hash_file() { shasum -a 256 "$1" | awk '{print $1}'; }
 else
     fail 'sha256sum or shasum is required'
+fi
+if command -v sha512sum >/dev/null 2>&1; then
+    hash_file_512() { sha512sum "$1" | awk '{print $1}'; }
+elif command -v shasum >/dev/null 2>&1; then
+    hash_file_512() { shasum -a 512 "$1" | awk '{print $1}'; }
+else
+    hash_file_512() { fail 'sha512sum or shasum is required'; }
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/modelprepper-install.XXXXXX")
 case "$work" in /*) ;; *) work="$(pwd)/$work" ;; esac
@@ -124,6 +133,7 @@ if [ -n "$archive" ]; then
     [ -n "$checksum" ] || fail 'offline installation requires --sha256 from trusted release checksums'
 else
     [ -z "$checksum" ] || fail '--sha256 is only supported with --archive'
+    [ -z "$checksum512" ] || fail '--sha512 is only supported with --archive'
     if [ "$version" = latest ]; then
         fetch https://api.github.com/repos/blisspixel/ModelPrepper/releases/latest "$work/release.json" 1048576 || \
             fail 'no stable release could be resolved; build from source or specify a published version'
@@ -225,6 +235,9 @@ if [ -z "$archive" ]; then
     checksum=$(awk -v name="$asset" 'NF==2 && $2==name { if(length($1)!=64 || $1 ~ /[^0-9a-f]/) exit 2; count++; hash=$1 } END { if(count!=1) exit 1; print hash }' "$work/SHA256SUMS") || fail 'release checksum entry is missing, invalid, or duplicated'
     fetch "$base/$asset" "$staged_archive" 134217728 ||
         fail "Could not download $asset. Check the connection and release version, then retry or install offline with --archive and --sha256."
+    if fetch "$base/SHA512SUMS" "$work/SHA512SUMS" 262144 2>/dev/null; then
+        checksum512=$(awk -v name="$asset" 'NF==2 && $2==name { if(length($1)!=128 || $1 ~ /[^0-9a-f]/) exit 2; count++; hash=$1 } END { if(count!=1) exit 1; print hash }' "$work/SHA512SUMS") || fail 'release SHA-512 checksum entry is missing, invalid, or duplicated'
+    fi
 else
     [ -f "$archive" ] && [ ! -L "$archive" ] || fail 'archive does not exist'
     [ "$(wc -c < "$archive")" -le 134217728 ] || fail 'archive exceeds the 128 MiB installer limit'
@@ -234,6 +247,10 @@ archive="$staged_archive"
 printf '%s\n' "$checksum" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || fail 'SHA-256 must be 64 lowercase hexadecimal characters'
 [ -f "$archive" ] || fail 'archive does not exist'
 [ "$(hash_file "$archive")" = "$checksum" ] || fail 'archive checksum mismatch; existing installation was retained'
+if [ -n "$checksum512" ]; then
+    printf '%s\n' "$checksum512" | LC_ALL=C grep -Eq '^[0-9a-f]{128}$' || fail 'SHA-512 must be 128 lowercase hexadecimal characters'
+    [ "$(hash_file_512 "$archive")" = "$checksum512" ] || fail 'archive SHA-512 checksum mismatch; existing installation was retained'
+fi
 expected_entries=$(printf '%s\n' LICENSE modelprepper)
 # Cap tar listing output against tiny gzip bombs while preserving tar's exit status.
 rm -f -- "$work/tar-status"

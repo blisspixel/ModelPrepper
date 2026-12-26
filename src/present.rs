@@ -3488,6 +3488,10 @@ pub fn render_starter(report: &crate::fit::StarterReport, color: bool, columns: 
             human_pair(entry.min_ram_bytes),
             entry.memory_fit
         ));
+        lines.push(format!(
+            "    stage: {}  custody: {}  offline task: {}",
+            entry.rush_stage, entry.custody_status, entry.offline_task
+        ));
         lines.push(format!("    {}", sanitize_terminal(entry.summary)));
         lines.push(format!(
             "    Review: {}",
