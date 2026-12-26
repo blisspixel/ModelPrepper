@@ -259,6 +259,26 @@ fn error_advice(error: &str) -> &str {
         "schedule_not_installed" | "schedule_unreadable" => {
             "Could not inspect the host timer or task schedule."
         }
+        "signature_missing" => "No owner signature file was found in this bundle folder.",
+        "signature_invalid" => {
+            "The owner signature did not verify or the bundle manifest or history chain changed."
+        }
+        "signature_key_mismatch" => {
+            "The signer key does not match the expected key ID, public key, or trust anchor."
+        }
+        "signature_key_revoked" => {
+            "The signer key is marked revoked in the selected trust anchor file."
+        }
+        "signature_policy_rejected" => {
+            "The signature algorithm or key expiry does not meet the selected verification policy."
+        }
+        "invalid_trust_anchor" => {
+            "The trust anchor JSON file could not be read or failed validation."
+        }
+        "unsupported_algorithm" => "The signing algorithm is not supported by this version.",
+        "key_not_found" | "invalid_key_file" => {
+            "The signing key file could not be read or is not in a supported format."
+        }
         "worker_failed" => {
             "Could not start the background worker. Check system resources and try again."
         }
@@ -293,6 +313,7 @@ struct Forms {
     news_feed_path: String,
     locator_manifest_path: String,
     locator_plan: String,
+    locator_is_index: bool,
     language_override: Option<String>,
     language_unsaved: bool,
     backup: String,
@@ -401,6 +422,9 @@ impl Desktop {
             Job::LoadDiscoverySnapshot { .. } => "Loading saved discovery snapshot offline",
             Job::NewsCheck { .. } => "Reading local model news feed offline",
             Job::VerifyLocator { .. } => "Qualifying offline recovery locator manifest",
+            Job::VerifyLocatorIndex { .. } => "Qualifying multi-locator recovery index",
+            Job::RunnerHandoff { .. } => "Preparing read-only runner hand-off commands",
+            Job::VerifySignature { .. } => "Verifying owner bundle signature offline",
             Job::CheckDesktopUpdate { .. } => "Checking GitHub Releases",
             Job::SaveDesktopUpdate { .. } => "Downloading and verifying the desktop archive",
             Job::Review(_) => "Requesting evidence from Hugging Face",
@@ -836,6 +860,8 @@ impl Desktop {
                             | Report::ToolLinks(_)
                             | Report::Verified(_)
                             | Report::Inspection(_)
+                            | Report::Runner(_)
+                            | Report::SignatureVerified(_)
                     )) =>
             {
                 submit = Some(Job::Open)
@@ -844,7 +870,7 @@ impl Desktop {
                 if escape
                     && matches!(
                         report.as_ref(),
-                        Report::DesktopUpdate(_) | Report::Locator(_)
+                        Report::DesktopUpdate(_) | Report::Locator(_) | Report::LocatorIndex(_)
                     ) =>
             {
                 submit = Some(Job::Settings)
@@ -1073,10 +1099,22 @@ fn report_page(
                     );
                     path_input(
                         ui,
-                        "Manifest JSON file",
+                        if forms.locator_is_index {
+                            "Recovery index JSON file"
+                        } else {
+                            "Manifest JSON file"
+                        },
                         &mut forms.locator_manifest_path,
-                        "Full path to locator-manifest.json",
+                        if forms.locator_is_index {
+                            "Full path to locator-index.json"
+                        } else {
+                            "Full path to locator-manifest.json"
+                        },
                         Pick::LocatorManifest,
+                    );
+                    ui.checkbox(
+                        &mut forms.locator_is_index,
+                        "Inspect multi-locator recovery index (--index)",
                     );
                     input(ui, "Saved review plan ID (optional)", &mut forms.locator_plan, "Leave blank to inspect without a review");
                     let plan = forms.locator_plan.trim();
@@ -1087,14 +1125,26 @@ fn report_page(
                     if !trimmed.is_empty() && !abs {
                         warning(ui, "Enter a full path or choose a file with Browse.");
                     }
+                    let btn_label = if forms.locator_is_index {
+                        "Verify locator index offline"
+                    } else {
+                        "Verify locator offline"
+                    };
                     if ui
-                        .add_enabled(abs && valid, Button::new("Verify locator offline"))
+                        .add_enabled(abs && valid, Button::new(btn_label))
                         .clicked()
                     {
-                        *submit = Some(Job::VerifyLocator {
-                            manifest: std::path::PathBuf::from(trimmed),
-                            plan: (!plan.is_empty()).then(|| plan.to_owned()),
-                        });
+                        if forms.locator_is_index {
+                            *submit = Some(Job::VerifyLocatorIndex {
+                                index: std::path::PathBuf::from(trimmed),
+                                plan: (!plan.is_empty()).then(|| plan.to_owned()),
+                            });
+                        } else {
+                            *submit = Some(Job::VerifyLocator {
+                                manifest: std::path::PathBuf::from(trimmed),
+                                plan: (!plan.is_empty()).then(|| plan.to_owned()),
+                            });
+                        }
                     }
                 });
             });
@@ -1583,6 +1633,160 @@ fn report_page(
                 }
                 if ui.button("Back to Settings").clicked() {
                     *submit = Some(Job::Settings);
+                }
+            });
+        }
+        Report::LocatorIndex(idx) => {
+            section(ui, "OFFLINE RECOVERY INDEX");
+            title(ui, "Multi-locator recovery index");
+            note(ui, &idx.guidance);
+            card(ui, |ui| {
+                row(
+                    ui,
+                    "Nominal locators",
+                    &idx.nominal_locator_count.to_string(),
+                );
+                row(
+                    ui,
+                    "Complete matches",
+                    &idx.complete_match_count.to_string(),
+                );
+                row(
+                    ui,
+                    "Independent origins",
+                    &idx.independent_origin_count.to_string(),
+                );
+                row(ui, "Index SHA-256", &idx.index_sha256);
+                if idx.false_redundancy {
+                    warning(
+                        ui,
+                        "False redundancy detected: multiple complete matches share an upstream origin.",
+                    );
+                    for group in &idx.shared_origins {
+                        warning(
+                            ui,
+                            &format!("Shared origin {} ({} entries)", group.origin, group.count),
+                        );
+                    }
+                }
+                if !idx.entries.is_empty() {
+                    details::pages(ui, "Locator entries", &idx.entries, |ui, entry| {
+                        ui.separator();
+                        ui.strong(format!("{} ({})", entry.manifest_repo_id, entry.source_id));
+                        row(ui, "Coverage", &entry.coverage.replace('_', " "));
+                        row(ui, "Manifest SHA-256", &entry.manifest_sha256);
+                        row(ui, "Witness signature", entry.signature_label());
+                    });
+                }
+                if ui.button("Back to Settings").clicked() {
+                    *submit = Some(Job::Settings);
+                }
+            });
+        }
+        Report::Runner(handoff) => {
+            section(ui, "RUNNER HAND-OFF");
+            title(ui, "Run offline commands");
+            note(
+                ui,
+                "Prepared for runner only. ModelPrepper did not execute a runtime, verify payload bytes, or modify the vault.",
+            );
+            card(ui, |ui| {
+                row(ui, "Model", &handoff.repo_id);
+                row(ui, "Target", handoff.target);
+                row(ui, "Revision", &handoff.resolved_revision);
+                row(ui, "Plan", &handoff.plan_id);
+                row(ui, "Offline task", handoff.offline_task);
+                ui.horizontal_wrapped(|ui| {
+                    for (t, label) in [
+                        (modelprepper::runner::RunnerTarget::LlamaCpp, "llama.cpp"),
+                        (modelprepper::runner::RunnerTarget::Ollama, "Ollama"),
+                        (modelprepper::runner::RunnerTarget::LmStudio, "LM Studio"),
+                        (modelprepper::runner::RunnerTarget::Jan, "Jan"),
+                        (modelprepper::runner::RunnerTarget::Vllm, "vLLM"),
+                    ] {
+                        let active = handoff.target == t.as_str();
+                        if ui.selectable_label(active, label).clicked() {
+                            *submit = Some(Job::RunnerHandoff {
+                                plan: handoff.plan_id.clone(),
+                                target: t,
+                            });
+                        }
+                    }
+                });
+                for w in &handoff.warnings {
+                    warning(ui, w);
+                }
+                ui.separator();
+                ui.strong("Commands");
+                for (i, cmd) in handoff.commands.iter().enumerate() {
+                    ui.push_id(("runner_cmd", i), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(Label::new(RichText::new(cmd).monospace()).selectable(true));
+                            if ui.button("Copy").clicked() {
+                                ui.ctx().copy_text(cmd.clone());
+                            }
+                        });
+                    });
+                }
+                ui.separator();
+                note(ui, "Read-only view export:");
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        Label::new(RichText::new(&handoff.view_export_command).monospace())
+                            .selectable(true),
+                    );
+                    if ui.button("Copy view-export").clicked() {
+                        ui.ctx().copy_text(handoff.view_export_command.clone());
+                    }
+                });
+                note(ui, &format!("Readiness check: {}", handoff.readiness_hint));
+                if ui.button("Back to library").clicked() {
+                    *submit = Some(Job::Open);
+                }
+            });
+        }
+        Report::SignatureVerified(sig) => {
+            section(ui, "OWNER SIGNATURE VERIFICATION");
+            title(ui, "Owner signature verified");
+            note(
+                ui,
+                "Owner signatures attest to bundle custody manifest authorship only. They do not verify licenses, establish runtime readiness, or authorize transfers.",
+            );
+            card(ui, |ui| {
+                ui.label(RichText::new("Verified").strong().color(colors(ui).good));
+                row(ui, "Algorithm", &sig.algorithm);
+                row(ui, "Key ID", &sig.key_id);
+                row(
+                    ui,
+                    "Post-quantum verified",
+                    if sig.post_quantum_verified {
+                        "Yes"
+                    } else {
+                        "No (classical only)"
+                    },
+                );
+                row(ui, "Policy", sig.policy);
+                row(
+                    ui,
+                    "Historical chain",
+                    &format!(
+                        "{} of {} verified",
+                        sig.historical_verified_count, sig.historical_count
+                    ),
+                );
+                row(
+                    ui,
+                    "Trust anchor matched",
+                    match sig.trust_anchor_matched {
+                        Some(true) => "Yes",
+                        Some(false) => "No",
+                        None => "Not supplied",
+                    },
+                );
+                row(ui, "Bundle SHA-256", &sig.bundle_sha256);
+                row(ui, "Signed at (Unix)", &sig.signed_at_unix.to_string());
+                if ui.button("Back to library").clicked() {
+                    *submit = Some(Job::Open);
                 }
             });
         }

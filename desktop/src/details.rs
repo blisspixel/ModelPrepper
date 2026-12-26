@@ -1,16 +1,16 @@
 //! Saved decisions and fresh disk checks are separate observations.
 use crate::{
     engine::{Job, Operation, Reviewed},
-    style::{action, bytes, card, colors, note, row, section, title, warning},
+    style::{Pick, action, bytes, card, colors, note, path_input, row, section, title, warning},
 };
 use eframe::egui::{
-    Button, CollapsingHeader, Color32, Label, RichText, Role, ScrollArea, Stroke, StrokeKind,
-    TextWrapMode, Ui, WidgetInfo,
+    Button, CollapsingHeader, Color32, ComboBox, Id, Label, RichText, Role, ScrollArea, Stroke,
+    StrokeKind, TextEdit, TextWrapMode, Ui, WidgetInfo,
 };
 use modelprepper::{
     inventory::EvidenceStatus,
     plan::Blocker,
-    vault::{Decision, Proposal, SealedVerification},
+    vault::{Decision, Proposal, SealedVerification, SignaturePolicy},
 };
 
 const PAGE_SIZE: usize = 12;
@@ -490,6 +490,12 @@ pub(super) fn verified(
         }
     });
     crate::inspection::offer(ui, v, submit);
+    if v.matched
+        && v.action == "verified"
+        && let Some(bundle) = &v.bundle_path
+    {
+        offer_signature_check(ui, &v.plan_id, &v.volume_label, bundle, submit);
+    }
     if !v.files.is_empty() {
         ui.push_id((&v.plan_id, &v.volume_label), |ui| {
             card(ui, |ui| {
@@ -502,6 +508,123 @@ pub(super) fn verified(
     if ui.button("Back to library").clicked() {
         *submit = Some(Job::Open);
     }
+}
+
+fn offer_signature_check(
+    ui: &mut Ui,
+    plan_id: &str,
+    volume_label: &str,
+    bundle: &std::path::Path,
+    submit: &mut Option<Job>,
+) {
+    let base_id = Id::unique(("sig_verify", plan_id, volume_label, bundle));
+    let policy_id = base_id.with("policy");
+    let key_id = base_id.with("expected_key");
+    let anchor_id = base_id.with("trust_anchor");
+
+    let mut policy_idx = ui.ctx().data(|d| d.get_temp::<u8>(policy_id)).unwrap_or(0);
+    let mut expected_key = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(key_id))
+        .unwrap_or_default();
+    let mut anchor_path = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(anchor_id))
+        .unwrap_or_default();
+
+    let (policy, policy_label) = match policy_idx {
+        1 => (SignaturePolicy::PqRequired, "PQ required"),
+        2 => (SignaturePolicy::HybridRequired, "Hybrid required"),
+        _ => (SignaturePolicy::AllowLegacy, "Allow legacy"),
+    };
+
+    card(ui, |ui| {
+        section(ui, "OPTIONAL OWNER SIGNATURE CHECK");
+        note(
+            ui,
+            "Verify an offline owner signature (.modelprepper-bundle.sig.json) using Ed25519, FIPS 204 ML-DSA-65, or hybrid mode. Owner signatures do not verify licenses or authorize transfers.",
+        );
+        let p_label = ui.label("Verification policy").id;
+        ComboBox::from_id_salt(base_id.with("policy_combo"))
+            .width(ui.available_width().min(220.))
+            .selected_text(policy_label)
+            .show_ui(ui, |ui| {
+                for (idx, text) in [
+                    (0u8, "Allow legacy"),
+                    (1u8, "PQ required"),
+                    (2u8, "Hybrid required"),
+                ] {
+                    if ui.selectable_label(policy_idx == idx, text).clicked() {
+                        policy_idx = idx;
+                    }
+                }
+            })
+            .response
+            .labelled_by(p_label);
+        ui.ctx().data_mut(|d| d.insert_temp(policy_id, policy_idx));
+
+        let k_label = ui.label("Expected key ID or public key (optional)").id;
+        if ui
+            .add(
+                TextEdit::singleline(&mut expected_key)
+                    .id(base_id.with("key_field"))
+                    .char_limit(3905)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("64-hex key_id/Ed25519 key or 3904-hex ML-DSA-65 key"),
+            )
+            .labelled_by(k_label)
+            .changed()
+        {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(key_id, expected_key.clone()));
+        }
+
+        let before_anchor = anchor_path.clone();
+        path_input(
+            ui,
+            "Trust anchor JSON (optional)",
+            &mut anchor_path,
+            "Full path to trust-anchor.json",
+            Pick::LocatorManifest,
+        );
+        if anchor_path != before_anchor {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(anchor_id, anchor_path.clone()));
+        }
+
+        let key_trimmed = expected_key.trim();
+        let key_valid = key_trimmed.is_empty()
+            || modelprepper::vault::validate_expected_key_or_id_hex(key_trimmed).is_ok();
+        if !key_valid {
+            warning(
+                ui,
+                "Enter a 64-hex key_id/Ed25519 public key or a 3904-hex ML-DSA-65 public key, or clear the field.",
+            );
+        }
+        let anchor_trimmed = anchor_path.trim();
+        let anchor_valid =
+            anchor_trimmed.is_empty() || std::path::Path::new(anchor_trimmed).is_absolute();
+        if !anchor_valid {
+            warning(
+                ui,
+                "Enter a full path to the trust anchor JSON file or clear the field.",
+            );
+        }
+        if ui
+            .add_enabled_ui(key_valid && anchor_valid, |ui| {
+                action(ui, "Verify owner signature")
+            })
+            .inner
+        {
+            *submit = Some(Job::VerifySignature {
+                bundle: bundle.to_owned(),
+                expected_public_key: (!key_trimmed.is_empty()).then(|| key_trimmed.to_owned()),
+                policy,
+                trust_anchor: (!anchor_trimmed.is_empty())
+                    .then(|| std::path::PathBuf::from(anchor_trimmed)),
+            });
+        }
+    });
 }
 
 #[cfg(test)]

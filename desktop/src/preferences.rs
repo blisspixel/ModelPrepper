@@ -762,6 +762,21 @@ pub(crate) fn guide_section(ui: &mut Ui, preview: &mut bool, submit: &mut Option
                     "modelprepper discover-hub --search qwen --limit 20",
                 ),
                 ("Offline languages list", "languages", "modelprepper languages"),
+                (
+                    "Capability cluster summary",
+                    "cluster",
+                    "modelprepper cluster",
+                ),
+                (
+                    "Read-only runner hand-off",
+                    "runner",
+                    "modelprepper runner --plan <PLAN_ID> --target llama-cpp",
+                ),
+                (
+                    "Verify PQ owner signature",
+                    "sign-verify",
+                    "modelprepper sign verify --bundle <DIR> --policy pq-required",
+                ),
             ] {
                 ui.push_id(short_name, |ui| {
                     note(ui, label);

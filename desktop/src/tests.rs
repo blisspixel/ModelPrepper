@@ -1545,3 +1545,221 @@ fn switch_vault_preserves_update_preview_and_cancels_poll_before_close() {
             .any(|cmd| matches!(cmd, ViewportCommand::Close))
     );
 }
+
+#[test]
+fn desktop_retention_runner_pq_signature_and_locator_index_parity() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let config_path = root.join("vault.toml");
+    let vault_root = root.join("vault");
+
+    let Report::Setup(plan) = engine::run(
+        &config_path,
+        Job::PreviewSetup {
+            root: vault_root.display().to_string(),
+            backup_root: String::new(),
+            budget: "20MB".into(),
+            reserve: "1MB".into(),
+        },
+        |_, _| true,
+    )
+    .unwrap() else {
+        panic!("expected setup preview")
+    };
+    engine::run(&config_path, Job::Create(Box::new(plan)), |_, _| true).unwrap();
+    let loaded_text = fs::read_to_string(&config_path).unwrap();
+    let located = modelprepper::vault::locate(
+        &modelprepper::Config::parse(&loaded_text).unwrap(),
+        &config_path,
+    )
+    .unwrap();
+
+    // 1. RetentionPreview honors persisted [retention] config (keep-all vs make-room).
+    let Report::Retention(keep_all) =
+        engine::run(&config_path, Job::RetentionPreview, |_, _| true).unwrap()
+    else {
+        panic!("expected retention report")
+    };
+    assert_eq!(keep_all.policy.mode, vault::RetentionMode::KeepAll);
+    modelprepper::settings::set(&config_path, "retention", "make-room").unwrap();
+    let Report::Retention(make_room) =
+        engine::run(&config_path, Job::RetentionPreview, |_, _| true).unwrap()
+    else {
+        panic!("expected retention report")
+    };
+    assert_eq!(make_room.policy.mode, vault::RetentionMode::MakeRoom);
+
+    // Import tiny model for runner and PQ signature verification.
+    let src = root.join("tiny-model");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("model.gguf"), b"gguf-bytes").unwrap();
+    let imported = vault::import_baseline(
+        &located,
+        &src,
+        "example/parity-model",
+        "0123456789abcdef0123456789abcdef01234567",
+        "primary",
+    )
+    .unwrap();
+
+    // 2. RunnerHandoff works and renders cleanly at 360px and 1160px.
+    let Report::Runner(handoff) = engine::run(
+        &config_path,
+        Job::RunnerHandoff {
+            plan: imported.plan_id.clone(),
+            target: modelprepper::runner::RunnerTarget::Ollama,
+        },
+        |_, _| true,
+    )
+    .unwrap() else {
+        panic!("expected runner report")
+    };
+    assert!(handoff.commands[0].contains("MOD=$(mktemp)"));
+    assert!(!handoff.commands[0].contains("/tmp/Modelfile"));
+
+    let ctx = Context::default();
+    install(&ctx);
+    let mut app = Desktop::new(false);
+    app.in_vault = true;
+    app.forms.config = config_path.display().to_string();
+    app.navigate(Page::Report(Box::new(Report::Runner(handoff))));
+    for width in [360., 1160.] {
+        let labels = frame_height(&mut app, &ctx, width, 2400.);
+        assert!(
+            labels.iter().any(|s| s.contains("Run offline commands")),
+            "{width}: {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|s| s.contains("Copy view-export")),
+            "{width}: {labels:?}"
+        );
+    }
+
+    // 3. VerifySignature accepts ML-DSA-65 under PqRequired and rejects Ed25519 under PqRequired.
+    let ed_key = root.join("ed.key");
+    let pq_key = root.join("pq.key");
+    vault::keygen_with_algorithm(&ed_key, vault::SignatureAlgorithm::Ed25519).unwrap();
+    let pq_gen = vault::keygen_with_algorithm(&pq_key, vault::SignatureAlgorithm::MlDsa65).unwrap();
+    vault::sign_bundle(&located, &imported.plan_id, &ed_key).unwrap();
+    let err = engine::run(
+        &config_path,
+        Job::VerifySignature {
+            bundle: imported.path.clone(),
+            expected_public_key: None,
+            policy: vault::SignaturePolicy::PqRequired,
+            trust_anchor: None,
+        },
+        |_, _| true,
+    )
+    .err()
+    .expect("Ed25519 must be rejected under PqRequired");
+    assert!(err.starts_with("signature_policy_rejected:"));
+
+    vault::sign_bundle_with_options(&located, &imported.plan_id, &pq_key, true).unwrap();
+    let Report::SignatureVerified(sig) = engine::run(
+        &config_path,
+        Job::VerifySignature {
+            bundle: imported.path.clone(),
+            expected_public_key: Some(pq_gen.public_key_hex),
+            policy: vault::SignaturePolicy::PqRequired,
+            trust_anchor: None,
+        },
+        |_, _| true,
+    )
+    .unwrap() else {
+        panic!("expected signature verification report")
+    };
+    assert!(sig.post_quantum_verified);
+    assert_eq!(sig.historical_verified_count, 1);
+    app.navigate(Page::Report(Box::new(Report::SignatureVerified(sig))));
+    let sig_labels = frame_height(&mut app, &ctx, 900., 1000.);
+    assert!(
+        sig_labels
+            .iter()
+            .any(|s| s.contains("Owner signature verified")),
+        "{sig_labels:?}"
+    );
+    assert!(
+        sig_labels.iter().any(|s| s.contains("1 of 1 verified")),
+        "{sig_labels:?}"
+    );
+
+    // 4. VerifyLocatorIndex detects shared-origin false redundancy and renders cleanly.
+    let index_path = root.join("locator-index.json");
+    let zeros = "0".repeat(64);
+    let index_json = format!(
+        r#"{{
+  "schema_version": 1,
+  "locators": [
+    {{
+      "schema_version": 1,
+      "source_id": "mirror-test",
+      "repo_id": "example/parity-model",
+      "revision": "0123456789abcdef0123456789abcdef01234567",
+      "representation": "derivative",
+      "upstream_origin": "https://origin.example/repo",
+      "locator_uri": "https://mirror-a.example/model.gguf",
+      "files": [{{
+        "path": "model.gguf",
+        "digest_kind": "sha256",
+        "digest_value": "{zeros}",
+        "size_bytes": 10
+      }}]
+    }},
+    {{
+      "schema_version": 1,
+      "source_id": "mirror-test",
+      "repo_id": "example/parity-model",
+      "revision": "0123456789abcdef0123456789abcdef01234567",
+      "representation": "derivative",
+      "upstream_origin": "https://origin.example/repo",
+      "locator_uri": "https://mirror-b.example/model.gguf",
+      "files": [{{
+        "path": "model.gguf",
+        "digest_kind": "sha256",
+        "digest_value": "{zeros}",
+        "size_bytes": 10
+      }}]
+    }}
+  ]
+}}"#
+    );
+    fs::write(&index_path, index_json).unwrap();
+    let Report::LocatorIndex(idx) = engine::run(
+        &config_path,
+        Job::VerifyLocatorIndex {
+            index: index_path,
+            plan: None,
+        },
+        |_, _| true,
+    )
+    .unwrap() else {
+        panic!("expected locator index report")
+    };
+    assert_eq!(idx.nominal_locator_count, 2);
+    app.navigate(Page::Report(Box::new(Report::LocatorIndex(idx))));
+    let idx_labels = frame_height(&mut app, &ctx, 900., 1000.);
+    assert!(
+        idx_labels
+            .iter()
+            .any(|s| s.contains("Multi-locator recovery index")),
+        "{idx_labels:?}"
+    );
+
+    // 5. error_advice covers new PQ signing codes without leaking raw codes.
+    for (code, needle) in [
+        ("signature_key_revoked", "revoked"),
+        ("signature_policy_rejected", "verification policy"),
+        ("signature_missing", "owner signature"),
+        ("signature_invalid", "did not verify"),
+        ("invalid_trust_anchor", "trust anchor"),
+    ] {
+        let raw = format!("{code}: internal");
+        let advice = error_advice(&raw);
+        assert!(
+            advice.contains(needle) && !advice.contains(code),
+            "{code}: {advice}"
+        );
+    }
+}

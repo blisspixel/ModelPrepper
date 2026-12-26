@@ -6,19 +6,19 @@ Read [first steps](start.md) in your language. Open `START-HERE.txt` next to the
 
 ## Download
 
-Choose a desktop archive from [v0.26.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.26.0). The CLI installers install only the command-line program.
+Choose a desktop archive from [v0.27.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.27.0). The CLI installers install only the command-line program.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
-| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.26.0/modelprepper-v0.26.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
-| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.26.0/modelprepper-v0.26.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
-| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.26.0/modelprepper-v0.26.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
-| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.26.0/modelprepper-v0.26.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Apple silicon Mac | [macOS ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.27.0/modelprepper-v0.27.0-desktop-aarch64-apple-darwin.tar.gz) | `ModelPrepper.app` |
+| Windows x64 | [Windows ZIP](https://github.com/blisspixel/ModelPrepper/releases/download/v0.27.0/modelprepper-v0.27.0-desktop-x86_64-pc-windows-msvc.zip) | `modelprepper-desktop.exe` |
+| Linux x64 | [Linux x64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.27.0/modelprepper-v0.27.0-desktop-x86_64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
+| Linux ARM64 | [Linux ARM64](https://github.com/blisspixel/ModelPrepper/releases/download/v0.27.0/modelprepper-v0.27.0-desktop-aarch64-unknown-linux-gnu.tar.gz) | `./modelprepper-desktop` |
 
 These portable archives have GitHub build attestations and checksums. They have no Apple Developer ID, notarization or Windows publisher signature. Your OS may refuse to open them. Keep system protections enabled and [build from source](#run-from-a-checkout) if needed. Linux archives target `glibc 2.39+` (built on Ubuntu 24.04 LTS for x64 and ARM64 and checked against a `max-glibc 2.39` ELF symbol ceiling for Debian 13, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, and newer hosts) and require a graphical session with OpenGL. On Ubuntu with X11, install `libxkbcommon-x11-0`.
 
 1. Compare the downloaded file with its exact entry in the release's `SHA256SUMS`. For example, use `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. Stop on any mismatch.
-2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.26.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
+2. To check build provenance with GitHub CLI, run `gh attestation verify FILE -R blisspixel/ModelPrepper --source-ref refs/tags/v0.27.0 --signer-workflow blisspixel/ModelPrepper/.github/workflows/release.yml` with the archive filename in place of `FILE`.
 3. Extract to a new folder outside the vault. Keep the accompanying licenses and notices. [Back up the catalog](installation.md#before-upgrading) before opening an existing vault.
 4. To upgrade, close the app and extract the replacement separately. Removing the app folder leaves your config, catalog and models in their own locations.
 
@@ -49,7 +49,9 @@ These Linux examples use small local files. Choose an image for a larger view.
 - In **Add model**, choose a dated starter to fill in the form. Offline fit estimates use local hardware information. Test the actual model with your runtime before relying on it.
 - **Search Hugging Face** sends your keyword or tag to the publisher for one page of up to 20 candidates. **Open snapshot offline** reads a local schema 1 result instead. A missing entry proves nothing about availability. Preview a candidate and request a separate source review before approval.
 - **Read local model news feed** opens one RSS, Atom or JSON Feed file up to 1 MiB. Check conflicting claims with the publisher. Headlines cannot authorize a transfer.
-- In **Library**, use **Pin (protect)** to keep a revision protected or **Unpin** to lift that explicit pin. The retention preview shows how a policy would treat your copies and deletes nothing.
+- In **Library**, use **Pin (protect)** to keep a revision protected or **Unpin** to lift that explicit pin. The retention preview honors persisted `[retention]` settings from the config file and deletes nothing. Choose **Run offline** on a preserved model to generate read-only runner hand-off commands (`llama.cpp`, `Ollama`, `LM Studio`, `Jan`, `vLLM`) without executing a runtime or modifying the vault.
+- After **Verify files on this disk** matches a sealed copy, **Optional owner signature check** verifies `.modelprepper-bundle.sig.json` offline under `Allow legacy`, `PQ required`, or `Hybrid required` policy, with optional expected `key_id` or public key (64-hex Ed25519/key_id or 3904-hex ML-DSA-65) and optional offline trust anchor JSON.
+- In **Settings**, **Verify offline recovery locator** can toggle **Inspect multi-locator recovery index (--index)** to check shared-origin false redundancy completely offline.
 - **Linked tools** lets you choose a saved model and tool set, add a note and record the link. Verify the files separately. A saved link or even a successful integrity check cannot demonstrate offline use.
 
 ## Shortcuts and notices

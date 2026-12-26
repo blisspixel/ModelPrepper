@@ -422,6 +422,21 @@ impl OwnerKeyPair {
     }
 }
 
+/// Validate an expected owner public key or key_id hex string:
+/// either 64 hex chars (Ed25519 public key or SHA-256 key_id) or 3904 hex chars
+/// (FIPS 204 ML-DSA-65 public key).
+pub fn validate_expected_key_or_id_hex(raw: &str) -> Result<()> {
+    let ml_dsa_hex_len = ML_DSA_65_PK_BYTES * 2;
+    if raw.len() == 64 || raw.len() == ml_dsa_hex_len {
+        validate_hex(raw, raw.len())
+    } else {
+        Err(Error::new(
+            "invalid_hash",
+            "expected a 64-hex key_id/Ed25519 public key or 3904-hex ML-DSA-65 public key",
+        ))
+    }
+}
+
 pub(crate) fn decode_hex(raw: &str, expected_bytes: usize) -> Result<Vec<u8>> {
     validate_hex(raw, expected_bytes * 2)?;
     let mut out = Vec::with_capacity(expected_bytes);
@@ -1151,6 +1166,66 @@ fn verify_sig_record(
     Ok((alg, computed_id))
 }
 
+fn verify_historical_chain(
+    entries: &[HistoricalBundleSignature],
+    expected_bundle_id: &str,
+    actual_sha256: &str,
+    bundle_bytes: &[u8],
+) -> Result<usize> {
+    if entries.len() > MAX_HISTORICAL_SIGNATURES {
+        return Err(Error::new(
+            "signature_invalid",
+            "historical signature chain exceeds maximum of 16 entries",
+        ));
+    }
+    for (idx, entry) in entries.iter().enumerate() {
+        if idx == 0 {
+            if entry.historical_chain_sha256.is_some() {
+                return Err(Error::new(
+                    "signature_invalid",
+                    "historical signature chain prefix is truncated",
+                ));
+            }
+        } else {
+            if entry.schema_version != 3 {
+                return Err(Error::new(
+                    "signature_invalid",
+                    "chained historical signature entries after index 0 must be schema v3",
+                ));
+            }
+            let expected_prefix = historical_chain_sha256(&entries[..idx])?;
+            let matches = entry
+                .historical_chain_sha256
+                .as_deref()
+                .is_some_and(|recorded| recorded.eq_ignore_ascii_case(&expected_prefix));
+            if !matches {
+                return Err(Error::new(
+                    "signature_invalid",
+                    "historical signature chain continuity check failed",
+                ));
+            }
+        }
+        verify_sig_record(
+            entry.schema_version,
+            &entry.algorithm,
+            &entry.domain,
+            entry.key_id.as_deref(),
+            &entry.bundle_id,
+            &entry.bundle_sha256,
+            &entry.public_key_hex,
+            entry.secondary_public_key_hex.as_deref(),
+            &entry.signature_hex,
+            entry.secondary_signature_hex.as_deref(),
+            entry.signed_at_unix,
+            entry.historical_chain_sha256.as_deref(),
+            expected_bundle_id,
+            actual_sha256,
+            bundle_bytes,
+        )?;
+    }
+    Ok(entries.len())
+}
+
 /// Sign one verified custody bundle manifest with an owner Ed25519 key.
 /// Stores `.modelprepper-bundle.sig.json` beside `modelprepper-bundle.json`.
 pub fn sign_bundle(
@@ -1269,25 +1344,7 @@ pub fn sign_bundle_with_options(
             &bundle_bytes,
         )?;
         if let Some(entries) = existing.historical_signatures {
-            for entry in &entries {
-                verify_sig_record(
-                    entry.schema_version,
-                    &entry.algorithm,
-                    &entry.domain,
-                    entry.key_id.as_deref(),
-                    &entry.bundle_id,
-                    &entry.bundle_sha256,
-                    &entry.public_key_hex,
-                    entry.secondary_public_key_hex.as_deref(),
-                    &entry.signature_hex,
-                    entry.secondary_signature_hex.as_deref(),
-                    entry.signed_at_unix,
-                    entry.historical_chain_sha256.as_deref(),
-                    plan_id,
-                    &bundle_sha256,
-                    &bundle_bytes,
-                )?;
-            }
+            verify_historical_chain(&entries, plan_id, &bundle_sha256, &bundle_bytes)?;
             historical.extend(entries);
         }
         if historical.len() >= MAX_HISTORICAL_SIGNATURES {
@@ -1421,7 +1478,7 @@ pub fn verify_bundle_signature_with_options(
     trust_anchor_path: Option<&Path>,
 ) -> Result<BundleSignatureVerifyReport> {
     if let Some(expected) = expected_public_key {
-        validate_hex(expected, 64)?;
+        validate_expected_key_or_id_hex(expected)?;
     }
     let anchor = trust_anchor_path.map(load_trust_anchor).transpose()?;
     check_path(bundle_dir)?;
@@ -1479,7 +1536,12 @@ pub fn verify_bundle_signature_with_options(
     )?;
 
     let expected_key_matched = expected_public_key.map(|exp| {
-        exp.eq_ignore_ascii_case(&sig.public_key_hex) || exp.eq_ignore_ascii_case(&key_id)
+        exp.eq_ignore_ascii_case(&sig.public_key_hex)
+            || sig
+                .secondary_public_key_hex
+                .as_deref()
+                .is_some_and(|sec| exp.eq_ignore_ascii_case(sec))
+            || exp.eq_ignore_ascii_case(&key_id)
     });
     if expected_key_matched == Some(false) {
         return Err(Error::new(
@@ -1500,27 +1562,12 @@ pub fn verify_bundle_signature_with_options(
         anchor.as_ref(),
     )?;
 
-    let mut historical_verified_count = 0usize;
-    for entry in hist_entries {
-        verify_sig_record(
-            entry.schema_version,
-            &entry.algorithm,
-            &entry.domain,
-            entry.key_id.as_deref(),
-            &entry.bundle_id,
-            &entry.bundle_sha256,
-            &entry.public_key_hex,
-            entry.secondary_public_key_hex.as_deref(),
-            &entry.signature_hex,
-            entry.secondary_signature_hex.as_deref(),
-            entry.signed_at_unix,
-            entry.historical_chain_sha256.as_deref(),
-            &bundle.bundle_id,
-            &actual_sha256,
-            &bundle_bytes,
-        )?;
-        historical_verified_count += 1;
-    }
+    let historical_verified_count = verify_historical_chain(
+        hist_entries,
+        &bundle.bundle_id,
+        &actual_sha256,
+        &bundle_bytes,
+    )?;
 
     Ok(BundleSignatureVerifyReport {
         schema_version: 1,
@@ -2606,6 +2653,102 @@ mod tests {
                 .unwrap_err()
                 .code,
             "signature_invalid"
+        );
+
+        // Full 3904-hex ML-DSA-65 public key pinning works for standalone and hybrid keys.
+        fs::write(&sig_path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(
+            verify_bundle_signature_with_options(
+                &imported.path,
+                Some(&pq_gen.public_key_hex),
+                SignaturePolicy::PqRequired,
+                None,
+            )
+            .unwrap()
+            .expected_key_matched,
+            Some(true)
+        );
+        assert_eq!(
+            validate_expected_key_or_id_hex("abcd").unwrap_err().code,
+            "invalid_hash"
+        );
+
+        // Truncated history prefix (entries[0] has historical_chain_sha256) is refused.
+        let mut truncated = saved.clone();
+        truncated["historical_signatures"] =
+            serde_json::json!([saved["historical_signatures"][1].clone()]);
+        truncated["historical_chain_sha256"] = serde_json::json!(
+            historical_chain_sha256(
+                &serde_json::from_value::<Vec<HistoricalBundleSignature>>(
+                    truncated["historical_signatures"].clone()
+                )
+                .unwrap()
+            )
+            .unwrap()
+        );
+        fs::write(&sig_path, serde_json::to_vec(&truncated).unwrap()).unwrap();
+        assert_eq!(
+            verify_bundle_signature(&imported.path, None)
+                .unwrap_err()
+                .code,
+            "signature_invalid"
+        );
+
+        // Reordered / spliced multi-step history is refused.
+        let mut reordered = saved.clone();
+        let h0 = saved["historical_signatures"][0].clone();
+        let h1 = saved["historical_signatures"][1].clone();
+        reordered["historical_signatures"] = serde_json::json!([h1, h0]);
+        reordered["historical_chain_sha256"] = serde_json::json!(
+            historical_chain_sha256(
+                &serde_json::from_value::<Vec<HistoricalBundleSignature>>(
+                    reordered["historical_signatures"].clone()
+                )
+                .unwrap()
+            )
+            .unwrap()
+        );
+        fs::write(&sig_path, serde_json::to_vec(&reordered).unwrap()).unwrap();
+        assert_eq!(
+            verify_bundle_signature(&imported.path, None)
+                .unwrap_err()
+                .code,
+            "signature_invalid"
+        );
+
+        // Non-v3 entry at index > 0 is refused.
+        let mut non_v3 = saved.clone();
+        let dup_v2 = saved["historical_signatures"][0].clone();
+        non_v3["historical_signatures"] = serde_json::json!([dup_v2.clone(), dup_v2]);
+        non_v3["historical_chain_sha256"] = serde_json::json!(
+            historical_chain_sha256(
+                &serde_json::from_value::<Vec<HistoricalBundleSignature>>(
+                    non_v3["historical_signatures"].clone()
+                )
+                .unwrap()
+            )
+            .unwrap()
+        );
+        fs::write(&sig_path, serde_json::to_vec(&non_v3).unwrap()).unwrap();
+        assert_eq!(
+            verify_bundle_signature(&imported.path, None)
+                .unwrap_err()
+                .code,
+            "signature_invalid"
+        );
+
+        // Hybrid secondary 3904-hex ML-DSA-65 public key pinning succeeds.
+        sign_bundle_with_options(&config, &imported.plan_id, &hyb_key, false).unwrap();
+        assert_eq!(
+            verify_bundle_signature_with_options(
+                &imported.path,
+                hyb_gen.secondary_public_key_hex.as_deref(),
+                SignaturePolicy::HybridRequired,
+                None,
+            )
+            .unwrap()
+            .expected_key_matched,
+            Some(true)
         );
     }
 }

@@ -757,6 +757,12 @@ pub fn sign_drill_recipe(
         ));
     };
     let mut priors = existing_obs.prior_signatures.clone().unwrap_or_default();
+    if existing_obs.signer_public_key_hex.is_some() != existing_obs.signature_hex.is_some() {
+        return Err(Error::new(
+            "signature_invalid",
+            "existing drill observation is half-signed",
+        ));
+    }
     if let (Some(prev_pk), Some(prev_sig)) = (
         existing_obs.signer_public_key_hex.as_deref(),
         existing_obs.signature_hex.as_deref(),
@@ -768,13 +774,47 @@ pub fn sign_drill_recipe(
         let prev_pk_bytes = crate::vault::decode_hex(prev_pk, prev_alg.primary_pk_bytes())?;
         let prev_sec_pk_bytes = match (prev_alg, existing_obs.secondary_public_key_hex.as_deref()) {
             (crate::vault::SignatureAlgorithm::HybridEd25519MlDsa65, Some(raw_sec)) => {
+                if existing_obs.secondary_signature_hex.is_none() {
+                    return Err(Error::new(
+                        "signature_invalid",
+                        "hybrid drill observation is missing secondary_signature_hex",
+                    ));
+                }
                 Some(crate::vault::decode_hex(raw_sec, 1952)?)
             }
-            _ => None,
+            (crate::vault::SignatureAlgorithm::HybridEd25519MlDsa65, None) => {
+                return Err(Error::new(
+                    "signature_invalid",
+                    "hybrid drill observation is missing secondary_public_key_hex",
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(Error::new(
+                    "signature_invalid",
+                    "unexpected secondary_public_key_hex on non-hybrid drill observation",
+                ));
+            }
+            (_, None) => {
+                if existing_obs.secondary_signature_hex.is_some() {
+                    return Err(Error::new(
+                        "signature_invalid",
+                        "unexpected secondary_signature_hex on non-hybrid drill observation",
+                    ));
+                }
+                None
+            }
         };
-        let prev_key_id = existing_obs.signer_key_id.clone().unwrap_or_else(|| {
-            crate::vault::compute_key_id(prev_alg, &prev_pk_bytes, prev_sec_pk_bytes.as_deref())
-        });
+        let expected_key_id =
+            crate::vault::compute_key_id(prev_alg, &prev_pk_bytes, prev_sec_pk_bytes.as_deref());
+        if let Some(recorded_id) = existing_obs.signer_key_id.as_deref()
+            && !recorded_id.eq_ignore_ascii_case(&expected_key_id)
+        {
+            return Err(Error::new(
+                "signature_invalid",
+                "existing drill observation signer_key_id mismatch",
+            ));
+        }
+        let prev_key_id = expected_key_id;
         let prev_msg =
             if existing_obs.signature_algorithm.is_none() && existing_obs.signer_key_id.is_none() {
                 drill.signature_message()?
@@ -911,7 +951,7 @@ pub fn preflight_with_policy(
     trust_anchor_path: Option<&Path>,
 ) -> Result<Report> {
     if let Some(pk) = expected_public_key {
-        validate_hex(pk, 64)?;
+        crate::vault::validate_expected_key_or_id_hex(pk)?;
     }
     let trust_anchor = trust_anchor_path
         .map(crate::vault::load_trust_anchor)
@@ -1130,6 +1170,10 @@ pub fn preflight_with_policy(
         }
         if let Some(expected) = expected_public_key
             && !pk.eq_ignore_ascii_case(expected)
+            && !obs
+                .secondary_public_key_hex
+                .as_deref()
+                .is_some_and(|sec| sec.eq_ignore_ascii_case(expected))
             && !computed_key_id.eq_ignore_ascii_case(expected)
         {
             return Some("key_mismatch");
@@ -3687,7 +3731,7 @@ mod tests {
         let ed_key = root.join("ed.key");
         let pq_key = root.join("pq.key");
         let hyb_key = root.join("hyb.key");
-        crate::vault::keygen(&ed_key).unwrap();
+        let ed_gen = crate::vault::keygen(&ed_key).unwrap();
         let pq_gen =
             crate::vault::keygen_with_algorithm(&pq_key, crate::vault::SignatureAlgorithm::MlDsa65)
                 .unwrap();
@@ -3814,5 +3858,58 @@ mod tests {
         .unwrap();
         assert_eq!(missing.drill_signature, Some("missing"));
         assert_eq!(missing.offline_readiness, "stale");
+
+        // Full 3904-hex ML-DSA-65 public key pinning works in preflight_with_policy.
+        let pinned_pq = preflight_with_policy(
+            &pq_signed,
+            &root,
+            None,
+            false,
+            None,
+            Some(&pq_gen.public_key_hex),
+            crate::vault::SignaturePolicy::PqRequired,
+            None,
+        )
+        .unwrap();
+        assert_eq!(pinned_pq.drill_signature, Some("verified"));
+        assert_eq!(pinned_pq.offline_readiness, "task_passed");
+
+        // Half-signed existing observation is refused during renewal signing.
+        let mut half_signed = unsigned.clone();
+        half_signed
+            .recorded_drill
+            .as_mut()
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap()
+            .signer_public_key_hex = Some(ed_gen.public_key_hex.clone());
+        let half_path = root.join("half-signed.json");
+        fs::write(&half_path, serde_json::to_vec(&half_signed).unwrap()).unwrap();
+        assert_eq!(
+            sign_drill_recipe(&half_path, &pq_key, &root.join("half-out.json"))
+                .unwrap_err()
+                .code,
+            "invalid_recipe"
+        );
+
+        // Mismatched signer_key_id on existing observation is refused during renewal signing.
+        let mut bad_kid = pq_signed.clone();
+        bad_kid
+            .recorded_drill
+            .as_mut()
+            .unwrap()
+            .observation
+            .as_mut()
+            .unwrap()
+            .signer_key_id = Some("0".repeat(64));
+        let bad_kid_path = root.join("bad-kid.json");
+        fs::write(&bad_kid_path, serde_json::to_vec(&bad_kid).unwrap()).unwrap();
+        assert_eq!(
+            sign_drill_recipe(&bad_kid_path, &hyb_key, &root.join("bad-kid-out.json"))
+                .unwrap_err()
+                .code,
+            "signature_invalid"
+        );
     }
 }
