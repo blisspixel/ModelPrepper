@@ -360,7 +360,11 @@ mod tests {
         .unwrap();
         let ollama_multi = handoff(&config, &multi.plan_id, RunnerTarget::Ollama).unwrap();
         assert!(ollama_multi.commands[0].contains("MOD=$(mktemp)"));
-        assert!(ollama_multi.commands[0].contains("Q4_K_M/part-00001-of-00002.gguf"));
+        let expected_shard = Path::new("Q4_K_M")
+            .join("part-00001-of-00002.gguf")
+            .display()
+            .to_string();
+        assert!(ollama_multi.commands[0].contains(&expected_shard));
         assert!(!ollama_multi.commands[0].contains("/*.gguf"));
         assert!(!ollama_multi.commands[0].contains("/tmp/Modelfile"));
         assert!(
