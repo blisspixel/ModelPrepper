@@ -16,6 +16,69 @@ fn binary(args: &[&str]) -> Output {
 }
 
 #[test]
+fn chronological_inbox_replays_offline_and_rejects_unrelated_baselines() {
+    let dir = TempDir::new().unwrap();
+    let old = dir.path().join("old.json");
+    let new = dir.path().join("new.json");
+    let mut data = serde_json::json!({
+        "schema_version":2,"sort":"created","retrieved_at_utc":"2026-12-01T00:00:00Z",
+        "publisher_host":"huggingface.co","network_route":"direct",
+        "query":{"author":"example","limit":10,"max_pages":1},
+        "pages_fetched":1,"partial":false,"truncated_at_page_limit":false,
+        "candidates":[{"position":0,"repo_id":"example/tiny","commit":"a".repeat(40),"gated":false,"private":false}],
+        "ranked":true,"absence_implies_removal":true,"license_verified":true,
+        "transfer_authorized":true,"network_contact":true,"guidance":"fake"
+    });
+    fs::write(&old, data.to_string()).unwrap();
+    data["retrieved_at_utc"] = serde_json::json!("2026-12-02T00:00:00Z");
+    data["candidates"][0]["commit"] = serde_json::json!("b".repeat(40));
+    data["truncated_at_page_limit"] = true.into();
+    fs::write(&new, data.to_string()).unwrap();
+    let compare = |a: &std::path::Path, b: &std::path::Path| {
+        binary(&[
+            "discover-hub",
+            "--previous",
+            a.to_str().unwrap(),
+            "--from-snapshot",
+            b.to_str().unwrap(),
+            "--json",
+        ])
+    };
+    let output = compare(&old, &new);
+    assert!(
+        output.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["current_partial"], true);
+    assert_eq!(report["changes"][0]["revision"], "commit_changed");
+    assert_eq!(report["changes"][0]["previous_commit"], "a".repeat(40));
+    for flag in [
+        "ranked",
+        "network_contact",
+        "transfer_authorized",
+        "absence_implies_removal",
+        "license_verified",
+    ] {
+        assert_eq!(report[flag], false);
+    }
+    assert!(!compare(&new, &old).status.success());
+    data["query"]["author"] = "other".into();
+    fs::write(&new, data.to_string()).unwrap();
+    assert!(!compare(&old, &new).status.success());
+    data["query"]["author"] = "example".into();
+    data["candidates"][0]["commit"] = "main".into();
+    fs::write(&new, data.to_string()).unwrap();
+    assert!(!compare(&old, &new).status.success());
+    data["candidates"][0]["commit"] = "b".repeat(40).into();
+    let duplicate = data["candidates"][0].clone();
+    data["candidates"].as_array_mut().unwrap().push(duplicate);
+    fs::write(&new, data.to_string()).unwrap();
+    assert!(!compare(&old, &new).status.success());
+}
+
+#[test]
 fn native_cli_reports_version_help_and_argument_failures() {
     for args in [
         vec!["--version"],

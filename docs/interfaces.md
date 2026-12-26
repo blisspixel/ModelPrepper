@@ -36,7 +36,7 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | `propose` | Save an immutable `SourceReview` and `Proposal` in the catalog (pending your explicit decision). | Yes |
 | `proposals list` / `proposals show` | Page through saved reviews or inspect one 64-hex `plan_id` offline. | No |
 | `decide` | Record `--decision approve` (binding selection, bounds, disk, and policy) or `reject` on a saved plan. | No |
-| `discover-hub` | Bounded manual Hugging Face model query (up to 20 results per page) with optional offline snapshot export; never ranks or approves. | Yes |
+| `discover-hub` | Bounded manual publisher query (default 20, maximum 100 per page). [Compare chronological snapshots](contracts.md#compare-discovery-snapshots) live or offline without granting a transfer. | Yes |
 | `scout` | Offline URL preview or opt-in `--check` / `--replay` for one exact pinned weight file. | With `--check` |
 | `news-check` | Bounded offline reader for local JSON Feed 1.1, RSS 2.0, and Atom files (1 MiB / 200-item cap; DTD/XXE refused). | No |
 

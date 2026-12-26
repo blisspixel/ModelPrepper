@@ -408,10 +408,16 @@ pub enum ReviewCommand {
         /// Maximum pages to fetch in one run (1 to 5).
         #[arg(long, default_value_t = 2, conflicts_with = "from_snapshot")]
         max_pages: u32,
-        /// Optional new file path to save the schema-1 discovery snapshot JSON.
+        /// Fetch newest repositories first by creation or last modification.
+        #[arg(long, value_enum, conflicts_with = "from_snapshot")]
+        sort: Option<crate::hub_discovery::DiscoverySort>,
+        /// Compare against an earlier snapshot with the same chronological query.
+        #[arg(long)]
+        previous: Option<PathBuf>,
+        /// Save this scan to a new file, even when comparing with a previous scan.
         #[arg(long, conflicts_with = "from_snapshot")]
         output: Option<PathBuf>,
-        /// Inspect a previously saved schema-1 discovery snapshot completely offline.
+        /// Inspect a saved discovery snapshot completely offline.
         #[arg(long)]
         from_snapshot: Option<PathBuf>,
     },
@@ -1490,11 +1496,17 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             filter,
             limit,
             max_pages,
+            sort,
+            previous,
             output,
             from_snapshot,
         } => {
+            use crate::hub_discovery::{
+                compare_snapshots, discover_sorted, load_snapshot, save_snapshot,
+            };
+            let previous = previous.as_deref().map(load_snapshot).transpose()?;
             let report = if let Some(path) = from_snapshot {
-                crate::hub_discovery::load_snapshot(&path)?
+                load_snapshot(&path)?
             } else {
                 let query = crate::hub_discovery::DiscoveryQuery {
                     search,
@@ -1504,14 +1516,28 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
                     max_pages,
                 };
                 query.validate()?;
-                let snap =
-                    crate::hub_discovery::discover_hub(&query, network_proxy(config)?.as_deref())?;
-                if let Some(out_path) = output {
-                    crate::hub_discovery::save_snapshot(&out_path, &snap)?;
+                if let Some(prior) = &previous {
+                    prior.check_scope(&query, sort, "huggingface.co")?;
                 }
-                snap
+                discover_sorted(&query, network_proxy(config)?.as_deref(), sort)?
             };
-            show(&view, &report, true, crate::present::render_hub_discovery)
+            let comparison = previous
+                .as_ref()
+                .map(|prior| compare_snapshots(prior, &report))
+                .transpose()?;
+            if let Some(path) = output {
+                save_snapshot(&path, &report)?;
+            }
+            if let Some(changes) = comparison {
+                show(
+                    &view,
+                    &changes,
+                    true,
+                    crate::present::render_discovery_comparison,
+                )
+            } else {
+                show(&view, &report, true, crate::present::render_hub_discovery)
+            }
         }
     }
 }

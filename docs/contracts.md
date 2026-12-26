@@ -409,7 +409,21 @@ Only `complete_digest_match` exits successfully. All selected file declarations 
 
 ## Bounded paginated Hugging Face discovery
 
-`modelprepper discover-hub [--config FILE] --search/--author/--filter [--limit 1..100] [--max-pages 1..5] [--output FILE]` executes an explicit Hugging Face `/api/models` query over the configured network route with hard 1 MiB per-page, 5-page, and 500-candidate ceilings. Pagination follows `Link: <...>; rel="next"` only when the URL stays on the exact same origin and `/api/models` path. An interrupted later page or hit page ceiling sets `partial: true` without discarding earlier pages. Saved schema-1 snapshots (`--output FILE`, exclusive creation) can be replayed completely offline with `--from-snapshot FILE`. Every report keeps `ranked: false`, `absence_implies_removal: false`, `license_verified: false`, and `transfer_authorized: false`.
+`modelprepper discover-hub [--config FILE] --search/--author/--filter [--limit 1..100] [--max-pages 1..5] [--output FILE]` executes an explicit Hugging Face `/api/models` query over the configured network route with hard 1 MiB per-page, 5-page, and 500-candidate ceilings. Pagination follows `Link: <...>; rel="next"` only when the URL stays on the exact same origin and `/api/models` path. An interrupted later page or hit page ceiling sets `partial: true` without discarding earlier pages. Save a new snapshot with `--output FILE` (exclusive creation) and replay it offline with `--from-snapshot FILE`. Queries without a sort keep schema 1. Every report keeps `ranked: false`, `absence_implies_removal: false`, `license_verified: false`, and `transfer_authorized: false`.
+
+### Compare discovery snapshots
+
+In builds after v0.28.0, `--sort created` requests newest repositories first and `--sort modified` requests recently edited repositories first. Both produce schema 2 with the order, creation time and advertised lowercase 40-hex commit when available. Dates and commits are unverified publisher metadata. Neither option schedules a scan.
+
+```sh
+modelprepper discover-hub --author Qwen --sort modified --output earlier.json
+modelprepper discover-hub --author Qwen --sort modified --previous earlier.json --output later.json
+modelprepper discover-hub --previous earlier.json --from-snapshot later.json --json
+```
+
+Run the second command later. It saves the new scan and prints a comparison. The last command compares both files offline. Use the same publisher host, terms, sort, page size and page count. A reversed observation time is refused. A legacy schema-1 file can still be read alone.
+
+The comparison lists current rows in retrieval order. `newly_observed` means absent from the earlier window. `commit_changed` can be a documentation edit. `same_commit` appears only when access flags changed. `unknown` means a shared row lacks a usable commit. Compare the previous and current gated and private flags before checking actual access with `scout`. The `unchanged` count covers matching commits and flags. The `not_observed` count includes earlier rows outside the current window. Absence cannot establish deletion. Check `previous_partial` and `current_partial` and retain the last complete baseline if a scan was interrupted or truncated.
 
 ## Read-only keyboard terminal view
 
