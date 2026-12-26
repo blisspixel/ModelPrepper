@@ -60,18 +60,18 @@ The native desktop app wraps the same Rust library as the CLI for Linux x64/ARM6
 
 ## Install and build
 
-Current `v0.x` previews publish checksummed artifacts and GitHub build attestations as prereleases (`v0.27.0`). Clean-machine multi-OS and physical media drills remain tracked in [roadmap](docs/roadmap.md). See [installation](docs/installation.md) for checksum verification, offline archive flags, [local traces and disk encryption](docs/storage.md#local-traces-disk-encryption-and-wiping), and catalog backup instructions before upgrading.
+Current `v0.x` previews publish checksummed artifacts and GitHub build attestations as prereleases (`v0.28.0`). Clean-machine multi-OS and physical media drills remain tracked in [roadmap](docs/roadmap.md). See [installation](docs/installation.md) for checksum verification, offline archive flags, [local traces and disk encryption](docs/storage.md#local-traces-disk-encryption-and-wiping), and catalog backup instructions before upgrading.
 
 - **Windows PowerShell (CLI):**
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.27.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.ps1))) -Version v0.28.0
 ```
 
 - **Linux / macOS Apple silicon (CLI):**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.27.0
+curl -fsSL https://raw.githubusercontent.com/blisspixel/ModelPrepper/main/install.sh | sh -s -- --version v0.28.0
 ```
 
 - **Build from source** with the [pinned Rust toolchain](rust-toolchain.toml):

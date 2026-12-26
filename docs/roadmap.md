@@ -1,6 +1,13 @@
 # Roadmap
 
-The [v0.27.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.27.0) builds on `v0.26.0` with versioned post-quantum (`ml-dsa-65` and hybrid) owner signing, historical chain continuity and full ML-DSA-65 key pinning, hardened `runner` and `mcp --print-config` quoting, the read-only `vault_runner_handoff` MCP tool (12 tools total), Desktop `[retention]` config parity, and Desktop parity for runner hand-off, owner signature verification, and multi-locator recovery index checks. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+The [v0.28.0 preview](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.28.0) builds on `v0.27.0` with dual SHA-256 and SHA-512 installer verification (`install.sh` and `install.ps1`), TUI `[retention]` config parity across CLI/MCP/Desktop/TUI, starter rush-stage plus separate custody/offline-task evidence, and recorded `v0.27.0` Linux qualification drill receipts. A bundle rebuild does not recover grants or all catalog history. [Back up the catalog before upgrading](installation.md#before-upgrading). [Implementation status](implementation-status.md) and [contracts](contracts.md) describe the current CLI.
+
+## Delivered in v0.28.0
+
+1. Dual SHA-256 and SHA-512 installer verification ([#112](https://github.com/blisspixel/ModelPrepper/issues/112)): `install.sh` (`--sha512`) and `install.ps1` (`-Sha512`) verify optional offline SHA-512 digests and automatically fetch and strictly verify `SHA512SUMS` on online installs when published (14/14 installer checks).
+2. Complete `[retention]` config parity ([#140](https://github.com/blisspixel/ModelPrepper/issues/140)): `tui` now loads `RetentionPolicy::default_for(config)` and preserves toggled modes across refreshes in both directions, aligning CLI, MCP, Desktop, and TUI (automatic deletion remains disabled).
+3. Starter rush-order and separate evidence fields ([#136](https://github.com/blisspixel/ModelPrepper/issues/136)): `add --starter` and Desktop starter cards report `rush_stage` (`first_minutes` / `first_hours`), `custody_status` (`vault_not_checked`, `not_in_vault`, `recorded_in_vault`), and `offline_task: "untested"` independently of fit estimates.
+4. Recorded `v0.27.0` Linux qualification drills ([#260](https://github.com/blisspixel/ModelPrepper/issues/260), [#151](https://github.com/blisspixel/ModelPrepper/issues/151), [#140](https://github.com/blisspixel/ModelPrepper/issues/140), [#112](https://github.com/blisspixel/ModelPrepper/issues/112), [#137](https://github.com/blisspixel/ModelPrepper/issues/137)) in [validation drills](validation-drills.md#december-26-2026-v0270-linux-qualification-drills).
 
 ## Delivered in v0.27.0
 

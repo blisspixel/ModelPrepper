@@ -281,3 +281,28 @@ All drills below used the published `v0.26.0` Linux `x86_64` prerelease archives
 - Physical power-loss/unplug testing and live reboot-with-detached-disk qualification remain open (`#80`, `#107`).
 - Live Omarchy shell session verification (`#19`) and optional interactive write paths for MCP/TUI (`#151`) remain separate tracks.
 - Automatic retention removal (`#140`) stays gated on explicit owner sign-off and cross-OS recovery confidence; dependency holds `#148` and `#177` expire `2027-03-12`.
+
+## December 26, 2026 v0.27.0 Linux qualification drills
+
+All drills below used the published `v0.27.0` Linux `x86_64` prerelease archives built from `8ecb2b569b0a69ab0c19e439f7fe355ab5e89751` (`main` CI run `51944716803`, Release run `51950367824`, 10 assets). Both archives passed `SHA256SUMS`, `SHA512SUMS`, and SLSA provenance v1 attestation verification (`--source-ref refs/tags/v0.27.0`). Temporary drill directories were removed immediately after verification.
+
+### 1. Release verification and host upgrades (#224, #112)
+
+- CLI archive SHA-256: `7278e8ac35efbcca95e677228e57afbedb329338db5bfa7b49627282fd10180f`; installed binary SHA-256: `ffa7a5bcc724f6745c82d181574410f52841c1422f744305943c2e97de0a1c2e`.
+- Desktop archive SHA-256: `4231c3ef4a8025eb42065f747b0b0ae0739b2041a86b8d5177ff5ecb006b6ed7`; installed binary SHA-256: `daea8bfb1abdbf105f20bd92daa29ca0c35c9cf5373de8c760c6cc08dde9fad2`.
+- Desktop `--check-version 0.27.0` and `--smoke-test` passed on Linux `x86_64`.
+- Live `modelprepper update --check --version v0.27.0 --json` reported `status: "up_to_date"`, `prerelease: true`, `updated: false`. Default `update --check --json` refused prereleases with `no_stable_release`. Setting `HTTPS_PROXY` and `ALL_PROXY` to an unreachable `socks5h://` loopback port failed closed with `release_unavailable` and did not echo the proxy endpoint.
+- On the headless Ubuntu 26.04 VM (`31` originals, `0` damaged, `22` pending reviews untouched, `5.23 TB` free), `runner --target ollama` emitted `MOD=$(mktemp)` with cleanup and no `/tmp/Modelfile`, and pre-/post-upgrade catalog backups matched SHA-256.
+
+### 2. Post-quantum bundle signing, renewal chains, drill receipts, and trust anchors (#260)
+
+- Generated `0600` owner keys for `ed25519`, `ml-dsa-65`, and `hybrid-ed25519-ml-dsa-65` on a disposable vault.
+- An `ed25519` bundle signature was rejected under `--policy pq-required` and past `classical_deprecation_unix` (`signature_policy_rejected`).
+- Non-destructive renewal (`ed25519 -> ml-dsa-65 -> hybrid-ed25519-ml-dsa-65`) verified with full 3904-hex ML-DSA-65 `--public-key` pinning (`historical_verified_count: 1`) and 64-hex hybrid `key_id` pinning (`historical_verified_count: 2`). An active trust anchor passed (`trust_anchor_matched: true`), and a revoked anchor failed with `signature_key_revoked`.
+- `sign drill` with `ml-dsa-65` passed `readiness --signature-policy pq-required --public-key <3904-hex> --trust-anchor` (`offline_readiness: "task_passed"`, `drill_signature: "verified"`, `drill_post_quantum_verified: true`). Renewing with `hybrid-ed25519-ml-dsa-65` passed `hybrid-required` (`drill_historical_signatures: 1`) and degraded to `stale` (`key_revoked`) against a revoked anchor.
+
+### 3. MCP `vault_runner_handoff` and retention parity (#151, #140)
+
+- Over stdio, `tools/list` exposed 12 read-only tools; `vault_runner_handoff` returned `mktemp`-based Ollama and `llama-server` commands; write tool `decide` was refused (`-32602`); and catalog SQLite SHA-256 stayed byte-identical before and after (`6b9150d867c829be2426e3014bb52380dcb7fd6a02bcbe27fe938a2f685821af`).
+- `settings --config <cfg> preset prepared` followed by `retention-preview --config <cfg>` returned `dry_run: true`, `mode: "make-room"`, `keep_revisions: 2`.
+- `verify-locator --index` without `--plan` returned `nominal_locator_count: 2`, `independent_origin_count: 0`, `false_redundancy: false`.

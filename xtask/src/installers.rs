@@ -58,6 +58,26 @@ impl Case {
     }
 
     fn install_with(&self, archive: &Path, digest: &str, version: &str) -> Result<Output> {
+        self.install_with_optional_sha512(archive, digest, None, version)
+    }
+
+    fn install_with_sha512(
+        &self,
+        archive: &Path,
+        digest: &str,
+        digest512: &str,
+        version: &str,
+    ) -> Result<Output> {
+        self.install_with_optional_sha512(archive, digest, Some(digest512), version)
+    }
+
+    fn install_with_optional_sha512(
+        &self,
+        archive: &Path,
+        digest: &str,
+        digest512: Option<&str>,
+        version: &str,
+    ) -> Result<Output> {
         let script = crate::root().join(if WINDOWS { "install.ps1" } else { "install.sh" });
         let mut command = if WINDOWS {
             let mut command = Command::new("powershell");
@@ -76,6 +96,9 @@ impl Case {
                 .args(["-Version", version, "-ArchivePath"])
                 .arg(archive)
                 .args(["-Sha256", digest]);
+            if let Some(d512) = digest512 {
+                command.args(["-Sha512", d512]);
+            }
             command
         } else {
             let mut command = Command::new("sh");
@@ -86,6 +109,9 @@ impl Case {
                 .args(["--version", version, "--archive"])
                 .arg(archive)
                 .args(["--sha256", digest]);
+            if let Some(d512) = digest512 {
+                command.args(["--sha512", d512]);
+            }
             command
         };
         for name in ["TMPDIR", "TMP", "TEMP"] {
@@ -717,9 +743,30 @@ fn destination_file_collision_does_not_replace_user_data(case: &Case) -> Result<
     Ok(())
 }
 
+fn sha512_verification_and_mismatch_rejection(case: &Case) -> Result<()> {
+    let bytes = read(&case.archive)?;
+    let good512 = sha512(&bytes);
+    let version = format!("v{}", case.version);
+    let ok = case.install_with_sha512(&case.archive, &case.digest, &good512, &version)?;
+    ensure!(ok.ok(), "valid SHA-512 install failed: {}", ok.stderr);
+    let installed = read(&case.executable)?;
+
+    let bad512 = "0".repeat(128);
+    let bad = case.install_with_sha512(&case.archive, &case.digest, &bad512, &version)?;
+    ensure!(!bad.ok(), "wrong SHA-512 unexpectedly succeeded");
+    ensure!(
+        bad.stderr.contains("SHA-512 checksum mismatch"),
+        "{}",
+        bad.stderr
+    );
+    ensure!(read(&case.executable)? == installed);
+    ensure!(case.leftovers()?.is_empty());
+    Ok(())
+}
+
 type Test = fn(&Case) -> Result<()>;
 
-const TESTS: [(&str, Test); 13] = [
+const TESTS: [(&str, Test); 14] = [
     (
         "installed_cli_adds_a_disk_to_an_initialized_vault",
         installed_cli_adds_a_disk_to_an_initialized_vault,
@@ -771,6 +818,10 @@ const TESTS: [(&str, Test); 13] = [
     (
         "destination_file_collision_does_not_replace_user_data",
         destination_file_collision_does_not_replace_user_data,
+    ),
+    (
+        "sha512_verification_and_mismatch_rejection",
+        sha512_verification_and_mismatch_rejection,
     ),
 ];
 
