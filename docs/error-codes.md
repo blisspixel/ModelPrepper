@@ -128,6 +128,7 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `invalid_source_metadata` | `permanent` |
 | `invalid_tool_link_note` | `permanent` |
 | `invalid_tool_name` | `permanent` |
+| `invalid_trust_anchor` | `permanent` |
 | `invalid_tui_tab` | `permanent` |
 | `invalid_url` | `permanent` |
 | `invalid_usage` | `permanent` |
@@ -222,7 +223,9 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `setup_changed` | `permanent` |
 | `signature_invalid` | `permanent` |
 | `signature_key_mismatch` | `permanent` |
+| `signature_key_revoked` | `permanent` |
 | `signature_missing` | `permanent` |
+| `signature_policy_rejected` | `permanent` |
 | `size_mismatch` | `transient` |
 | `size_overflow` | `permanent` |
 | `snapshot_too_large` | `permanent` |
@@ -261,6 +264,7 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `unsafe_staging_path` | `permanent` |
 | `unsafe_tool_source` | `permanent` |
 | `unsafe_vault_path` | `permanent` |
+| `unsupported_algorithm` | `permanent` |
 | `unsupported_catalog_filesystem` | `permanent` |
 | `unsupported_catalog_schema` | `permanent` |
 | `unsupported_discovery_schema` | `permanent` |

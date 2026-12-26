@@ -40,10 +40,16 @@ pub use scrub::{RepairReport, ScrubEntry, ScrubReport, repair, scrub};
 mod signing;
 pub use signing::{
     BUNDLE_SIG_NAME, BUNDLE_SIG_TMP, BundleSignatureReport, BundleSignatureVerifyReport,
-    KeygenReport, OmsInspectionReport, inspect_oms_envelope, keygen, sign_bundle,
-    verify_bundle_signature,
+    KeygenReport, OmsInspectionReport, SignatureAlgorithm, SignaturePolicy, TrustAnchorKey,
+    TrustAnchorSet, inspect_oms_envelope, keygen, keygen_with_algorithm, load_trust_anchor,
+    sign_bundle, sign_bundle_with_options, verify_bundle_signature,
+    verify_bundle_signature_with_options,
 };
-pub(crate) use signing::{load_ed25519_keypair, verify_ed25519};
+pub(crate) use signing::{
+    compute_key_id, decode_hex, evaluate_policy_and_anchor, load_owner_keypair,
+    verify_owner_signature,
+};
+pub(crate) use watch::unix_now as watch_unix_now;
 mod view;
 pub use view::{VIEW_MANIFEST, ViewExport, export_view};
 mod parity;

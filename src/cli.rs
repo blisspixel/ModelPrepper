@@ -721,7 +721,7 @@ pub enum LocalCopiesCommand {
         #[command(subcommand)]
         action: ParityAction,
     },
-    /// Owner Ed25519 signing, verification, and OMS envelope inspection.
+    /// Owner Ed25519, ML-DSA-65, or hybrid signing, verification, and OMS inspection.
     Sign {
         #[command(subcommand)]
         action: SignAction,
@@ -911,13 +911,16 @@ pub enum ParityAction {
 #[derive(Debug, Subcommand)]
 #[command(term_width = 80)]
 pub enum SignAction {
-    /// Generate a fresh private Ed25519 owner signing key file.
+    /// Generate a fresh private owner signing key file (ed25519, ml-dsa-65, or hybrid-ed25519-ml-dsa-65).
     Keygen {
         /// New absolute path for the private key file.
         #[arg(long)]
         output: PathBuf,
+        /// Key algorithm: ed25519 (default), ml-dsa-65, or hybrid-ed25519-ml-dsa-65.
+        #[arg(long, default_value = "ed25519")]
+        algorithm: String,
     },
-    /// Sign one verified custody bundle manifest with an owner Ed25519 key.
+    /// Sign or renew one verified custody bundle manifest with an owner key.
     Bundle {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
@@ -925,25 +928,34 @@ pub enum SignAction {
         /// Custody plan id to sign.
         #[arg(long)]
         plan: String,
-        /// Absolute path to the private Ed25519 key file.
+        /// Absolute path to the private owner key file.
         #[arg(long)]
         key: PathBuf,
+        /// Preserve the existing verified signature in historical_signatures while issuing a v3 renewal.
+        #[arg(long)]
+        renew: bool,
     },
-    /// Verify an owner Ed25519 signature over a bundle manifest offline.
+    /// Verify an owner signature over a bundle manifest offline.
     Verify {
         /// Directory holding `modelprepper-bundle.json` and its signature sidecar.
         #[arg(long)]
         bundle: PathBuf,
-        /// Optional expected lowercase 64-hex Ed25519 public key.
+        /// Optional expected lowercase 64-hex key_id or Ed25519 public key hex.
         #[arg(long)]
         public_key: Option<String>,
+        /// Verification policy: allow-legacy (default), pq-required, or hybrid-required.
+        #[arg(long, default_value = "allow-legacy")]
+        policy: String,
+        /// Optional absolute path to a trust anchor JSON file.
+        #[arg(long)]
+        trust_anchor: Option<PathBuf>,
     },
-    /// Sign a readiness recipe's version 2 recorded drill observation offline.
+    /// Sign or renew a readiness recipe's version 2 recorded drill observation offline.
     Drill {
         /// Input readiness recipe JSON file.
         #[arg(long)]
         recipe: PathBuf,
-        /// Absolute path to the private Ed25519 key file.
+        /// Absolute path to the private owner key file.
         #[arg(long)]
         key: PathBuf,
         /// New absolute output path for the signed recipe JSON file.
@@ -1051,9 +1063,15 @@ pub enum PreviewCommand {
         /// Verify this retained log against the digest in a version 2 prior drill.
         #[arg(long)]
         evidence_log: Option<PathBuf>,
-        /// Require the recorded drill Ed25519 signature to match this 64-hex public key.
+        /// Require the recorded drill signature to match this 64-hex key_id or Ed25519 public key.
         #[arg(long)]
         public_key: Option<String>,
+        /// Drill signature policy: allow-legacy (default), pq-required, or hybrid-required.
+        #[arg(long, default_value = "allow-legacy")]
+        signature_policy: String,
+        /// Optional absolute path to a trust anchor JSON file.
+        #[arg(long)]
+        trust_anchor: Option<PathBuf>,
         /// Directory containing the recipe's retained runtime artifact. Defaults to the model directory.
         #[arg(long)]
         runtime_root: Option<PathBuf>,
@@ -2182,20 +2200,42 @@ fn execute_parity(action: ParityAction, view: View) -> Result<CommandOutput> {
 #[inline(never)]
 fn execute_sign(action: SignAction, view: View) -> Result<CommandOutput> {
     match action {
-        SignAction::Keygen { output } => {
-            let report = crate::vault::keygen(&output)?;
+        SignAction::Keygen { output, algorithm } => {
+            let alg = crate::vault::SignatureAlgorithm::parse(&algorithm)?;
+            let report = crate::vault::keygen_with_algorithm(&output, alg)?;
             show(&view, &report, true, |r| {
                 crate::present::render_keygen(r, view.columns)
             })
         }
-        SignAction::Bundle { config, plan, key } => {
-            let report = crate::vault::sign_bundle(&located_config(&config)?, &plan, &key)?;
+        SignAction::Bundle {
+            config,
+            plan,
+            key,
+            renew,
+        } => {
+            let report = crate::vault::sign_bundle_with_options(
+                &located_config(&config)?,
+                &plan,
+                &key,
+                renew,
+            )?;
             show(&view, &report, true, |r| {
                 crate::present::render_bundle_sign(r, view.columns)
             })
         }
-        SignAction::Verify { bundle, public_key } => {
-            let report = crate::vault::verify_bundle_signature(&bundle, public_key.as_deref())?;
+        SignAction::Verify {
+            bundle,
+            public_key,
+            policy,
+            trust_anchor,
+        } => {
+            let policy = crate::vault::SignaturePolicy::parse(&policy)?;
+            let report = crate::vault::verify_bundle_signature_with_options(
+                &bundle,
+                public_key.as_deref(),
+                policy,
+                trust_anchor.as_deref(),
+            )?;
             show(&view, &report, report.ok, |r| {
                 crate::present::render_bundle_verify_sig(r, view.columns)
             })
@@ -2300,16 +2340,21 @@ fn execute_preview(cmd: PreviewCommand, _quiet: bool, view: View) -> Result<Comm
             full_hash,
             evidence_log,
             public_key,
+            signature_policy,
+            trust_anchor,
             runtime_root,
         } => {
             let recipe = crate::readiness::Recipe::parse(&read_text(&recipe)?)?;
-            let report = crate::readiness::preflight_pinned(
+            let policy = crate::vault::SignaturePolicy::parse(&signature_policy)?;
+            let report = crate::readiness::preflight_with_policy(
                 &recipe,
                 &path,
                 runtime_root.as_deref(),
                 full_hash,
                 evidence_log.as_deref(),
                 public_key.as_deref(),
+                policy,
+                trust_anchor.as_deref(),
             )?;
             let log_ok = report.evidence_log.as_ref().is_none_or(|log| log.matched());
             show(&view, &report, log_ok, |report| {

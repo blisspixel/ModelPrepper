@@ -2307,3 +2307,150 @@ fn retention_preview_uses_persisted_config_defaults_and_allows_overrides() {
     assert_eq!(ov["policy"]["keep_revisions"], 5);
     assert_eq!(ov["policy"]["stash_cap_bytes"], 2_000_000_000u64);
 }
+
+#[test]
+fn pq_hybrid_signing_renewal_and_policy_cli() {
+    let dir = TempDir::new().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let models = root.join("models");
+    let cfg = root.join("config.toml");
+    let src = root.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("model.safetensors"), b"tiny-weights").unwrap();
+
+    assert!(
+        binary(&[
+            "setup",
+            "--root",
+            models.to_str().unwrap(),
+            "--budget",
+            "10 GB",
+            "--reserve",
+            "1 GB",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--yes",
+        ])
+        .status
+        .success()
+    );
+    let mut parsed = modelprepper::Config::parse(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    parsed.storage.min_free_bytes = 1024;
+    let imported = modelprepper::vault::import_baseline(
+        &parsed,
+        &src,
+        "example/pq-cli",
+        "0123456789abcdef0123456789abcdef01234567",
+        "primary",
+    )
+    .unwrap();
+
+    let ed_key = root.join("ed.key");
+    let hyb_key = root.join("hyb.key");
+    assert!(
+        binary(&[
+            "sign",
+            "keygen",
+            "--algorithm",
+            "ed25519",
+            "--output",
+            ed_key.to_str().unwrap(),
+            "--json",
+        ])
+        .status
+        .success()
+    );
+    let hyb_out = binary(&[
+        "sign",
+        "keygen",
+        "--algorithm",
+        "hybrid-ed25519-ml-dsa-65",
+        "--output",
+        hyb_key.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(hyb_out.status.success(), "{hyb_out:?}");
+    let hyb_json: serde_json::Value = serde_json::from_slice(&hyb_out.stdout).unwrap();
+    assert_eq!(hyb_json["algorithm"], "hybrid-ed25519-ml-dsa-65");
+
+    assert!(
+        binary(&[
+            "sign",
+            "bundle",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--plan",
+            &imported.plan_id,
+            "--key",
+            ed_key.to_str().unwrap(),
+            "--json",
+        ])
+        .status
+        .success()
+    );
+    assert!(
+        !binary(&[
+            "sign",
+            "verify",
+            "--bundle",
+            imported.path.to_str().unwrap(),
+            "--policy",
+            "pq-required",
+            "--json",
+        ])
+        .status
+        .success()
+    );
+
+    let renew_out = binary(&[
+        "sign",
+        "bundle",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--plan",
+        &imported.plan_id,
+        "--key",
+        hyb_key.to_str().unwrap(),
+        "--renew",
+        "--json",
+    ]);
+    assert!(renew_out.status.success(), "{renew_out:?}");
+    let renew_json: serde_json::Value = serde_json::from_slice(&renew_out.stdout).unwrap();
+    assert_eq!(renew_json["renewed_from_count"], 1);
+
+    let anchor_path = root.join("anchor.json");
+    fs::write(
+        &anchor_path,
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "policy": "hybrid-required",
+            "keys": [{
+                "key_id": hyb_json["key_id"],
+                "algorithm": "hybrid-ed25519-ml-dsa-65",
+                "public_key_hex": hyb_json["public_key_hex"],
+                "secondary_public_key_hex": hyb_json["secondary_public_key_hex"],
+                "status": "active"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let verify_out = binary(&[
+        "sign",
+        "verify",
+        "--bundle",
+        imported.path.to_str().unwrap(),
+        "--policy",
+        "pq-required",
+        "--trust-anchor",
+        anchor_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(verify_out.status.success(), "{verify_out:?}");
+    let vj: serde_json::Value = serde_json::from_slice(&verify_out.stdout).unwrap();
+    assert_eq!(vj["post_quantum_verified"], true);
+    assert_eq!(vj["classical_only"], false);
+    assert_eq!(vj["policy"], "hybrid-required");
+    assert_eq!(vj["historical_verified_count"], 1);
+    assert_eq!(vj["trust_anchor_matched"], true);
+}

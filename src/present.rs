@@ -618,18 +618,23 @@ pub(crate) fn render_repair(r: &crate::vault::RepairReport, columns: usize) -> S
 }
 
 pub(crate) fn render_keygen(r: &crate::vault::KeygenReport, columns: usize) -> String {
-    [
+    let mut lines = vec![
         verdict(
             false,
             columns,
             GREEN,
             r.status,
-            "  Ed25519 owner key created",
+            "  Owner signing key created",
         ),
+        field(columns, "algorithm", r.algorithm),
+        field(columns, "key id", &r.key_id),
         field(columns, "path", &r.key_path.display().to_string()),
         field(columns, "public key", &r.public_key_hex),
-    ]
-    .join("\n")
+    ];
+    if let Some(sec) = &r.secondary_public_key_hex {
+        lines.push(field(columns, "secondary key", sec));
+    }
+    lines.join("\n")
 }
 
 pub(crate) fn render_bundle_sign(
@@ -642,11 +647,13 @@ pub(crate) fn render_bundle_sign(
             columns,
             GREEN,
             r.status,
-            "  Bundle manifest signed with owner Ed25519 key",
+            "  Bundle manifest signed with owner key",
         ),
+        field(columns, "algorithm", r.algorithm),
+        field(columns, "key id", &r.key_id),
         field(columns, "plan", &r.plan_id[..r.plan_id.len().min(12)]),
-        field(columns, "public key", &r.public_key_hex),
         field(columns, "bundle sha256", &r.bundle_sha256),
+        field(columns, "renewed from", &r.renewed_from_count.to_string()),
         field(
             columns,
             "signature",
@@ -666,14 +673,33 @@ pub(crate) fn render_bundle_verify_sig(
             columns,
             if r.ok { GREEN } else { YELLOW },
             r.status,
-            "  Offline owner Ed25519 bundle signature check",
+            "  Offline owner bundle signature check",
+        ),
+        field(columns, "algorithm", &r.algorithm),
+        field(columns, "key id", &r.key_id),
+        field(
+            columns,
+            "post-quantum",
+            if r.post_quantum_verified {
+                "yes"
+            } else {
+                "no (classical only)"
+            },
+        ),
+        field(columns, "policy", r.policy),
+        field(
+            columns,
+            "history",
+            &format!(
+                "{}/{} verified",
+                r.historical_verified_count, r.historical_count
+            ),
         ),
         field(
             columns,
             "bundle id",
             &r.bundle_id[..r.bundle_id.len().min(12)],
         ),
-        field(columns, "public key", &r.public_key_hex),
         field(columns, "bundle sha256", &r.bundle_sha256),
         field(columns, "license verified", "no"),
     ]
@@ -716,8 +742,10 @@ pub(crate) fn render_drill_sign(r: &crate::readiness::DrillSignReport, columns: 
             r.status,
             "  Readiness drill receipt signed",
         ),
+        field(columns, "algorithm", r.algorithm),
+        field(columns, "key id", &r.key_id),
+        field(columns, "prior sigs", &r.prior_signature_count.to_string()),
         field(columns, "recipe digest", &r.recipe_digest),
-        field(columns, "public key", &r.public_key_hex),
         field(columns, "output", &r.output_path.display().to_string()),
     ]
     .join("\n")
@@ -3951,6 +3979,17 @@ pub fn render_readiness(report: &crate::readiness::Report, color: bool, columns:
     if let Some(path) = &report.retained_runtime_path {
         lines.push(field(columns, "runtime file", path));
     }
+    if let Some(sig) = report.drill_signature {
+        let detail = match (
+            report.drill_signature_algorithm.as_deref(),
+            report.drill_post_quantum_verified,
+        ) {
+            (Some(alg), Some(true)) => format!("{sig} ({alg}, post-quantum)"),
+            (Some(alg), _) => format!("{sig} ({alg})"),
+            (None, _) => sig.to_owned(),
+        };
+        lines.push(field(columns, "drill sig", &detail));
+    }
     const DIAGNOSTIC_LIMIT: usize = 5;
     for issue in report.diagnostics.iter().take(DIAGNOSTIC_LIMIT) {
         lines.push(field(columns, issue.scope, &issue.path));
@@ -5417,6 +5456,9 @@ mod tests {
             unverified_bytes: 0,
             recorded_drill: None,
             drill_signature: None,
+            drill_signature_algorithm: None,
+            drill_post_quantum_verified: None,
+            drill_historical_signatures: None,
             evidence_log: Some(crate::readiness::EvidenceLog {
                 status: "mismatch",
                 sha256: None,
@@ -5443,6 +5485,14 @@ mod tests {
             schema_version: 1,
             ok: false,
             status: "invalid",
+            algorithm: "ed25519".into(),
+            key_id: "2".repeat(64),
+            post_quantum_verified: false,
+            classical_only: true,
+            policy: "allow-legacy",
+            historical_count: 0,
+            historical_verified_count: 0,
+            trust_anchor_matched: None,
             bundle_dir: std::path::PathBuf::from("b"),
             bundle_id: "abc".into(),
             bundle_sha256: "0".repeat(64),
