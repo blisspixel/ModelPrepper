@@ -37,7 +37,7 @@ What ModelPrepper never does:
 | CLI & JSON | Full setup, source reviews, approvals, fetch, watch, verification, rebuild, offline tools | `modelprepper <command>` |
 | Terminal view | Keyboard-first read-only inspector (no catalog migrations) | `modelprepper tui` |
 | Desktop app | Native Rust GUI (`eframe` + AccessKit) for Linux, macOS Apple silicon, Windows x64 | [Desktop archives](docs/desktop.md) |
-| Agent integration | Read-only MCP stdio JSON-RPC server (11 read-only tools), `--print-config`, and workspace skill | `modelprepper mcp` |
+| Agent integration | Read-only MCP stdio JSON-RPC server (12 read-only tools), `--print-config`, and workspace skill | `modelprepper mcp` |
 
 ## Why
 
@@ -50,8 +50,8 @@ Access to code, weights, and documentation can disappear without notice. ModelPr
 - **Plan for your hardware.** Compare a candidate lineup against RAM, storage quota, and reserve limits offline (`add --starter`, `lineup`, `budget`, `kit`), plus bounded opt-in Hugging Face search (`discover-hub`).
 - **Verify and keep.** Pin a public repository revision to its exact commit, inspect saved license and policy evidence, record manual approval, download in resumable ranged segments, verify SHA-256 and SHA-512 digests, and seal an ordinary folder you can read without ModelPrepper.
 - **Watch and preserve history.** Run bounded passes over configured `[[watches]]` or generate host scheduler units (`schedule preview` / `install` / `remove`). Open publisher access changes are recorded locally (`alerts`) without removing saved copies.
-- **Check offline readiness and local runtimes.** Save curated runtime installers and task notes as data (`keep-tools` / `restore-tools`), link models to saved tool sets (`link-tools`), inspect GGUF headers (`inspect-gguf`) and Safetensors headers plus chat templates (`inspect-safetensors`) offline, inspect local Ollama stores (`local list`), and check retained files (`readiness` for both `publisher-safetensors-text-v1` and `selected-gguf-v1`).
-- **Recover, scrub, and isolate failures.** Adopt verified local copies (`verify-local`, `adopt`), seed unchanged files from verified custody copies on new revisions, replicate across separate physical disks (`add-volume`, `replica`), scrub cold storage offline (`scrub`) and repair damaged bundles from verified replicas (`repair`), export RFC 8493 BagIt packages (`export-bagit`), diff saved status snapshots (`vault-diff`), snapshot or restore the catalog SQLite database (`catalog-backup`, `catalog-restore`), and rebuild from volume manifests offline (`rebuild`).
+- **Check offline readiness and local runtimes.** Save curated runtime installers and task notes as data (`keep-tools` / `restore-tools`), link models to saved tool sets (`link-tools`), inspect GGUF headers (`inspect-gguf`) and Safetensors headers plus chat templates (`inspect-safetensors`) offline, export isolated read-only runtime views (`view-export`), generate quoted offline runner commands (`runner` for `llama-cpp`, `ollama`, `lm-studio`, `jan`, `vllm`), inspect local Ollama stores (`local list`), and check retained files (`readiness` for both `publisher-safetensors-text-v1` and `selected-gguf-v1`).
+- **Recover, scrub, and isolate failures.** Adopt verified local copies (`verify-local`, `adopt`), seed unchanged files from verified custody copies on new revisions, replicate across separate physical disks (`add-volume`, `replica`), scrub cold storage offline (`scrub`), repair damaged bundles from verified replicas (`repair`) or single-drive Reed-Solomon parity sidecars (`parity`), sign bundles and drill receipts offline (`sign` with `ed25519`, FIPS 204 `ml-dsa-65`, and hybrid chains; see [post-quantum signing](docs/post-quantum-signing.md)), export and verify RFC 8493 BagIt packages (`export-bagit`, `verify-bagit`, `import-bagit`), diff saved status snapshots (`vault-diff`), snapshot or restore the catalog SQLite database (`catalog-backup`, `catalog-restore`, including optional `MPENC001` encryption), and rebuild from volume manifests offline (`rebuild`).
 - **Check a headless server or weight link.** Inspect [headless Linux data mounts and watch events](docs/headless-linux.md) even when a disk is offline, run path-free local summaries (`brief`) or explicit loopback Ollama explanations (`explain`), check single weight availability (`scout`), and inspect local RSS/Atom/JSON feeds (`news-check`) or recovery locators (`verify-locator`).
 
 ## Native desktop app
@@ -108,6 +108,17 @@ modelprepper mcp
 ```
 
 See [getting started](docs/getting-started.md) for local folder adoption, GGUF inspection, replicas, catalog recovery, watches, and timers, or view captured CLI examples: [setup](docs/assets/cli-setup.png), [adding a model](docs/assets/cli-add.png), [vault status](docs/assets/cli-status.png), and [all commands](docs/assets/cli-help.png).
+
+## What's next and why
+
+Core preservation, verification, recovery, post-quantum owner signing, dual-checksum installers, and dry-run retention are shipped through preview `v0.28.0`. The remaining work is ordered by risk before stable `v1.0.0`:
+
+1. **Clean-machine multi-OS and physical-media drills first (`#107`, `#112`, `#29`, `#80`, `#137`).** Hosted CI builds and tests every platform, but stable `v1.0.0` requires real Windows `x64` and macOS Apple silicon install/rollback/proxy checks, detached-disk recovery, measured `workspace_bytes`, and independent-media offline task restores.
+2. **Desktop `v1.0` qualification next (`#150`, `#224`, `#136`).** Manual keyboard, 200% scaling, and AccessKit screen-reader checks across Windows, macOS, and Linux, plus optional non-Linux GPU VRAM probing and owner sign-off, gate removing the preview label.
+3. **Automatic retention only after recovery is proven (`#140`, `#134`).** `[retention]` parity is complete across CLI, MCP, Desktop, and TUI, while automatic deletion stays off until cross-OS independent-media recovery passes and the owner signs off so the last verified copy is never silently lost.
+4. **Independent extensions and dependency maintenance (`#260`, `#151`, `#19`, `#148`, `#177`).** Long-horizon PQ validation, optional MCP/TUI ergonomics, and the optional Omarchy presence chip progress independently of `v1.0.0`; dependency holds `#148` and `#177` are due for review before `2027-03-12`.
+
+See the full sequence and rationale in the [roadmap](docs/roadmap.md#whats-next-and-why).
 
 ## Documentation
 
