@@ -1,4 +1,4 @@
-ready  vault 101917da
+ready  vault d8dd9978
   catalog  0 originals, 0 backups, 0 without a backup
   quota  primary  0 B of 1 GB
   checks  daily configured, 0 watched, timer not checked
@@ -6,6 +6,6 @@ ready  vault 101917da
   source alerts  0 open
   network route  direct
   primary  mounted  tmpfs  32.1 GB (29.9 GiB) free
-  path  /tmp/modelprepper-demo-l77LRq/vault/models
+  path  /tmp/modelprepper-demo-Kk2tyZ/vault/models
   preserved  none yet
 next: modelprepper add <org/model>

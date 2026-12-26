@@ -2233,3 +2233,77 @@ fn required_system_mount_blocks_before_watch_and_config_access() {
     assert!(!message.contains("modelprepper-watch-v1"));
     assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
 }
+
+#[test]
+fn retention_preview_uses_persisted_config_defaults_and_allows_overrides() {
+    let dir = TempDir::new().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let models = root.join("models");
+    let cfg = root.join("config.toml");
+    let setup = binary(&[
+        "setup",
+        "--root",
+        models.to_str().unwrap(),
+        "--budget",
+        "10 GB",
+        "--reserve",
+        "1 GB",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--yes",
+    ]);
+    assert!(setup.status.success(), "{setup:?}");
+
+    let preset = binary(&[
+        "settings",
+        "--config",
+        cfg.to_str().unwrap(),
+        "preset",
+        "prepared",
+        "--json",
+    ]);
+    assert!(preset.status.success(), "{preset:?}");
+
+    let cap = binary(&[
+        "settings",
+        "--config",
+        cfg.to_str().unwrap(),
+        "set",
+        "stash-cap",
+        "4GB",
+        "--json",
+    ]);
+    assert!(cap.status.success(), "{cap:?}");
+
+    let preview = binary(&[
+        "retention-preview",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(preview.status.success(), "{preview:?}");
+    let json: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(json["policy"]["mode"], "make-room");
+    assert_eq!(json["policy"]["keep_revisions"], 2);
+    assert_eq!(json["policy"]["stash_cap_bytes"], 4_000_000_000u64);
+    assert_eq!(json["dry_run"], true);
+    assert_eq!(json["removal_authorized"], false);
+
+    let overridden = binary(&[
+        "retention-preview",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--mode",
+        "keep-all",
+        "--keep-revisions",
+        "5",
+        "--stash-cap",
+        "2GB",
+        "--json",
+    ]);
+    assert!(overridden.status.success(), "{overridden:?}");
+    let ov: serde_json::Value = serde_json::from_slice(&overridden.stdout).unwrap();
+    assert_eq!(ov["policy"]["mode"], "keep-all");
+    assert_eq!(ov["policy"]["keep_revisions"], 5);
+    assert_eq!(ov["policy"]["stash_cap_bytes"], 2_000_000_000u64);
+}

@@ -637,13 +637,13 @@ pub enum LocalCopiesCommand {
     RetentionPreview {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
-        /// Retention policy mode to preview: `keep-all` (default) or `make-room`.
-        #[arg(long, default_value = "keep-all")]
-        mode: String,
-        /// Newest sealed revisions to keep per repository under `make-room` (minimum 1).
-        #[arg(long, default_value_t = 2)]
-        keep_revisions: usize,
-        /// Protected stash cap (for example 500GB); defaults to half of max_stored_bytes.
+        /// Retention policy mode override: `keep-all` or `make-room`; defaults to config [retention].mode.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Newest sealed revisions to keep per repository under `make-room` (minimum 1); defaults to config [retention].keep_revisions.
+        #[arg(long)]
+        keep_revisions: Option<usize>,
+        /// Protected stash cap override (for example 500GB); defaults to config [retention].stash_cap_bytes or half of max_stored_bytes.
         #[arg(long)]
         stash_cap: Option<String>,
     },
@@ -1911,10 +1911,15 @@ fn execute_local_copies(cmd: LocalCopiesCommand, quiet: bool, view: View) -> Res
             stash_cap,
         } => {
             let located = located_config(&config)?;
-            let parsed_mode = crate::vault::RetentionMode::parse(&mode)?;
+            let defaults = crate::vault::RetentionPolicy::default_for(&located);
+            let parsed_mode = match mode.as_deref() {
+                Some(raw) => crate::vault::RetentionMode::parse(raw)?,
+                None => defaults.mode,
+            };
+            let keep_revisions = keep_revisions.unwrap_or(defaults.keep_revisions);
             let stash_cap_bytes = match stash_cap.as_deref() {
                 Some(raw) => crate::settings::parse_size(raw, false)?,
-                None => located.storage.max_stored_bytes / 2,
+                None => defaults.stash_cap_bytes,
             };
             let report = crate::vault::retention_preview(
                 &located,

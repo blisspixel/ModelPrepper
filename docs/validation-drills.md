@@ -237,6 +237,44 @@ All drills below used the published `v0.25.0` Linux `x86_64` prerelease archives
   - Under `unshare -rn` with loopback up, empty routing table, and empty `HOME` / `XDG_CACHE_HOME`, `llama-cli -ngl 0` answered `"Paris."` in 1 second (`461.6 t/s` prompt, `101.3 t/s` generation; evidence log SHA-256 `44331e9688babb1fbdf2a69a412a52e7308f52cc62ececeeb45c1dd1cc7c89e1`).
   - Note for operators: in a Linux network namespace, `llama.cpp` `b13708` hung after `Loading model...` when `lo` was left down; bringing `lo` up (`ip link set lo up`, still zero routes) and passing `-ngl 0` completed cleanly.
 
+## December 26, 2026 v0.26.0 Linux qualification drills
+
+All drills below used the published `v0.26.0` Linux `x86_64` prerelease archives built from `55bf02b8fee132931fb389abc980151515d88fab` (`main` CI run `51860264504`, Release run `51864009546`, 10 assets). Both archives passed SHA-256, SHA-512, and SLSA provenance v1 attestation verification (`--source-ref refs/tags/v0.26.0`). Temporary drill directories were deleted immediately after capture.
+
+### 1. Release verification and host upgrades (#136, #151, #224)
+
+- CLI archive SHA-256: `0dc6f32f58882eb3cc7fe2dbad18fa04949b6dfe95a12bb0583b201c3b7198c5`; installed binary SHA-256: `8d548673c9c32077ac12cc1e51d6a3a2bad59d4867a61719a8d1a2bf8ef3a454`.
+- Desktop archive SHA-256: `8920c31e7a8aa79635f0360f25b1cbd2416a8a8765dc48b40e3c40a56c860216`; installed binary SHA-256: `5f2ce83d10e2cff210551536b6dea4d5155a65dc6ccac4b7c2cb8ef4e639e021`.
+- Desktop `--check-version 0.26.0` and `--smoke-test` passed on Linux `x86_64`.
+- `add --starter --json` measured `gpu_status: "measured"` (`gpu_vram_bytes: 2147483648`) and reported the archive-first `device_summary` on the desktop workstation.
+- `mcp --print-config claude` emitted the read-only stdio configuration without editing external client files.
+- On the Ubuntu 26.04 VM (`31` preserved originals, `0` damaged copies, `22` pending reviews untouched, `5.23 TB` free):
+  - `cluster --json` reported `total_originals: 31`, `complete_stacks: 0`, `entries_with_gaps: 31`, `network_contact: false`, `transfer_authorized: false`, `vault_mutated: false`.
+  - `runner --target vllm` prepared `HF_HUB_OFFLINE=1 vllm serve` for the sealed `Qwen/Qwen2.5-0.5B-Instruct` safetensors copy (`offline_task: "untested"`, `vault_mutated: false`, `executed: false`).
+  - `runner --target llama-cpp` and `runner --target lm-studio` prepared commands for the sealed `Qwen/Qwen2.5-0.5B-Instruct-GGUF` copy, including the explicit LM Studio move warning (`offline_task: "untested"`, `vault_mutated: false`, `executed: false`).
+  - Pre- and post-upgrade catalog backups matched SHA-256 on both hosts with zero unintended vault mutation.
+
+### 2. Retention persistence and CLI default fix (#140)
+
+- On a disposable `10 GB` vault, `settings preset prepared` and `settings set stash-cap 4GB` wrote `[retention]` (`mode = "make-room"`, `keep_revisions = 2`, `stash_cap_bytes = "4 GB"`) with `policy_changed: false`.
+- MCP `vault_retention_preview` with no arguments returned `mode: "make-room"`, `keep_revisions: 2`, `stash_cap_bytes: 4000000000`, `dry_run: true`, `removal_authorized: false`, `vault_mutated: false`.
+- The live drill caught that `v0.26.0` CLI `retention-preview` still applied clap defaults (`keep-all` and `max_stored_bytes / 2`) when flags were omitted. Fixed on `main` so CLI `retention-preview` falls back to `RetentionPolicy::default_for(&located)`. Automatic deletion remains disabled pending explicit owner sign-off.
+
+### 3. Read-only MCP parity, write refusal, and older-schema invariance (#151)
+
+- On a disposable synthetic vault over stdio, `tools/list` exposed the 11 read-only tools (`vault_brief`, `vault_status`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_cluster`, `vault_tool_links`, `vault_retention_preview`, `starter_list`, `tool_guide`, `catalog_languages`).
+- `vault_brief` and `vault_status` matched CLI `brief` and `status` (`vault_id` identical).
+- Calling an unavailable write tool (`vault_decide`) returned JSON-RPC error `-32602` (`unknown or unavailable read-only tool: vault_decide`).
+- On a copied disposable catalog downgraded to `PRAGMA user_version = 11`, running stdio MCP returned `isError: true`, `code: "catalog_upgrade_required"`, left `PRAGMA user_version` at `11`, and preserved the exact catalog SHA-256 (`f7a0aef70ce8a0a363cb832ec0f2c05f13ac52eadb0c2c6acffddc5b894b6da0`). The default vault remained untouched.
+
+### 4. Recovery locator index, signed readiness pinning, workspace lifecycle, schedule health, and Omarchy schema (#134, #29, #107, #80, #19)
+
+- `verify-locator --index` (offline, no `--plan`) returned `nominal_locator_count: 2`, `complete_match_count: 0`, `independent_origin_count: 0`, `false_redundancy: false`, `network_contact: false`, `vault_mutated: false`. Both unit tests (`recovery_index_detects_false_redundancy_and_validates_bounds` and `recovery_index_validates_bounds_origins_and_file_entry`) passed, covering shared-origin `false_redundancy: true` detection against a retained review.
+- `readiness --full-hash --evidence-log --public-key` against a schema-2 `recorded_drill` signed with `sign drill` distinguished all three signature states: unsigned returned `drill_signature: "missing"`, matching key returned `drill_signature: "verified"`, and a second key returned `drill_signature: "key_mismatch"` (with `evidence_log.status: "matched"`). Note: `offline_readiness` stayed `"stale"` because the example recipe used a `named` runtime locator rather than a `retained` runtime artifact.
+- `vault::seal::tests::workspace::workspace_lifecycle` passed on both same-filesystem and split-filesystem (`TMPDIR=/dev/shm`, `tmpfs`) runs.
+- On the Ubuntu 26.04 VM, read-only `schedule system-health --data-uuid` returned `storage: "matched"`, `timer: "disabled"`, `journal_visible: false`, `last_outcome: "unknown"`, `transfer_authorized: false` for the real filesystem UUID, and `ok: false`, `storage: "wrong_uuid"`, `timer: "disabled"` for `00000000-0000-0000-0000-000000000000`.
+- Read-only `omarchy plugin validate plugins/omarchy-presence` exited `0` (plugin not installed) and `node --test tests/omarchy-presence.test.mjs` passed `24/24`.
+
 ### Remaining open qualification boundaries
 
 - Clean-machine install, rollback, keyboard/DPI/screen-reader accessibility, and narrow-layout checks on Windows `x64` and macOS Apple silicon remain open before `v1.0.0` (`#112`, `#150`, `#224`).
