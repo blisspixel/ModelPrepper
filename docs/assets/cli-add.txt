@@ -3,9 +3,9 @@ preview  offline, source unchecked
   requested ref  main
   file profile  publisher-safetensors-v1
   network route  direct -> huggingface.co
-  models  /tmp/modelprepper-demo-ZPZT0A/vault/models
-  downloads  /tmp/modelprepper-demo-ZPZT0A/vault/modelprepper-stage
-  disk free  31.8 GB (29.6 GiB)
+  models  /tmp/modelprepper-demo-gwYXWw/vault/models
+  downloads  /tmp/modelprepper-demo-gwYXWw/vault/modelprepper-stage
+  disk free  31.6 GB (29.4 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
   payload size  unknown until review

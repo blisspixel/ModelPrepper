@@ -55,12 +55,24 @@ impl Http {
     }
 
     pub fn get(&self, url: &Url, limit: u64) -> Result<Vec<u8>> {
-        self.get_with_link(url, limit).map(|(body, _)| body)
+        self.get_with_link(url, limit, false).map(|(body, _)| body)
     }
 
-    pub(crate) fn get_with_link(&self, url: &Url, limit: u64) -> Result<(Vec<u8>, Option<String>)> {
+    pub(crate) fn get_with_link(
+        &self,
+        url: &Url,
+        limit: u64,
+        report_rate_limit: bool,
+    ) -> Result<(Vec<u8>, Option<String>)> {
         let mut response = self.open(url, None).map_err(source_status_for_rejected)?;
         let status = response.status().as_u16();
+        if report_rate_limit && status == 429 {
+            return Err(Error::with_retry_after(
+                "source_rate_limited",
+                "source returned HTTP 429",
+                parse_retry_after_seconds(response.headers()),
+            ));
+        }
         if status != 200 {
             return Err(Error::new(
                 "source_status",

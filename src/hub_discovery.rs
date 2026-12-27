@@ -6,9 +6,11 @@
 //! from an absent candidate. Popularity and card metadata can inform review; they never
 //! verify licenses or approve a transfer.
 
+mod batch;
 mod comparison;
 mod date;
 pub(crate) mod inbox;
+pub(crate) mod refresh;
 pub use comparison::{DiscoveryChange, DiscoveryComparison, RevisionChange, compare_snapshots};
 
 use crate::http::Http;
@@ -207,6 +209,17 @@ fn scan(
     query: &DiscoveryQuery,
     sort: Option<DiscoverySort>,
 ) -> Result<DiscoverySnapshot> {
+    scan_with_policy(http, origin, network_route, query, sort, false)
+}
+
+fn scan_with_policy(
+    http: &Http,
+    origin: &Url,
+    network_route: &str,
+    query: &DiscoveryQuery,
+    sort: Option<DiscoverySort>,
+    batch: bool,
+) -> Result<DiscoverySnapshot> {
     query.validate()?;
     let mut url = origin
         .join("/api/models")
@@ -267,11 +280,11 @@ fn scan(
     let mut next_url = Some(url);
 
     while let Some(current_url) = next_url.take() {
-        let fetched = http.get_with_link(&current_url, MAX_PAGE_BYTES);
+        let fetched = http.get_with_link(&current_url, MAX_PAGE_BYTES, batch);
         let (body, link_header) = match fetched {
             Ok(pair) => pair,
             Err(error) => {
-                if pages_fetched == 0 {
+                if batch || pages_fetched == 0 {
                     return Err(error);
                 }
                 partial = true;
@@ -282,7 +295,7 @@ fn scan(
         let page_items = match parse_page(&body, sort.is_some()) {
             Ok(items) => items,
             Err(error) => {
-                if pages_fetched == 0 {
+                if batch || pages_fetched == 0 {
                     return Err(error);
                 }
                 partial = true;
@@ -291,6 +304,12 @@ fn scan(
             }
         };
 
+        if batch && page_items.len() > query.limit as usize {
+            return Err(Error::new(
+                "invalid_discovery_response",
+                "publisher exceeded the requested page size",
+            ));
+        }
         pages_fetched += 1;
         let mut hit_candidate_cap = false;
         for mut item in page_items {
@@ -321,6 +340,7 @@ fn scan(
                         next_url = Some(validated);
                     }
                 }
+                Err(error) if batch => return Err(error),
                 Err(error) => {
                     partial = true;
                     interrupted_reason = Some(format!("{}: {}", error.code, error.message));
@@ -352,6 +372,10 @@ fn scan(
 
 /// Write a discovery snapshot to a new file atomically without following symlinks or overwriting.
 pub fn save_snapshot(path: &Path, snapshot: &DiscoverySnapshot) -> Result<()> {
+    save_json(path, snapshot)
+}
+
+fn save_json(path: &Path, snapshot: &impl Serialize) -> Result<()> {
     let raw = path
         .to_str()
         .ok_or_else(|| Error::new("snapshot_write_failed", "snapshot path must be valid UTF-8"))?;
@@ -602,7 +626,14 @@ fn load(path: &Path, for_inbox: bool) -> Result<DiscoverySnapshot> {
             .take(MAX_TAGS_PER_CANDIDATE)
             .collect();
     }
-    snapshot.retrieved_at_utc = sanitize_short(&snapshot.retrieved_at_utc, 64);
+    let retrieved = sanitize_short(&snapshot.retrieved_at_utc, 64);
+    if for_inbox && retrieved != snapshot.retrieved_at_utc {
+        return Err(Error::new(
+            "invalid_discovery_snapshot",
+            "invalid observation timestamp",
+        ));
+    }
+    snapshot.retrieved_at_utc = retrieved;
     let host = sanitize_short(&snapshot.publisher_host, 128);
     snapshot.publisher_host = if host.is_empty() {
         "huggingface.co".into()

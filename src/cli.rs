@@ -352,14 +352,36 @@ pub enum ReviewCommand {
         #[arg(long, default_value = "main")]
         revision: String,
     },
+    /// Preview a directory of publisher scans. Only --check contacts the Hub.
+    DiscoveryRefresh {
+        /// Directory of AUTHOR-created.json and AUTHOR-modified.json snapshots.
+        #[arg(long)]
+        baseline: PathBuf,
+        /// Fresh run directory. Never replace earlier files.
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Repeat the saved author queries and save snapshots and differences.
+        #[arg(long, requires = "output")]
+        check: bool,
+        /// Use this configuration for network routing when checking.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
     /// Match chronological publisher scans to recorded reviews and custody offline.
     DiscoveryInbox {
         /// Initialized vault configuration to inspect.
         #[arg(long)]
         config: PathBuf,
         /// Saved chronological discover-hub snapshot. Repeat up to 64 times.
-        #[arg(long = "snapshot", required = true)]
+        #[arg(
+            long = "snapshot",
+            required_unless_present = "scan_dir",
+            conflicts_with = "scan_dir"
+        )]
         snapshots: Vec<PathBuf>,
+        /// Directory of named chronological author scans from discovery-refresh.
+        #[arg(long)]
+        scan_dir: Option<PathBuf>,
         /// Include creations and updates since this UTC day (YYYY-MM-DD).
         #[arg(long)]
         since: Option<String>,
@@ -1463,9 +1485,28 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
                 crate::present::render_proposal(proposal, view.color, view.columns)
             })
         }
+        ReviewCommand::DiscoveryRefresh {
+            baseline,
+            output,
+            check,
+            config,
+        } => {
+            use crate::hub_discovery::refresh;
+            let plan = refresh::prepare(&baseline, output.as_deref())?;
+            let report = if check {
+                let output = output.ok_or_else(|| {
+                    Error::new("invalid_usage", "refresh requires a new output directory")
+                })?;
+                plan.run(&output, network_proxy(config)?.as_deref())?
+            } else {
+                plan.preview()
+            };
+            show(&view, &report, report.ok, refresh::render)
+        }
         ReviewCommand::DiscoveryInbox {
             config,
             snapshots,
+            scan_dir,
             since,
         } => {
             let mut cfg = Config::parse(&read_text(&config)?)?;
@@ -1473,6 +1514,7 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             let report = crate::hub_discovery::inbox::build(
                 &crate::vault::locate(&cfg, &config)?,
                 &snapshots,
+                scan_dir.as_deref(),
                 since,
             )?;
             show(&view, &report, true, crate::hub_discovery::inbox::render)

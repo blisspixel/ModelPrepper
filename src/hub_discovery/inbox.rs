@@ -11,7 +11,7 @@ use std::{
 };
 
 const MAX_INPUTS: usize = 64;
-const MAX_ROWS: usize = 20_000;
+pub(super) const MAX_ROWS: usize = 20_000;
 
 #[derive(Serialize)]
 pub(crate) struct Inbox {
@@ -119,7 +119,14 @@ fn entries(
     result
 }
 
-pub(crate) fn build(config: &Config, paths: &[PathBuf], since: Option<String>) -> Result<Inbox> {
+pub(crate) fn build(
+    config: &Config,
+    paths: &[PathBuf],
+    scan_dir: Option<&std::path::Path>,
+    since: Option<String>,
+) -> Result<Inbox> {
+    let directory = scan_dir.map(super::batch::paths).transpose()?;
+    let paths = directory.as_deref().unwrap_or(paths);
     if !(1..=MAX_INPUTS).contains(&paths.len()) {
         return Err(Error::new(
             "invalid_discovery_snapshot",
@@ -134,7 +141,11 @@ pub(crate) fn build(config: &Config, paths: &[PathBuf], since: Option<String>) -
     let mut observed_rows = 0;
     let mut filtered_rows = 0;
     for (index, path) in paths.iter().enumerate() {
-        let scan = load(path, true)?;
+        let scan = if directory.is_some() {
+            super::batch::baseline(path)?
+        } else {
+            load(path, true)?
+        };
         let sort = scan.sort.ok_or_else(|| {
             Error::new(
                 "invalid_discovery_snapshot",

@@ -47,7 +47,7 @@ Access to code, weights, and documentation can disappear without notice. ModelPr
 
 ## Capabilities
 
-Source builds after v0.28.0 can [compare publisher scans](docs/contracts.md#compare-discovery-snapshots), [match sightings to saved reviews and copies](docs/contracts.md#discovery-inbox) and [inspect file changes offline](docs/contracts.md#compare-pinned-inventories). Check which exact commits you have already reviewed and whether a new commit changed weights, supporting files or terms.
+Source builds after v0.28.0 can [refresh saved publisher scans](docs/contracts.md#refresh-publisher-scans), [match sightings to saved reviews and copies](docs/contracts.md#discovery-inbox) and [inspect file changes offline](docs/contracts.md#compare-pinned-inventories). Check which exact commits you have already reviewed and whether a new commit changed weights, supporting files or terms.
 
 - **Plan for your hardware.** Compare a candidate lineup against RAM, storage quota, and reserve limits offline (`add --starter`, `lineup`, `budget`, `kit`), plus bounded opt-in Hugging Face search (`discover-hub`).
 - **Verify and keep.** Pin a public repository revision to its exact commit, inspect saved license and policy evidence, record manual approval, download in resumable ranged segments, verify SHA-256 and SHA-512 digests, and seal an ordinary folder you can read without ModelPrepper.

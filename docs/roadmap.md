@@ -181,7 +181,7 @@ The [offline first steps](start.md) are drafts, and the compiled 50-language off
 
 ## Optional model news and recommendations
 
-Source builds after v0.28.0 can [compare chronological publisher snapshots](contracts.md#compare-discovery-snapshots), [match exact revisions to existing reviews and custody](contracts.md#discovery-inbox) and [compare pinned inventories](contracts.md#compare-pinned-inventories) to inspect changed weights, tokenizer files, terms and documentation. Next, group related variants for review while retaining each exact repository, commit and file selection. Recurring discovery and optional local classification remain future work.
+Source builds after v0.28.0 can [refresh and compare publisher scans](contracts.md#refresh-publisher-scans), [match exact revisions to existing reviews and custody](contracts.md#discovery-inbox) and [compare pinned inventories](contracts.md#compare-pinned-inventories) to inspect changed weights, tokenizer files, terms and documentation. Next, group related variants for review while retaining each exact repository, commit and file selection. Scheduled discovery and optional local classification remain future work.
 
 The [news skill](agent-skills.md) supports a manual research pass in an external host. Keep built-in news separate from access alerts. Start with opt-in sources, dated citations and deduplicated reports. Show the original publisher announcement, release files and independent reporting separately. Treat external text as untrusted data. A headline cannot establish that a model was removed.
 
