@@ -156,22 +156,7 @@ fn metadata(http: &Http, base: &str, repo: &str, revision: &str) -> Result<Metad
             ),
         ));
     }
-    if let Some(hub_id) = value.hub_repo_id.as_deref() {
-        validate_hex(hub_id, 24).map_err(|_| {
-            Error::new(
-                "invalid_source_metadata",
-                "repository _id must be 24 lowercase hex characters",
-            )
-        })?;
-    }
-    if let Some(created) = value.created_at.as_deref()
-        && (created.is_empty() || created.len() > 64 || created.chars().any(char::is_control))
-    {
-        return Err(Error::new(
-            "invalid_source_metadata",
-            "repository createdAt metadata is malformed",
-        ));
-    }
+    validate_identity(value.hub_repo_id.as_deref(), value.created_at.as_deref())?;
     validate_hex(&value.sha, 40)?;
     if value.id != repo {
         return Err(Error::new(
@@ -186,6 +171,26 @@ fn metadata(http: &Http, base: &str, repo: &str, revision: &str) -> Result<Metad
         ));
     }
     Ok(value)
+}
+
+pub(crate) fn validate_identity(id: Option<&str>, created_at: Option<&str>) -> Result<()> {
+    if let Some(hub_id) = id {
+        validate_hex(hub_id, 24).map_err(|_| {
+            Error::new(
+                "invalid_source_metadata",
+                "repository _id must be 24 lowercase hex characters",
+            )
+        })?;
+    }
+    if let Some(created) = created_at
+        && (created.is_empty() || created.len() > 64 || created.chars().any(char::is_control))
+    {
+        return Err(Error::new(
+            "invalid_source_metadata",
+            "repository createdAt metadata is malformed",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn resolve_with(

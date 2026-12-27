@@ -352,6 +352,15 @@ pub enum ReviewCommand {
         #[arg(long, default_value = "main")]
         revision: String,
     },
+    /// Compare two complete pinned inventories or saved resolve reports offline.
+    CompareInventories {
+        /// Earlier inventory or reference variant.
+        #[arg(long)]
+        previous: PathBuf,
+        /// Later inventory or alternative variant.
+        #[arg(long)]
+        current: PathBuf,
+    },
     /// Read bounded local model-news feeds offline into a deduplicated review inbox.
     NewsCheck {
         /// Path to a local JSON Feed 1.1, RSS 2.0, or Atom file. Repeat as needed.
@@ -1441,6 +1450,10 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             show(&view, &proposal, true, |proposal| {
                 crate::present::render_proposal(proposal, view.color, view.columns)
             })
+        }
+        ReviewCommand::CompareInventories { previous, current } => {
+            let report = crate::inventory_diff::compare(&previous, &current)?;
+            show(&view, &report, true, crate::inventory_diff::render)
         }
         ReviewCommand::Resolve {
             config,

@@ -139,7 +139,7 @@ fn next_line(color: bool, columns: usize, command: &str) -> String {
     }
 }
 
-fn role_word(role: crate::inventory::Role) -> String {
+pub(crate) fn role_word(role: crate::inventory::Role) -> String {
     serde_json::to_value(role)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
