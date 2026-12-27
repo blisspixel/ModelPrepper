@@ -79,6 +79,7 @@ mod setup;
 pub(crate) use seal::checked_stage;
 pub use setup::{Setup, setup, setup_with_backup};
 mod collection;
+pub(crate) mod discovery;
 mod protect;
 mod retention;
 mod tool_links;

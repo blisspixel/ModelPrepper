@@ -352,6 +352,18 @@ pub enum ReviewCommand {
         #[arg(long, default_value = "main")]
         revision: String,
     },
+    /// Match chronological publisher scans to recorded reviews and custody offline.
+    DiscoveryInbox {
+        /// Initialized vault configuration to inspect.
+        #[arg(long)]
+        config: PathBuf,
+        /// Saved chronological discover-hub snapshot. Repeat up to 64 times.
+        #[arg(long = "snapshot", required = true)]
+        snapshots: Vec<PathBuf>,
+        /// Include creations and updates since this UTC day (YYYY-MM-DD).
+        #[arg(long)]
+        since: Option<String>,
+    },
     /// Compare two complete pinned inventories or saved resolve reports offline.
     CompareInventories {
         /// Earlier inventory or reference variant.
@@ -1450,6 +1462,20 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             show(&view, &proposal, true, |proposal| {
                 crate::present::render_proposal(proposal, view.color, view.columns)
             })
+        }
+        ReviewCommand::DiscoveryInbox {
+            config,
+            snapshots,
+            since,
+        } => {
+            let mut cfg = Config::parse(&read_text(&config)?)?;
+            cfg.inspect_only = true;
+            let report = crate::hub_discovery::inbox::build(
+                &crate::vault::locate(&cfg, &config)?,
+                &snapshots,
+                since,
+            )?;
+            show(&view, &report, true, crate::hub_discovery::inbox::render)
         }
         ReviewCommand::CompareInventories { previous, current } => {
             let report = crate::inventory_diff::compare(&previous, &current)?;

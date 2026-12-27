@@ -425,6 +425,26 @@ Run the second command later. It saves the new scan and prints a comparison. The
 
 The comparison lists current rows in retrieval order. `newly_observed` means absent from the earlier window. `commit_changed` can be a documentation edit. `same_commit` appears only when access flags changed. `unknown` means a shared row lacks a usable commit. Compare the previous and current gated and private flags before checking actual access with `scout`. The `unchanged` count covers matching commits and flags. The `not_observed` count includes earlier rows outside the current window. Absence cannot establish deletion. Check `previous_partial` and `current_partial` and retain the last complete baseline if a scan was interrupted or truncated.
 
+### Discovery inbox
+
+Combine chronological scans from one or more publishers with an initialized catalog. Supply one `--snapshot` per file in the order you want their observations listed. Use `--since` for an inclusive UTC date, or omit it to include every observation.
+
+```text
+modelprepper discovery-inbox --config config.toml --snapshot created.json --snapshot modified.json --since 2026-12-20 --json
+```
+
+The inbox reads saved schema-2 snapshots with the exact host `huggingface.co`. It groups by normalized repository name and full commit. An unknown revision stays separate and cannot match a plan. A repository seen at two commits gets two entries. Rows are sorted by repository and commit. Each observation refers to its one-based input in `sources`. Inspect `partial_snapshots`, `multiple_commits` and `access_flags_disagree` before treating a scan as representative. No observation proves access or removal.
+
+The date filter drops a row only if both creation and modification are known to precede the cutoff. Missing or invalid dates remain visible as null. Filtering uses the reported publisher dates, independent of retrieval time. `observed_rows` counts all input rows before filtering or grouping.
+
+For each matching name and revision string, `matches` lists distinct plan IDs. A review shows its decision, policy freshness, recorded blocker count (including advisories), profile when known, explicit selection and payload summary. A review may be rejected or stale. A matching commit can have several file selections, and its presence does not establish that a particular variant is preserved.
+
+A recorded original shows its provenance. The same plan can have both a review and an original, so `entries_with_reviews` and `entries_with_custody` can overlap. A local baseline can use any 40-hex label. Only `entries_with_upstream_provenance` counts entries with at least one upstream-verified local adoption or ranged HTTPS record. This count excludes local baselines and records with unknown provenance. `other_revisions` lists distinct catalog revision strings for the same name outside the match.
+
+This offline inspection takes the existing writer lock and opens the catalog read-only. It reads no payloads and performs no migration, license check, transfer, scheduling or new verification. It excludes replicas from original counts. Recheck identity, terms, policy, selection and copy health separately.
+
+The inbox accepts up to 64 snapshots and 20,000 input rows. Catalog inspection is bounded to 10,000 proposals, 10,000 custody rows, 256 MiB of proposal documents, 1,000 plans for the requested repositories and 4,096 named selections. Exceeding a bound fails the comparison instead of hiding matches.
+
 ### Compare pinned inventories
 
 When a discovery result changes, save the output of `resolve --repo OWNER/MODEL --revision COMMIT --json` for each exact commit while the publisher is accessible. Resolution contacts the publisher for metadata and evidence. Save the earlier report before a repository disappears. Discovery snapshots alone contain no file list.

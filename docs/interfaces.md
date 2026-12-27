@@ -38,6 +38,7 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | `decide` | Record `--decision approve` (binding selection, bounds, disk, and policy) or `reject` on a saved plan. | No |
 | `discover-hub` | Bounded manual publisher query (default 20, maximum 100 per page). [Compare chronological snapshots](contracts.md#compare-discovery-snapshots) live or offline without granting a transfer. | Yes |
 | `compare-inventories` | [Compare two saved inventories](contracts.md#compare-pinned-inventories) by exact path and reported identity. Count shared weight hashes across variants. | No |
+| `discovery-inbox` | [Match chronological scans](contracts.md#discovery-inbox) to exact reviews and recorded copies with an optional UTC cutoff. | No |
 | `scout` | Offline URL preview or opt-in `--check` / `--replay` for one exact pinned weight file. | With `--check` |
 | `news-check` | Bounded offline reader for local JSON Feed 1.1, RSS 2.0, and Atom files (1 MiB / 200-item cap; DTD/XXE refused). | No |
 
