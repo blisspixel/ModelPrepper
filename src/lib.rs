@@ -16,6 +16,7 @@ pub mod hub_discovery;
 pub mod i18n;
 pub mod integrity;
 pub mod inventory;
+mod inventory_diff;
 pub mod kit;
 pub mod licenses;
 pub mod locator;

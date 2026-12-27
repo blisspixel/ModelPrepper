@@ -1,0 +1,322 @@
+//! Offline comparison of reported identities. Never read weights or open a vault.
+mod input;
+
+use crate::{
+    Error, Inventory, Result,
+    inventory::{EvidenceStatus, HashAlgorithm, Role, SourceFile},
+};
+use serde::Serialize;
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(Serialize)]
+pub(crate) struct Comparison {
+    schema_version: u32,
+    previous: Side,
+    current: Side,
+    same_repo_name: bool,
+    hub_repo_id_changed: Option<bool>,
+    hub_created_at_changed: Option<bool>,
+    access_flags_changed: bool,
+    license_evidence_changed: bool,
+    terms_files_changed: Option<bool>,
+    base_changed: bool,
+    layout_changed: bool,
+    tokenizer_directory_changed: bool,
+    unchanged: usize,
+    changes: Vec<Change>,
+    shared_weights: Vec<SharedWeight>,
+    shared_weight_bytes: u64,
+    network_contact: bool,
+    vault_mutated: bool,
+    license_verified: bool,
+    transfer_authorized: bool,
+    workspace_bytes: Option<u64>,
+    guidance: &'static str,
+}
+
+#[derive(Serialize)]
+struct Side {
+    repo_id: String,
+    resolved_revision: String,
+    gated: bool,
+    private: bool,
+    license_id: String,
+    reported_license_status: EvidenceStatus,
+    license_paths: Vec<String>,
+    weight_paths: usize,
+    weights_without_sha256: usize,
+}
+
+#[derive(Serialize)]
+struct SharedWeight {
+    sha256: String,
+    size_bytes: u64,
+    previous_paths: Vec<String>,
+    current_paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Change {
+    path: String,
+    status: Status,
+    previous: Option<SourceFile>,
+    current: Option<SourceFile>,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Added,
+    Absent,
+    Changed,
+    Unknown,
+    MetadataChanged,
+}
+
+fn status(a: Option<&SourceFile>, b: Option<&SourceFile>) -> Option<Status> {
+    let Some(a) = a else {
+        return Some(Status::Added);
+    };
+    let Some(b) = b else {
+        return Some(Status::Absent);
+    };
+    if a.size_bytes != b.size_bytes {
+        return Some(Status::Changed);
+    }
+    match (&a.upstream_hash, &b.upstream_hash) {
+        (Some(x), Some(y)) if x.algorithm == y.algorithm => {
+            if x.value != y.value {
+                Some(Status::Changed)
+            } else if a.role != b.role || a.required != b.required {
+                Some(Status::MetadataChanged)
+            } else {
+                None
+            }
+        }
+        _ => Some(Status::Unknown),
+    }
+}
+
+type Files = BTreeMap<String, SourceFile>;
+type Weights = BTreeMap<String, Vec<String>>;
+
+fn index(
+    inventory: Inventory,
+    sizes: &mut BTreeMap<String, u64>,
+) -> Result<(Side, Files, Weights)> {
+    let mut files = Files::new();
+    let mut weights = Weights::new();
+    let mut weight_paths = 0;
+    let mut weights_without_sha256 = 0;
+    for file in inventory.files {
+        // Validation gives Git object IDs and SHA-256 distinct fixed lengths.
+        if let Some(hash) = &file.upstream_hash
+            && let Some(size) = sizes.insert(hash.value.clone(), file.size_bytes)
+            && size != file.size_bytes
+        {
+            return Err(Error::new(
+                "invalid_inventory",
+                "one reported hash has conflicting file sizes",
+            ));
+        }
+        if file.role == Role::Weight {
+            weight_paths += 1;
+            match &file.upstream_hash {
+                Some(hash) if hash.algorithm == HashAlgorithm::Sha256 => {
+                    weights
+                        .entry(hash.value.clone())
+                        .or_default()
+                        .push(file.path.clone());
+                }
+                _ => weights_without_sha256 += 1,
+            }
+        }
+        files.insert(file.path.clone(), file);
+    }
+    for paths in weights.values_mut() {
+        paths.sort_unstable();
+    }
+    let side = Side {
+        repo_id: inventory.source.repo_id,
+        resolved_revision: inventory.source.resolved_revision,
+        gated: inventory.source.gated,
+        private: inventory.source.private,
+        license_id: inventory.license.license_id,
+        reported_license_status: inventory.license.status,
+        license_paths: inventory.license.paths,
+        weight_paths,
+        weights_without_sha256,
+    };
+    Ok((side, files, weights))
+}
+
+pub(crate) fn compare(previous: &Path, current: &Path) -> Result<Comparison> {
+    let a = input::load(previous)?;
+    let b = input::load(current)?;
+    let hub_repo_id_changed = a.hub_repo_id.zip(b.hub_repo_id).map(|(x, y)| x != y);
+    let hub_created_at_changed = a.hub_created_at.zip(b.hub_created_at).map(|(x, y)| x != y);
+    let (a, b) = (a.inventory, b.inventory);
+    let base_changed = a.base != b.base;
+    let layout_changed = a.layout != b.layout;
+    let tokenizer_directory_changed = a.tokenizer_directory != b.tokenizer_directory;
+    let mut sizes = BTreeMap::new();
+    let (previous, mut left, old_weights) = index(a, &mut sizes)?;
+    let (current, mut right, mut new_weights) = index(b, &mut sizes)?;
+    let mut shared_weight_bytes = 0u64;
+    let mut shared_weights = Vec::new();
+    for (sha256, previous_paths) in old_weights {
+        if let Some(current_paths) = new_weights.remove(&sha256) {
+            let size_bytes = sizes[&sha256];
+            shared_weight_bytes = shared_weight_bytes.checked_add(size_bytes).ok_or_else(|| {
+                Error::new("invalid_inventory", "shared weight byte sum exceeds u64")
+            })?;
+            shared_weights.push(SharedWeight {
+                sha256,
+                size_bytes,
+                previous_paths,
+                current_paths,
+            });
+        }
+    }
+    let paths: std::collections::BTreeSet<_> = left.keys().chain(right.keys()).cloned().collect();
+    let mut changes = Vec::new();
+    let mut unchanged = 0;
+    let mut terms_files_changed = Some(false);
+    for path in paths {
+        let old = left.remove(&path);
+        let new = right.remove(&path);
+        let Some(status) = status(old.as_ref(), new.as_ref()) else {
+            unchanged += 1;
+            continue;
+        };
+        if old
+            .iter()
+            .chain(&new)
+            .any(|f| matches!(f.role, Role::License | Role::Notice | Role::Policy))
+        {
+            let roles_changed = old.as_ref().map(|f| f.role) != new.as_ref().map(|f| f.role);
+            if roles_changed || status == Status::Changed {
+                terms_files_changed = Some(true);
+            } else if status == Status::Unknown && terms_files_changed == Some(false) {
+                terms_files_changed = None;
+            }
+        }
+        changes.push(Change {
+            path,
+            status,
+            previous: old,
+            current: new,
+        });
+    }
+    Ok(Comparison {
+        schema_version: 1,
+        same_repo_name: previous.repo_id == current.repo_id,
+        hub_repo_id_changed,
+        hub_created_at_changed,
+        access_flags_changed: previous.gated != current.gated
+            || previous.private != current.private,
+        license_evidence_changed: previous.license_id != current.license_id
+            || previous.reported_license_status != current.reported_license_status
+            || previous.license_paths != current.license_paths,
+        previous,
+        current,
+        terms_files_changed,
+        base_changed,
+        layout_changed,
+        tokenizer_directory_changed,
+        unchanged,
+        changes,
+        shared_weights,
+        shared_weight_bytes,
+        network_contact: false,
+        vault_mutated: false,
+        license_verified: false,
+        transfer_authorized: false,
+        workspace_bytes: None,
+        guidance: "Untrusted inventory comparison only. Check terms and complete file sets before review. Shared hashes do not prove custody, interchangeability or storage savings.",
+    })
+}
+
+pub(crate) fn render(report: &Comparison) -> String {
+    use crate::present::{human_pair, role_word};
+    let mut lines = vec!["Offline inventory comparison".into()];
+    for (label, side) in [("Previous", &report.previous), ("Current", &report.current)] {
+        lines.push(format!(
+            "  {label}  {}@{}",
+            side.repo_id, side.resolved_revision
+        ));
+        lines.push(format!(
+            "    Reported license {} ({:?}), gated {}, private {}",
+            side.license_id, side.reported_license_status, side.gated, side.private
+        ));
+        lines.push(format!(
+            "    {} weight paths, {} without SHA-256",
+            side.weight_paths, side.weights_without_sha256
+        ));
+    }
+    if report.same_repo_name {
+        if report.hub_repo_id_changed == Some(true) || report.hub_created_at_changed == Some(true) {
+            lines.push(
+                "  Same name, conflicting Hub identity. Check for a replacement repository.".into(),
+            );
+        } else if report.hub_repo_id_changed.is_none() {
+            lines.push("  Same name, Hub repository ID comparison unavailable.".into());
+        }
+    }
+    lines.push(format!(
+        "Shared weights  {} distinct SHA-256 values, {}",
+        report.shared_weights.len(),
+        human_pair(report.shared_weight_bytes)
+    ));
+    for (changed, label) in [
+        (report.access_flags_changed, "Access flags"),
+        (report.license_evidence_changed, "License evidence"),
+        (report.base_changed, "Declared base"),
+        (report.layout_changed, "Layout"),
+        (report.tokenizer_directory_changed, "Tokenizer directory"),
+    ] {
+        if changed {
+            lines.push(format!("  {label} changed"));
+        }
+    }
+    match report.terms_files_changed {
+        Some(true) => lines.push("  Terms files changed".into()),
+        None => lines.push("  Terms file identity unknown".into()),
+        Some(false) => {}
+    }
+    lines.push(format!(
+        "Paths  {} unchanged, {} to review",
+        report.unchanged,
+        report.changes.len()
+    ));
+    let describe = |item: Option<&SourceFile>| match item {
+        Some(file) => format!(
+            "{} {} B {}",
+            role_word(file.role),
+            file.size_bytes,
+            if file.required {
+                "required"
+            } else {
+                "optional"
+            }
+        ),
+        None => "-".into(),
+    };
+    for row in &report.changes {
+        let label = match row.status {
+            Status::Added => "added",
+            Status::Absent => "absent",
+            Status::Changed => "changed",
+            Status::Unknown => "unknown",
+            Status::MetadataChanged => "metadata changed",
+        };
+        lines.push(format!(
+            "  {label}  {}  {} -> {}",
+            row.path,
+            describe(row.previous.as_ref()),
+            describe(row.current.as_ref())
+        ));
+    }
+    lines.push(report.guidance.into());
+    lines.join("\n")
+}

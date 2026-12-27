@@ -425,6 +425,24 @@ Run the second command later. It saves the new scan and prints a comparison. The
 
 The comparison lists current rows in retrieval order. `newly_observed` means absent from the earlier window. `commit_changed` can be a documentation edit. `same_commit` appears only when access flags changed. `unknown` means a shared row lacks a usable commit. Compare the previous and current gated and private flags before checking actual access with `scout`. The `unchanged` count covers matching commits and flags. The `not_observed` count includes earlier rows outside the current window. Absence cannot establish deletion. Check `previous_partial` and `current_partial` and retain the last complete baseline if a scan was interrupted or truncated.
 
+### Compare pinned inventories
+
+When a discovery result changes, save the output of `resolve --repo OWNER/MODEL --revision COMMIT --json` for each exact commit while the publisher is accessible. Resolution contacts the publisher for metadata and evidence. Save the earlier report before a repository disappears. Discovery snapshots alone contain no file list.
+
+```text
+modelprepper compare-inventories --previous earlier.json --current later.json
+modelprepper compare-inventories --previous original.json --current variant.json --json
+```
+
+This offline command accepts complete schema-1 inventories and schema-1 `resolved_inventory` reports. Each input must be a regular file of at most 16 MiB with at most 10,000 file entries and 16 license paths each for the source and its base. A symlink or reparse point at the file itself is refused. The order is yours to choose. Both commits and normalized repository names appear in the report.
+
+- `same_repo_name` compares names only. Check `hub_repo_id_changed` and `hub_created_at_changed` for signs of replacement. Either field is null if the corresponding claim is missing on either side.
+- `changes` lists exact paths in lexical order. `added` and `absent` refer only to these lists. A different size or different hashes under the same algorithm mean `changed`. Equal sizes with missing or incomparable hashes mean `unknown`. Matching size and hash with different role or required flag means `metadata_changed`. Other matches count as `unchanged`. Conflicting sizes for one digest are rejected.
+- `license_evidence_changed` compares the declared license ID, reported status and evidence paths. `terms_files_changed` covers license, notice and policy path, role or content changes. It is null when a comparison is inconclusive and no definite terms change is known. Check both fields, the declared base and the actual terms. Evidence prose is neither displayed nor verified.
+- `shared_weights` groups all paths labeled `weight` by SHA-256 across both inventories, including renamed files. `shared_weight_bytes` counts each shared digest once. Git blob IDs can be compared at matching paths but never enter this sum. Projectors, files labeled `other` and all supporting roles stay separate. Inspect the whole file list for unusual layouts and alternative quantizations.
+
+The comparison trusts no local custody or access claim. It opens no catalog, writes no files, and cannot establish runtime compatibility, approve a transfer or recover lost bytes. `workspace_bytes` remains null.
+
 ## Read-only keyboard terminal view
 
 `modelprepper tui [--config FILE] [--tab overview|models|alerts|protected|retention|tools] [--once]` renders a read-only, offline keyboard-driven terminal view of local vault state from the same library reports (`overview`, `alerts`, `protected_plans`, `retention_preview`, and catalog-only `tool_links`). Interactive input lines are bounded to 256 bytes (oversized lines are drained and ignored without executing a truncated prefix), terminal output strips control and ANSI escape sequences, and no command contacts the network, approves a transfer, or deletes files. The terminal view opens SQLite read-only under the writer lock. Upgrade older catalogs separately after making a backup.

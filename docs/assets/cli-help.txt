@@ -40,6 +40,8 @@ Review a source:
                        with --starter
   resolve              Resolve a public model to a pinned commit and inspect its
                        license evidence
+  compare-inventories  Compare two complete pinned inventories or saved resolve
+                       reports offline
   news-check           Read bounded local model-news feeds offline into a
                        deduplicated review inbox
   scout                Compare public access to one pinned weight file. Offline
