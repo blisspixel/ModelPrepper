@@ -425,9 +425,32 @@ Run the second command later. It saves the new scan and prints a comparison. The
 
 The comparison lists current rows in retrieval order. `newly_observed` means absent from the earlier window. `commit_changed` can be a documentation edit. `same_commit` appears only when access flags changed. `unknown` means a shared row lacks a usable commit. Compare the previous and current gated and private flags before checking actual access with `scout`. The `unchanged` count covers matching commits and flags. The `not_observed` count includes earlier rows outside the current window. Absence cannot establish deletion. Check `previous_partial` and `current_partial` and retain the last complete baseline if a scan was interrupted or truncated.
 
+### Refresh publisher scans
+
+Start with a new directory named `baseline`. Save one or both chronological scans for each publisher you choose. Use the exact author spelling in each filename. These commands illustrate a first pass and a later check.
+
+```text
+modelprepper discover-hub --author Qwen --sort created --limit 100 --max-pages 5 --output baseline/Qwen-created.json
+modelprepper discover-hub --author Qwen --sort modified --limit 100 --max-pages 5 --output baseline/Qwen-modified.json
+modelprepper discovery-refresh --baseline baseline
+modelprepper discovery-refresh --baseline baseline --check --output run-02
+modelprepper discovery-inbox --config config.toml --scan-dir run-02/scans
+```
+
+Without `--check`, refresh previews the author queries, order, limits and prior coverage offline. An optional `--output` checks the destination without writing it. Inspect the preview, particularly for a directory someone else provided. Each invocation rereads the directory. Only `--check` contacts the publisher and requires a new output directory. Use `--config` for network routing. The run never downloads weights, changes the vault, approves a transfer or installs a schedule.
+
+The directory reader accepts 1 to 64 regular files named `AUTHOR-created.json` or `AUTHOR-modified.json` among at most 512 directory entries. It does not recurse. Unrelated names are ignored. Links and reparse points are refused. Each named file must contain a chronological author-only query matching the filename, the exact publisher host and a nonfuture UTC retrieval timestamp in whole seconds. Keep the system clock accurate. Mixed spellings of an author, additional filters and ambiguous filenames are rejected.
+
+Refresh validates the full input before sending queries in filename order. Only the saved author, order, page size and page count determine the initial query. Requests use the fixed Hub endpoint and the existing bounded pagination checks. Each scan can fetch at most five pages. The page budget counts pages, excluding transport redirects.
+
+- `refresh.json` summarizes the run. `scans/` holds the new snapshots and `changes/` holds the corresponding [comparisons](#compare-discovery-snapshots). For the next run, pass `--baseline run-02/scans` and another new destination.
+- A scan reaching its page cap is marked partial. Keep the earlier files. An absent row cannot establish a takedown. Inspect the complete baseline when evaluating gaps.
+- A failed request or invalid page stops further queries and returns a nonzero status. The summary identifies the failure and skipped scans. HTTP 429 can include bounded retry guidance. No automatic retry occurs. A write failure or interruption can leave only some files. An unfinished `scans/` directory carries `.incomplete` and cannot serve as a directory input. Retain the original baseline and retry later in a new directory.
+- The inbox accepts 20,000 observations in a single comparison. If a completed run exceeds that limit, use smaller groups of explicit `--snapshot` inputs.
+
 ### Discovery inbox
 
-Combine chronological scans from one or more publishers with an initialized catalog. Supply one `--snapshot` per file in the order you want their observations listed. Use `--since` for an inclusive UTC date, or omit it to include every observation.
+Combine chronological scans from one or more publishers with an initialized catalog. Supply one `--snapshot` per file in the order you want their observations listed, or use `--scan-dir` with the named author files described above. Use `--since` for an inclusive UTC date, or omit it to include every observation.
 
 ```text
 modelprepper discovery-inbox --config config.toml --snapshot created.json --snapshot modified.json --since 2026-12-20 --json
