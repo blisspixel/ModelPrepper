@@ -486,6 +486,24 @@ This offline command accepts complete schema-1 inventories and schema-1 `resolve
 
 The comparison trusts no local custody or access claim. It opens no catalog, writes no files, and cannot establish runtime compatibility, approve a transfer or recover lost bytes. `workspace_bytes` remains null.
 
+### Locate weights across saved inventories
+
+If a repository disappears or a publisher moves files, use a saved reference to look for matching weights across several pinned revisions.
+
+```text
+modelprepper locate-weights --reference original.json --candidate later.json --candidate mirror.json --json
+modelprepper locate-weights --reference original.json --candidate later.json --role projector --json
+```
+
+Supply 1 to 64 candidates. The [inventory comparison](#compare-pinned-inventories) input rules apply, with a total limit of 50,000 file entries including the reference. A repeated normalized repository and commit pair anywhere in the inputs or conflicting sizes for one digest fail the search.
+
+- `role` selects files on both sides. The default is `weight`. Use `--role projector` to look for projectors separately.
+- `reference` and `candidates` summarize the supplied sources. Their weight counts always refer to weights, even in a projector search. Candidates sort by `repo_id`, then `resolved_revision`. A zero-based `candidate_index` refers to this sorted list.
+- `weights` groups reference paths of the selected role by SHA-256 in digest order. Each row lists `sha256`, `size_bytes`, `reference_paths` and the candidate `locations` with the same reported role, digest and size. Each location lists its `candidate_index` and matching `paths`. Path lists are sorted.
+- An empty `locations` means no match in these candidates. `matched_weights` and `unmatched_weights` count distinct reference digests for the selected role. `matched_bytes` counts each matched digest once, even across several candidates. Selected reference paths lacking SHA-256 appear separately in `unmatched_paths_without_sha256` and contribute to none of these totals.
+
+The search runs offline on untrusted metadata. A match establishes neither current access nor the presence of a complete, compatible model. Check the terms and verify the actual files separately. `network_contact`, `vault_mutated`, `license_verified` and `transfer_authorized` are false. `workspace_bytes` is null.
+
 ## Read-only keyboard terminal view
 
 `modelprepper tui [--config FILE] [--tab overview|models|alerts|protected|retention|tools] [--once]` renders a read-only, offline keyboard-driven terminal view of local vault state from the same library reports (`overview`, `alerts`, `protected_plans`, `retention_preview`, and catalog-only `tool_links`). Interactive input lines are bounded to 256 bytes (oversized lines are drained and ignored without executing a truncated prefix), terminal output strips control and ANSI escape sequences, and no command contacts the network, approves a transfer, or deletes files. The terminal view opens SQLite read-only under the writer lock. Upgrade older catalogs separately after making a backup.

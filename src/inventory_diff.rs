@@ -1,5 +1,6 @@
 //! Offline comparison of reported identities. Never read weights or open a vault.
 mod input;
+pub(crate) mod locate;
 
 use crate::{
     Error, Inventory, Result,
@@ -100,12 +101,8 @@ fn status(a: Option<&SourceFile>, b: Option<&SourceFile>) -> Option<Status> {
 type Files = BTreeMap<String, SourceFile>;
 type Weights = BTreeMap<String, Vec<String>>;
 
-fn index(
-    inventory: Inventory,
-    sizes: &mut BTreeMap<String, u64>,
-) -> Result<(Side, Files, Weights)> {
+fn index(inventory: Inventory, sizes: &mut BTreeMap<String, u64>) -> Result<(Side, Files)> {
     let mut files = Files::new();
-    let mut weights = Weights::new();
     let mut weight_paths = 0;
     let mut weights_without_sha256 = 0;
     for file in inventory.files {
@@ -121,20 +118,15 @@ fn index(
         }
         if file.role == Role::Weight {
             weight_paths += 1;
-            match &file.upstream_hash {
-                Some(hash) if hash.algorithm == HashAlgorithm::Sha256 => {
-                    weights
-                        .entry(hash.value.clone())
-                        .or_default()
-                        .push(file.path.clone());
-                }
-                _ => weights_without_sha256 += 1,
+            if file
+                .upstream_hash
+                .as_ref()
+                .is_none_or(|h| h.algorithm != HashAlgorithm::Sha256)
+            {
+                weights_without_sha256 += 1;
             }
         }
         files.insert(file.path.clone(), file);
-    }
-    for paths in weights.values_mut() {
-        paths.sort_unstable();
     }
     let side = Side {
         repo_id: inventory.source.repo_id,
@@ -147,7 +139,25 @@ fn index(
         weight_paths,
         weights_without_sha256,
     };
-    Ok((side, files, weights))
+    Ok((side, files))
+}
+
+fn group_paths(files: &Files, role: Role) -> (Weights, Vec<String>) {
+    let mut paths = Weights::new();
+    let mut unknown = Vec::new();
+    for (path, file) in files {
+        if file.role != role {
+            continue;
+        }
+        match &file.upstream_hash {
+            Some(hash) if hash.algorithm == HashAlgorithm::Sha256 => paths
+                .entry(hash.value.clone())
+                .or_default()
+                .push(path.clone()),
+            _ => unknown.push(path.clone()),
+        }
+    }
+    (paths, unknown)
 }
 
 pub(crate) fn compare(previous: &Path, current: &Path) -> Result<Comparison> {
@@ -160,8 +170,10 @@ pub(crate) fn compare(previous: &Path, current: &Path) -> Result<Comparison> {
     let layout_changed = a.layout != b.layout;
     let tokenizer_directory_changed = a.tokenizer_directory != b.tokenizer_directory;
     let mut sizes = BTreeMap::new();
-    let (previous, mut left, old_weights) = index(a, &mut sizes)?;
-    let (current, mut right, mut new_weights) = index(b, &mut sizes)?;
+    let (previous, mut left) = index(a, &mut sizes)?;
+    let (current, mut right) = index(b, &mut sizes)?;
+    let (old_weights, _) = group_paths(&left, Role::Weight);
+    let (mut new_weights, _) = group_paths(&right, Role::Weight);
     let mut shared_weight_bytes = 0u64;
     let mut shared_weights = Vec::new();
     for (sha256, previous_paths) in old_weights {
