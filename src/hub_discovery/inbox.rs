@@ -1,0 +1,379 @@
+//! Bind explicit snapshot observations to recorded revisions without resolving any source.
+use super::{DiscoveryQuery, DiscoverySort, date, load};
+use crate::{
+    Config, Error, Result,
+    vault::discovery::{self, Record},
+};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
+
+const MAX_INPUTS: usize = 64;
+const MAX_ROWS: usize = 20_000;
+
+#[derive(Serialize)]
+pub(crate) struct Inbox {
+    schema_version: u32,
+    since: Option<String>,
+    snapshot_count: usize,
+    partial_snapshots: usize,
+    sources: Vec<Source>,
+    observed_rows: usize,
+    filtered_rows: usize,
+    entries_with_reviews: usize,
+    entries_with_custody: usize,
+    entries_with_upstream_provenance: usize,
+    entries: Vec<Entry>,
+    ranked: bool,
+    network_contact: bool,
+    vault_mutated: bool,
+    transfer_authorized: bool,
+    license_verified: bool,
+    absence_implies_removal: bool,
+    workspace_bytes: Option<u64>,
+    guidance: &'static str,
+}
+
+#[derive(Serialize)]
+struct Source {
+    snapshot: usize,
+    query: DiscoveryQuery,
+    sort: DiscoverySort,
+    retrieved_at_utc: String,
+    partial: bool,
+    observed_rows: usize,
+}
+
+#[derive(Serialize)]
+struct Observation {
+    snapshot: usize,
+    retrieved_at_utc: String,
+    sort: DiscoverySort,
+    created_at: Option<String>,
+    last_modified: Option<String>,
+    gated: bool,
+    private: bool,
+}
+
+type Revisions = BTreeMap<Option<String>, Vec<Observation>>;
+
+fn upstream_record(record: &Record) -> bool {
+    matches!(
+        record.provenance.as_deref(),
+        Some(crate::vault::PROVENANCE_LOCAL_UPSTREAM | crate::vault::PROVENANCE_RANGED_HTTPS)
+    )
+}
+
+#[derive(Serialize)]
+struct Entry {
+    repo_id: String,
+    commit: Option<String>,
+    observations: Vec<Observation>,
+    access_flags_disagree: bool,
+    multiple_commits: bool,
+    matches: Vec<Record>,
+    other_revisions: Vec<String>,
+}
+
+fn entries(
+    observed: BTreeMap<String, Revisions>,
+    mut catalog: BTreeMap<String, Vec<Record>>,
+) -> Vec<Entry> {
+    let mut result = Vec::new();
+    for (repo_id, revisions) in observed {
+        let multiple_commits = revisions.keys().flatten().count() > 1;
+        let mut by_revision: BTreeMap<String, Vec<Record>> = BTreeMap::new();
+        for record in catalog.remove(&repo_id).unwrap_or_default() {
+            by_revision
+                .entry(record.resolved_revision.clone())
+                .or_default()
+                .push(record);
+        }
+        let all_revisions: Vec<_> = by_revision.keys().cloned().collect();
+        for (commit, observations) in revisions {
+            let matches = commit
+                .as_ref()
+                .and_then(|id| by_revision.remove(id))
+                .unwrap_or_default();
+            let other_revisions = all_revisions
+                .iter()
+                .filter(|rev| Some(*rev) != commit.as_ref())
+                .cloned()
+                .collect();
+            let access_flags_disagree = observations
+                .windows(2)
+                .any(|pair| (pair[0].gated, pair[0].private) != (pair[1].gated, pair[1].private));
+            result.push(Entry {
+                repo_id: repo_id.clone(),
+                commit,
+                observations,
+                access_flags_disagree,
+                multiple_commits,
+                matches,
+                other_revisions,
+            });
+        }
+    }
+    result
+}
+
+pub(crate) fn build(config: &Config, paths: &[PathBuf], since: Option<String>) -> Result<Inbox> {
+    if !(1..=MAX_INPUTS).contains(&paths.len()) {
+        return Err(Error::new(
+            "invalid_discovery_snapshot",
+            "inbox requires 1 to 64 snapshots",
+        ));
+    }
+    if let Some(day) = &since {
+        date::validate_since(day)?;
+    }
+    let mut observed = BTreeMap::<String, Revisions>::new();
+    let mut sources = Vec::new();
+    let mut observed_rows = 0;
+    let mut filtered_rows = 0;
+    for (index, path) in paths.iter().enumerate() {
+        let scan = load(path, true)?;
+        let sort = scan.sort.ok_or_else(|| {
+            Error::new(
+                "invalid_discovery_snapshot",
+                "expected chronological snapshot",
+            )
+        })?;
+        observed_rows += scan.candidates.len();
+        if observed_rows > MAX_ROWS {
+            return Err(Error::new(
+                "invalid_discovery_snapshot",
+                "inbox exceeds 20000 input observations",
+            ));
+        }
+        let snapshot = index + 1;
+        sources.push(Source {
+            snapshot,
+            query: scan.query,
+            sort,
+            retrieved_at_utc: scan.retrieved_at_utc.clone(),
+            partial: scan.partial,
+            observed_rows: scan.candidates.len(),
+        });
+        for row in scan.candidates {
+            if let (Some(day), Some(created), Some(modified)) = (
+                since.as_deref(),
+                row.created_at.as_deref(),
+                row.last_modified.as_deref(),
+            ) && created < day
+                && modified < day
+            {
+                filtered_rows += 1;
+                continue;
+            }
+            observed
+                .entry(row.repo_id)
+                .or_default()
+                .entry(row.commit)
+                .or_default()
+                .push(Observation {
+                    snapshot,
+                    sort,
+                    retrieved_at_utc: scan.retrieved_at_utc.clone(),
+                    created_at: row.created_at,
+                    last_modified: row.last_modified,
+                    gated: row.gated,
+                    private: row.private,
+                });
+        }
+    }
+    let repos: BTreeSet<_> = observed.keys().cloned().collect();
+    let records = discovery::lookup(config, &repos)?;
+    let entries = entries(observed, records);
+    Ok(Inbox {
+        schema_version: 1,
+        since,
+        snapshot_count: sources.len(),
+        partial_snapshots: sources.iter().filter(|s| s.partial).count(),
+        sources,
+        observed_rows,
+        filtered_rows,
+        entries_with_reviews: entries
+            .iter()
+            .filter(|e| e.matches.iter().any(|m| m.review.is_some()))
+            .count(),
+        entries_with_custody: entries
+            .iter()
+            .filter(|e| e.matches.iter().any(|m| m.provenance.is_some()))
+            .count(),
+        entries_with_upstream_provenance: entries
+            .iter()
+            .filter(|e| e.matches.iter().any(upstream_record))
+            .count(),
+        entries,
+        ranked: false,
+        network_contact: false,
+        vault_mutated: false,
+        transfer_authorized: false,
+        license_verified: false,
+        absence_implies_removal: false,
+        workspace_bytes: None,
+        guidance: "Untrusted observations. Matches are catalog records for a name and commit only. Check the file selection, terms and copy health before any decision. Missing rows do not prove removal.",
+    })
+}
+
+pub(crate) fn render(report: &Inbox) -> String {
+    let mut lines = vec![format!(
+        "Discovery inbox  {} entries from {} observations, {} filtered",
+        report.entries.len(),
+        report.observed_rows,
+        report.filtered_rows
+    )];
+    lines.push(format!(
+        "Matching names and revisions  {} with reviews, {} with recorded copies, {} with upstream provenance",
+        report.entries_with_reviews, report.entries_with_custody, report.entries_with_upstream_provenance
+    ));
+    if report.partial_snapshots > 0 {
+        lines.push(format!(
+            "Partial scans  {} of {}. Keep the last complete baseline.",
+            report.partial_snapshots, report.snapshot_count
+        ));
+    }
+    for entry in &report.entries {
+        let rev = entry.commit.as_deref().unwrap_or("unknown revision");
+        lines.push(format!("  {}  {rev}", entry.repo_id));
+        if entry.multiple_commits {
+            lines.push("    Multiple commits observed".into());
+        }
+        if entry.access_flags_disagree {
+            lines.push("    Access flags disagree".into());
+        } else if entry
+            .observations
+            .iter()
+            .any(|row| row.gated || row.private)
+        {
+            lines.push("    Restricted access reported".into());
+        }
+        if entry
+            .observations
+            .iter()
+            .any(|row| row.created_at.is_none() || row.last_modified.is_none())
+        {
+            lines.push("    Incomplete dates".into());
+        }
+        if entry.matches.is_empty() {
+            lines.push("    No exact catalog match".into());
+        }
+        for record in &entry.matches {
+            lines.push(format!("    Plan {}", record.plan_id));
+            if let Some(review) = &record.review {
+                lines.push(format!(
+                    "      Review {:?}, current policy {}, {} recorded review blockers, {} selected files",
+                    review.decision,
+                    review.policy_current,
+                    review.blocker_count,
+                    review.selected_file_count
+                ));
+                if let Some(profile) = &review.files_profile {
+                    lines.push(format!("      Profile {profile}"));
+                }
+                for path in &review.selection {
+                    lines.push(format!("      Selection {path}"));
+                }
+            }
+            if let Some(provenance) = &record.provenance {
+                lines.push(format!(
+                    "      Recorded copy  {}",
+                    crate::present::sanitize_terminal(provenance)
+                ));
+                if !upstream_record(record) {
+                    lines.push(
+                        "      Revision label only. Upstream identity is unconfirmed.".into(),
+                    );
+                }
+            }
+        }
+        if !entry.other_revisions.is_empty() {
+            lines.push(format!(
+                "    {} other catalog revisions",
+                entry.other_revisions.len()
+            ));
+        }
+    }
+    lines.push(report.guidance.into());
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::{Decision, discovery::ReviewMatch};
+
+    #[test]
+    fn only_exact_pins_get_records_and_distinct_selections_survive() {
+        let repo = "example/weights".to_string();
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let mut catalog = BTreeMap::new();
+        let plan = |id: &str, revision: &str, path: &str| Record {
+            plan_id: id.repeat(64),
+            resolved_revision: revision.to_owned(),
+            provenance: None,
+            review: Some(ReviewMatch {
+                decision: Decision::Pending,
+                policy_current: true,
+                blocker_count: 0,
+                files_profile: Some("selected-gguf-v1".into()),
+                selection: vec![path.into()],
+                payload_bytes: 12,
+                selected_file_count: 1,
+            }),
+        };
+        catalog.insert(
+            repo.clone(),
+            vec![
+                plan("1", &a, "a.gguf"),
+                plan("2", &a, "b.gguf"),
+                Record {
+                    plan_id: "3".repeat(64),
+                    resolved_revision: b.clone(),
+                    provenance: Some("local-baseline".into()),
+                    review: None,
+                },
+            ],
+        );
+        let observed = [None, Some(a.clone()), Some(b.clone())]
+            .into_iter()
+            .map(|pin| {
+                (
+                    pin,
+                    vec![Observation {
+                        snapshot: 1,
+                        retrieved_at_utc: "2026-12-20T12:00:00Z".into(),
+                        sort: DiscoverySort::Created,
+                        created_at: None,
+                        last_modified: None,
+                        gated: false,
+                        private: false,
+                    }],
+                )
+            })
+            .collect();
+        let rows = entries(BTreeMap::from([(repo, observed)]), catalog);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].matches.is_empty());
+        assert_eq!(rows[0].other_revisions, [a.clone(), b.clone()]);
+        assert_eq!(rows[1].matches.len(), 2);
+        assert_eq!(
+            rows[1].matches[0].review.as_ref().unwrap().selection,
+            ["a.gguf"]
+        );
+        assert_eq!(
+            rows[1].matches[1].review.as_ref().unwrap().selection,
+            ["b.gguf"]
+        );
+        assert_eq!(rows[1].other_revisions, [b]);
+        assert_eq!(rows[2].other_revisions, [a]);
+        assert_eq!(
+            rows[2].matches[0].provenance.as_deref(),
+            Some("local-baseline")
+        );
+    }
+}

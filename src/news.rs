@@ -1028,7 +1028,7 @@ fn days_in_month(year: i64, month: i64) -> i64 {
     }
 }
 
-fn parse_ymd_days(ymd: &str) -> Option<i64> {
+pub(crate) fn parse_ymd_days(ymd: &str) -> Option<i64> {
     let bytes = ymd.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;

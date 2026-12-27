@@ -7,6 +7,8 @@
 //! verify licenses or approve a transfer.
 
 mod comparison;
+mod date;
+pub(crate) mod inbox;
 pub use comparison::{DiscoveryChange, DiscoveryComparison, RevisionChange, compare_snapshots};
 
 use crate::http::Http;
@@ -471,6 +473,10 @@ pub fn save_snapshot(path: &Path, snapshot: &DiscoverySnapshot) -> Result<()> {
 
 /// Load and validate an unordered schema-1 or chronological schema-2 snapshot offline.
 pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
+    load(path, false)
+}
+
+fn load(path: &Path, for_inbox: bool) -> Result<DiscoverySnapshot> {
     let meta = fs::symlink_metadata(path).map_err(|error| {
         Error::new(
             "snapshot_unreadable",
@@ -535,6 +541,13 @@ pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
             ),
         ));
     }
+    // Check the original host before display sanitization or legacy defaults.
+    if for_inbox && snapshot.publisher_host != "huggingface.co" {
+        return Err(Error::new(
+            "invalid_discovery_snapshot",
+            "inbox requires chronological huggingface.co snapshots",
+        ));
+    }
     snapshot.query.validate()?;
     if snapshot.candidates.len() > MAX_TOTAL_CANDIDATES {
         return Err(Error::new(
@@ -557,6 +570,14 @@ pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
                 "invalid_discovery_snapshot",
                 "duplicate repository or invalid revision metadata",
             ));
+        }
+        if for_inbox {
+            // A malformed timestamp cannot justify filtering an observation out.
+            for field in [&mut cand.created_at, &mut cand.last_modified] {
+                if !field.as_deref().is_some_and(valid_timestamp) {
+                    *field = None;
+                }
+            }
         }
         cand.created_at = cand
             .created_at
@@ -609,6 +630,10 @@ pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
     snapshot.transfer_authorized = false;
     snapshot.guidance = CANONICAL_GUIDANCE.into();
     Ok(snapshot)
+}
+
+fn valid_timestamp(value: &str) -> bool {
+    value.len() <= 40 && date::utc_day(value).is_some()
 }
 
 fn parse_page(bytes: &[u8], ordered: bool) -> Result<Vec<DiscoveryCandidate>> {
@@ -665,6 +690,7 @@ fn parse_page(bytes: &[u8], ordered: bool) -> Result<Vec<DiscoveryCandidate>> {
         let last_modified = obj
             .get("lastModified")
             .and_then(serde_json::Value::as_str)
+            .filter(|s| !ordered || valid_timestamp(s))
             .map(|s| sanitize_short(s, 40))
             .filter(|s| !s.is_empty());
         let tags = obj
@@ -688,8 +714,8 @@ fn parse_page(bytes: &[u8], ordered: bool) -> Result<Vec<DiscoveryCandidate>> {
             let created = obj
                 .get("createdAt")
                 .and_then(|v| v.as_str())
-                .map(|v| sanitize_short(v, 40))
-                .filter(|s| !s.is_empty());
+                .filter(|s| valid_timestamp(s))
+                .map(str::to_owned);
             (commit, created)
         } else {
             (None, None)
@@ -823,6 +849,13 @@ mod tests {
         query: &DiscoveryQuery,
     ) -> Result<DiscoverySnapshot> {
         scan(http, origin, route, query, None)
+    }
+
+    #[test]
+    fn malformed_publisher_dates_cannot_become_cutoffs_after_sanitization() {
+        let rows = parse_page(br#"[{"id":"example/candidate","private":false,"gated":false,"lastModified":"2026-12-01T00:00:00Z ","createdAt":"2026-12-01T00:00:00Z\n"}]"#, true).unwrap();
+        assert_eq!(rows[0].last_modified, None);
+        assert_eq!(rows[0].created_at, None);
     }
 
     #[test]
