@@ -1,4 +1,4 @@
-//! Bounded, paginated Hugging Face model discovery with saved schema-1 snapshots (M8, Wave 65).
+//! Bounded, paginated Hugging Face model discovery with saved snapshots (M8, Wave 65).
 //!
 //! Executes an explicit user-supplied query with hard per-page size, page-count, and
 //! candidate ceilings, preserving exact retrieval order and recording query parameters
@@ -6,8 +6,11 @@
 //! from an absent candidate. Popularity and card metadata can inform review; they never
 //! verify licenses or approve a transfer.
 
+mod comparison;
+pub use comparison::{DiscoveryChange, DiscoveryComparison, RevisionChange, compare_snapshots};
+
 use crate::http::Http;
-use crate::validation::normalize_repo;
+use crate::validation::{normalize_repo, validate_hex};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -30,6 +33,23 @@ pub const MAX_PAGES_PER_RUN: u32 = 5;
 
 /// Maximum total candidates kept in one snapshot.
 pub const MAX_TOTAL_CANDIDATES: usize = 500;
+
+/// Explicit chronological ordering requests revision-aware schema 2.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscoverySort {
+    Created,
+    Modified,
+}
+
+impl DiscoverySort {
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::Created => "createdAt",
+            Self::Modified => "lastModified",
+        }
+    }
+}
 
 const MAX_TAGS_PER_CANDIDATE: usize = 16;
 
@@ -115,6 +135,10 @@ impl DiscoveryQuery {
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryCandidate {
     pub position: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
     pub repo_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline_tag: Option<String>,
@@ -138,6 +162,8 @@ pub struct DiscoverySnapshot {
     pub publisher_host: String,
     pub network_route: String,
     pub query: DiscoveryQuery,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<DiscoverySort>,
     pub pages_fetched: u32,
     pub partial: bool,
     pub truncated_at_page_limit: bool,
@@ -156,19 +182,28 @@ const CANONICAL_GUIDANCE: &str = "Discovery snapshot only. Popularity and tags i
 
 /// Execute a bounded, paginated Hugging Face model discovery query over the configured route.
 pub fn discover_hub(query: &DiscoveryQuery, proxy: Option<&str>) -> Result<DiscoverySnapshot> {
+    discover_sorted(query, proxy, None)
+}
+
+pub fn discover_sorted(
+    query: &DiscoveryQuery,
+    proxy: Option<&str>,
+    sort: Option<DiscoverySort>,
+) -> Result<DiscoverySnapshot> {
     query.validate()?;
     let http = Http::routed(proxy)?;
     let route = crate::network::label(proxy).to_owned();
     let origin = Url::parse("https://huggingface.co")
         .map_err(|e| Error::new("invalid_url", e.to_string()))?;
-    discover_at(&http, &origin, &route, query)
+    scan(&http, &origin, &route, query, sort)
 }
 
-pub(crate) fn discover_at(
+fn scan(
     http: &Http,
     origin: &Url,
     network_route: &str,
     query: &DiscoveryQuery,
+    sort: Option<DiscoverySort>,
 ) -> Result<DiscoverySnapshot> {
     query.validate()?;
     let mut url = origin
@@ -201,6 +236,22 @@ pub(crate) fn discover_at(
             pairs.append_pair("filter", filter);
         }
         pairs.append_pair("limit", &query.limit.to_string());
+        if let Some(sort) = sort {
+            pairs
+                .append_pair("sort", sort.field())
+                .append_pair("direction", "-1");
+            for field in [
+                "sha",
+                "createdAt",
+                "lastModified",
+                "private",
+                "gated",
+                "pipeline_tag",
+                "tags",
+            ] {
+                pairs.append_pair("expand[]", field);
+            }
+        }
     }
 
     let expected_origin = origin.origin().ascii_serialization();
@@ -226,7 +277,7 @@ pub(crate) fn discover_at(
                 break;
             }
         };
-        let page_items = match parse_page(&body) {
+        let page_items = match parse_page(&body, sort.is_some()) {
             Ok(items) => items,
             Err(error) => {
                 if pages_fetched == 0 {
@@ -277,7 +328,8 @@ pub(crate) fn discover_at(
     }
 
     Ok(DiscoverySnapshot {
-        schema_version: 1,
+        schema_version: if sort.is_some() { 2 } else { 1 },
+        sort,
         retrieved_at_utc: current_utc_timestamp(),
         publisher_host,
         network_route: network_route.to_owned(),
@@ -417,7 +469,7 @@ pub fn save_snapshot(path: &Path, snapshot: &DiscoverySnapshot) -> Result<()> {
     Ok(())
 }
 
-/// Load and validate a previously saved schema-1 discovery snapshot offline.
+/// Load and validate an unordered schema-1 or chronological schema-2 snapshot offline.
 pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
     let meta = fs::symlink_metadata(path).map_err(|error| {
         Error::new(
@@ -471,11 +523,14 @@ pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
             format!("cannot parse discovery snapshot: {error}"),
         )
     })?;
-    if snapshot.schema_version != 1 {
+    if !matches!(
+        (snapshot.schema_version, snapshot.sort),
+        (1, None) | (2, Some(_))
+    ) {
         return Err(Error::new(
             "unsupported_discovery_schema",
             format!(
-                "discovery snapshot schema_version {} is unsupported; expected 1",
+                "unsupported discovery schema or ordering for version {}",
                 snapshot.schema_version
             ),
         ));
@@ -487,9 +542,27 @@ pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
             format!("discovery snapshot exceeds {MAX_TOTAL_CANDIDATES} candidate limit"),
         ));
     }
+    let mut seen = BTreeSet::new();
     for (idx, cand) in snapshot.candidates.iter_mut().enumerate() {
         cand.position = idx;
         cand.repo_id = normalize_repo(&cand.repo_id)?;
+        if !seen.insert(cand.repo_id.clone())
+            || (snapshot.sort.is_none() && (cand.commit.is_some() || cand.created_at.is_some()))
+            || cand
+                .commit
+                .as_deref()
+                .is_some_and(|s| validate_hex(s, 40).is_err())
+        {
+            return Err(Error::new(
+                "invalid_discovery_snapshot",
+                "duplicate repository or invalid revision metadata",
+            ));
+        }
+        cand.created_at = cand
+            .created_at
+            .as_deref()
+            .map(|v| sanitize_short(v, 40))
+            .filter(|s| !s.is_empty());
         cand.pipeline_tag = cand
             .pipeline_tag
             .as_deref()
@@ -526,6 +599,7 @@ pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
         .as_deref()
         .map(|s| sanitize_short(s, 256))
         .filter(|s| !s.is_empty());
+    snapshot.partial |= snapshot.truncated_at_page_limit || snapshot.interrupted_reason.is_some();
     snapshot.pages_fetched = snapshot.pages_fetched.min(MAX_PAGES_PER_RUN);
     // Offline load never contacts the network, trusts forged guidance, or grants authority.
     snapshot.network_contact = false;
@@ -537,7 +611,7 @@ pub fn load_snapshot(path: &Path) -> Result<DiscoverySnapshot> {
     Ok(snapshot)
 }
 
-fn parse_page(bytes: &[u8]) -> Result<Vec<DiscoveryCandidate>> {
+fn parse_page(bytes: &[u8], ordered: bool) -> Result<Vec<DiscoveryCandidate>> {
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| {
         Error::new(
             "invalid_discovery_response",
@@ -568,6 +642,17 @@ fn parse_page(bytes: &[u8]) -> Result<Vec<DiscoveryCandidate>> {
             .filter(|s| !s.is_empty());
         let downloads = obj.get("downloads").and_then(serde_json::Value::as_u64);
         let likes = obj.get("likes").and_then(serde_json::Value::as_u64);
+        if ordered
+            && (!obj.get("private").is_some_and(|v| v.is_boolean())
+                || !obj.get("gated").is_some_and(|v| {
+                    v.is_boolean() || matches!(v.as_str(), Some("auto" | "manual"))
+                }))
+        {
+            return Err(Error::new(
+                "invalid_discovery_response",
+                "missing or unknown access flags in chronological results",
+            ));
+        }
         let gated = match obj.get("gated") {
             Some(serde_json::Value::Bool(b)) => *b,
             Some(serde_json::Value::String(s)) => !s.is_empty() && s != "false",
@@ -594,8 +679,25 @@ fn parse_page(bytes: &[u8]) -> Result<Vec<DiscoveryCandidate>> {
                     .collect()
             })
             .unwrap_or_default();
+        let (commit, created_at) = if ordered {
+            let commit = obj
+                .get("sha")
+                .and_then(|v| v.as_str())
+                .filter(|s| validate_hex(s, 40).is_ok())
+                .map(str::to_owned);
+            let created = obj
+                .get("createdAt")
+                .and_then(|v| v.as_str())
+                .map(|v| sanitize_short(v, 40))
+                .filter(|s| !s.is_empty());
+            (commit, created)
+        } else {
+            (None, None)
+        };
         out.push(DiscoveryCandidate {
             position: 0,
+            commit,
+            created_at,
             repo_id,
             pipeline_tag,
             downloads,
@@ -713,6 +815,99 @@ mod tests {
     use super::*;
     use crate::fixture::Server;
     use serde_json::json;
+
+    fn discover_at(
+        http: &Http,
+        origin: &Url,
+        route: &str,
+        query: &DiscoveryQuery,
+    ) -> Result<DiscoverySnapshot> {
+        scan(http, origin, route, query, None)
+    }
+
+    #[test]
+    fn chronological_scans_record_revisions_and_compare_only_observations() {
+        let query = DiscoveryQuery {
+            author: Some("sample".into()),
+            filter: None,
+            search: None,
+            limit: 20,
+            max_pages: 1,
+        };
+        let row = |name: &str, digit: &str| {
+            json!({
+                "id":format!("sample/{name}"), "sha": digit.repeat(40), "createdAt":"2026-12-18T01:02:03.000Z",
+                "lastModified":"2026-12-20T01:02:03.000Z", "gated":false,"private":false
+            })
+        };
+        let mut gated = row("gate", "a");
+        gated["gated"] = json!("manual");
+        let before = [
+            row("gate", "a"),
+            row("left", "b"),
+            row("same", "c"),
+            row("edit", "d"),
+            row("missing", "e"),
+        ];
+        let after = [
+            row("fresh", "f"),
+            row("same", "c"),
+            row("edit", "a"),
+            gated,
+            row("missing", "?"),
+        ];
+        let server = Server::new(vec![
+            http_json(&serde_json::to_vec(&before).unwrap(), &[]),
+            http_json(
+                &serde_json::to_vec(&after).unwrap(),
+                &[("Link", "</api/models?cursor=2>; rel=\"next\"")],
+            ),
+            http_json(b"[]", &[]),
+        ]);
+        let http = Http::fixture(&server.origin);
+        let origin = Url::parse(&server.origin).unwrap();
+        let run = |order| scan(&http, &origin, "direct", &query, Some(order)).unwrap();
+        let old = run(DiscoverySort::Modified);
+        let new = run(DiscoverySort::Modified);
+        let created = run(DiscoverySort::Created);
+        let requests = server.finish();
+        assert!(requests[0].contains("sort=lastModified&direction=-1"));
+        assert!(requests[0].contains("expand%5B%5D=sha"));
+        assert!(requests[2].contains("sort=createdAt"));
+        assert_eq!(new.schema_version, 2);
+        assert_eq!(
+            new.candidates[0].created_at.as_deref(),
+            Some("2026-12-18T01:02:03.000Z")
+        );
+        assert!(crate::present::render_hub_discovery(&new).contains("lastModified 2026-12-20"));
+        assert!(compare_snapshots(&old, &created).is_err());
+        let diff = compare_snapshots(&old, &new).unwrap();
+        assert!(diff.network_contact && diff.current_partial && !diff.previous_partial);
+        assert_eq!(
+            (diff.unchanged, diff.not_observed, diff.changes.len()),
+            (1, 1, 4)
+        );
+        let rows = &diff.changes;
+        assert!(matches!(rows[0].revision, RevisionChange::NewlyObserved));
+        assert!(matches!(rows[1].revision, RevisionChange::CommitChanged));
+        assert_eq!(rows[1].previous_commit, Some("d".repeat(40).as_str()));
+        assert!(matches!(rows[2].revision, RevisionChange::SameCommit));
+        assert!(rows[2].access_flags_changed && rows[2].candidate.gated);
+        assert!(matches!(rows[3].revision, RevisionChange::Unknown));
+        let body = crate::present::render_discovery_comparison(&diff);
+        assert!(body.contains("Partial scan") && body.contains("access flags changed"));
+        assert!(!body.contains("sample/left"));
+        assert!(
+            !diff.transfer_authorized && !diff.license_verified && !diff.absence_implies_removal
+        );
+        assert!(parse_page(br#"[{"id":"sample/one"}]"#, true).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("scan.json");
+        save_snapshot(&path, &new).unwrap();
+        let loaded = load_snapshot(&path).unwrap();
+        assert!(!compare_snapshots(&old, &loaded).unwrap().network_contact);
+        assert_eq!(new.candidates, loaded.candidates);
+    }
 
     fn http_json(body: &[u8], extra_headers: &[(&str, &str)]) -> Vec<u8> {
         let mut head = format!(
@@ -1216,6 +1411,7 @@ mod tests {
             retrieved_at_utc: "2026-12-21T00:00:00Z".into(),
             publisher_host: "huggingface.co".into(),
             network_route: "direct".into(),
+            sort: None,
             query: DiscoveryQuery {
                 search: Some("qwen".into()),
                 author: None,

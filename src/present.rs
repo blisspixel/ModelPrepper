@@ -2353,6 +2353,46 @@ pub fn render_news_inbox(report: &crate::news::NewsInboxReport) -> String {
     lines.join("\n")
 }
 
+pub fn render_discovery_comparison(
+    report: &crate::hub_discovery::DiscoveryComparison<'_>,
+) -> String {
+    use crate::hub_discovery::RevisionChange;
+    let mut lines = vec![format!(
+        "Hub changes from {} to {} ({})",
+        sanitize_terminal(report.previous_at_utc),
+        sanitize_terminal(report.current_at_utc),
+        report.sort.field()
+    )];
+    if report.previous_partial || report.current_partial {
+        lines.push("  Partial scan. Keep the last complete baseline.".into());
+    }
+    for row in &report.changes {
+        let label = match row.revision {
+            RevisionChange::NewlyObserved => "newly observed",
+            RevisionChange::CommitChanged => "commit changed",
+            RevisionChange::SameCommit => "same commit",
+            RevisionChange::Unknown => "unknown revision",
+        };
+        let item = row.candidate;
+        let access = if row.access_flags_changed {
+            " / access flags changed"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "  {}  {label}{access}  {}",
+            sanitize_terminal(&item.repo_id),
+            sanitize_terminal(item.commit.as_deref().unwrap_or("unknown"))
+        ));
+    }
+    lines.push(format!(
+        "  {} unchanged, {} not observed",
+        report.unchanged, report.not_observed
+    ));
+    lines.push(report.guidance.into());
+    lines.join("\n")
+}
+
 pub fn render_hub_discovery(report: &crate::hub_discovery::DiscoverySnapshot) -> String {
     let status = if report.partial {
         "partial"
@@ -2378,6 +2418,18 @@ pub fn render_hub_discovery(report: &crate::hub_discovery::DiscoverySnapshot) ->
     }
     for cand in &report.candidates {
         let mut flags = Vec::new();
+        if let Some(sort) = report.sort {
+            let date = match sort {
+                crate::hub_discovery::DiscoverySort::Created => &cand.created_at,
+                crate::hub_discovery::DiscoverySort::Modified => &cand.last_modified,
+            };
+            flags.push(format!(
+                "{} {} {}",
+                sort.field(),
+                sanitize_terminal(date.as_deref().unwrap_or("unknown")),
+                sanitize_terminal(cand.commit.as_deref().unwrap_or("unknown revision"))
+            ));
+        }
         if let Some(tag) = &cand.pipeline_tag {
             flags.push(sanitize_terminal(tag));
         }

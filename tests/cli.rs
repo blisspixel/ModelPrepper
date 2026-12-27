@@ -15,6 +15,222 @@ fn binary(args: &[&str]) -> Output {
         .unwrap()
 }
 
+fn discovery_fixture() -> serde_json::Value {
+    serde_json::json!({
+        "schema_version":2,"sort":"created","retrieved_at_utc":"2026-12-01T00:00:00Z",
+        "publisher_host":"huggingface.co","network_route":"direct",
+        "query":{"author":"example","limit":10,"max_pages":1},
+        "pages_fetched":1,"partial":false,"truncated_at_page_limit":false,
+        "candidates":[{"position":0,"repo_id":"example/tiny","commit":"a".repeat(40),"gated":false,"private":false}],
+        "ranked":true,"absence_implies_removal":true,"license_verified":true,
+        "transfer_authorized":true,"network_contact":true,"guidance":"fake"
+    })
+}
+
+#[test]
+fn discovery_rejects_invalid_saved_queries_and_mixed_schema_metadata() {
+    use modelprepper::hub_discovery::{MAX_SNAPSHOT_BYTES, load_snapshot};
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("scan.json");
+    let read = |value: &serde_json::Value| {
+        fs::write(&file, value.to_string()).unwrap();
+        load_snapshot(&file)
+    };
+    for (field, value) in [
+        ("limit", 0.into()),
+        ("limit", 101.into()),
+        ("max_pages", 0.into()),
+        ("max_pages", 6.into()),
+        ("author", " ".into()),
+        ("author", "a".repeat(81).into()),
+        ("filter", "a".repeat(81).into()),
+        ("search", "a".repeat(121).into()),
+        ("search", "a\u{202e}b".into()),
+        ("filter", "\tx".into()),
+    ] {
+        let mut data = discovery_fixture();
+        data["query"][field] = value;
+        assert!(read(&data).is_err(), "{data}");
+    }
+    let mut data = discovery_fixture();
+    data["query"]["filter"] = "gguf".into();
+    data["query"]["author"] = serde_json::Value::Null;
+    let current = read(&data).unwrap();
+    data["schema_version"] = 1.into();
+    assert!(read(&data).is_err());
+    data.as_object_mut().unwrap().remove("sort");
+    assert!(read(&data).is_err());
+    data["candidates"][0]["commit"] = serde_json::Value::Null;
+    data["candidates"][0]["created_at"] = "2026-12-01T00:00:00Z".into();
+    assert!(read(&data).is_err());
+    data["candidates"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("created_at");
+    let legacy = read(&data).unwrap();
+    assert!(modelprepper::hub_discovery::compare_snapshots(&legacy, &current).is_err());
+    fs::File::create(&file)
+        .unwrap()
+        .set_len(MAX_SNAPSHOT_BYTES as u64 + 1)
+        .unwrap();
+    assert_eq!(load_snapshot(&file).unwrap_err().code, "snapshot_too_large");
+}
+
+#[test]
+fn discovery_preserves_prior_files_and_bounds_untrusted_rows() {
+    use modelprepper::hub_discovery::{MAX_TOTAL_CANDIDATES, load_snapshot, save_snapshot};
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("baseline.json");
+    let mut data = discovery_fixture();
+    data["publisher_host"] = "".into();
+    data["network_route"] = "".into();
+    fs::write(&file, data.to_string()).unwrap();
+    let snapshot = load_snapshot(&file).unwrap();
+    assert_eq!(snapshot.publisher_host, "huggingface.co");
+    assert_eq!(snapshot.network_route, "offline");
+    assert!(save_snapshot(&file, &snapshot).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), data.to_string());
+    #[cfg(unix)]
+    {
+        let link = root.join("linked.json");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(load_snapshot(&link).unwrap_err().code, "symlink_rejected");
+        assert_eq!(
+            save_snapshot(&link, &snapshot).unwrap_err().code,
+            "symlink_rejected"
+        );
+    }
+    let mut oversized = snapshot;
+    let row = oversized.candidates[0].clone();
+    oversized.candidates = (0..=MAX_TOTAL_CANDIDATES)
+        .map(|index| {
+            let mut item = row.clone();
+            item.repo_id = format!("example/item-{index}");
+            item
+        })
+        .collect();
+    let incoming = root.join("incoming.json");
+    fs::write(&incoming, serde_json::to_vec(&oversized).unwrap()).unwrap();
+    assert_eq!(
+        load_snapshot(&incoming).unwrap_err().code,
+        "invalid_discovery_snapshot"
+    );
+}
+
+#[test]
+fn discovery_text_distinguishes_private_changes_and_incomplete_baselines() {
+    let dir = TempDir::new().unwrap();
+    let old = dir.path().join("old.json");
+    let new = dir.path().join("new.json");
+    let mut data = discovery_fixture();
+    let show = |args: &[&str]| {
+        let cli = Cli::try_parse_from(
+            ["modelprepper", "discover-hub"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .unwrap();
+        let view = View {
+            text: true,
+            ..View::piped()
+        };
+        let CommandOutput::Text { body, ok } = execute_in(cli, view).unwrap() else {
+            panic!()
+        };
+        assert!(ok);
+        body
+    };
+    let args = [
+        "--from-snapshot",
+        new.to_str().unwrap(),
+        "--previous",
+        old.to_str().unwrap(),
+    ];
+    fs::write(&old, data.to_string()).unwrap();
+    fs::write(&new, data.to_string()).unwrap();
+    let unchanged = show(&args);
+    assert!(unchanged.contains("1 unchanged") && !unchanged.contains("Partial scan"));
+    data["interrupted_reason"] = "request failed".into();
+    fs::write(&old, data.to_string()).unwrap();
+    data["interrupted_reason"] = serde_json::Value::Null;
+    data["candidates"][0]["private"] = true.into();
+    data["candidates"][0]["gated"] = true.into();
+    data["candidates"][0]["pipeline_tag"] = "text-generation".into();
+    fs::write(&new, data.to_string()).unwrap();
+    let changed = show(&args);
+    assert!(
+        changed.contains("Partial scan") && changed.contains("same commit / access flags changed")
+    );
+    let snapshot = show(&args[..2]);
+    assert!(
+        snapshot.contains("createdAt unknown")
+            && snapshot.contains("text-generation, gated, private")
+    );
+    data["candidates"][0]["gated"] = false.into();
+    fs::write(&new, data.to_string()).unwrap();
+    assert!(show(&args).contains("same commit / access flags changed"));
+}
+
+#[test]
+fn chronological_inbox_replays_offline_and_rejects_unrelated_baselines() {
+    let dir = TempDir::new().unwrap();
+    let old = dir.path().join("old.json");
+    let new = dir.path().join("new.json");
+    let mut data = discovery_fixture();
+    fs::write(&old, data.to_string()).unwrap();
+    data["retrieved_at_utc"] = serde_json::json!("2026-12-02T00:00:00Z");
+    data["candidates"][0]["commit"] = serde_json::json!("b".repeat(40));
+    data["truncated_at_page_limit"] = true.into();
+    fs::write(&new, data.to_string()).unwrap();
+    let compare = |a: &std::path::Path, b: &std::path::Path| {
+        binary(&[
+            "discover-hub",
+            "--previous",
+            a.to_str().unwrap(),
+            "--from-snapshot",
+            b.to_str().unwrap(),
+            "--json",
+        ])
+    };
+    let output = compare(&old, &new);
+    assert!(
+        output.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["current_partial"], true);
+    assert_eq!(report["changes"][0]["revision"], "commit_changed");
+    assert_eq!(report["changes"][0]["previous_commit"], "a".repeat(40));
+    for flag in [
+        "ranked",
+        "network_contact",
+        "transfer_authorized",
+        "absence_implies_removal",
+        "license_verified",
+    ] {
+        assert_eq!(report[flag], false);
+    }
+    assert!(!compare(&new, &old).status.success());
+    data["publisher_host"] = "other.example".into();
+    fs::write(&new, data.to_string()).unwrap();
+    assert!(!compare(&old, &new).status.success());
+    data["publisher_host"] = "huggingface.co".into();
+    data["query"]["author"] = "other".into();
+    fs::write(&new, data.to_string()).unwrap();
+    assert!(!compare(&old, &new).status.success());
+    data["query"]["author"] = "example".into();
+    data["candidates"][0]["commit"] = "main".into();
+    fs::write(&new, data.to_string()).unwrap();
+    assert!(!compare(&old, &new).status.success());
+    data["candidates"][0]["commit"] = "b".repeat(40).into();
+    let duplicate = data["candidates"][0].clone();
+    data["candidates"].as_array_mut().unwrap().push(duplicate);
+    fs::write(&new, data.to_string()).unwrap();
+    assert!(!compare(&old, &new).status.success());
+}
+
 #[test]
 fn native_cli_reports_version_help_and_argument_failures() {
     for args in [

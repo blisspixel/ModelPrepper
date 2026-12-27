@@ -181,6 +181,8 @@ The [offline first steps](start.md) are drafts, and the compiled 50-language off
 
 ## Optional model news and recommendations
 
+Source builds after v0.28.0 can [compare chronological publisher snapshots](contracts.md#compare-discovery-snapshots). Next, compare file inventories to separate changed weights from tokenizer, license and documentation edits. Group related variants for review while retaining each exact repository and commit. Match existing copies and pending reviews before suggesting additional work. Recurring discovery and optional local classification remain future work.
+
 The [news skill](agent-skills.md) supports a manual research pass in an external host. Keep built-in news separate from access alerts. Start with opt-in sources, dated citations and deduplicated reports. Show the original publisher announcement, release files and independent reporting separately. Treat external text as untrusted data. A headline cannot establish that a model was removed.
 
 1. Build a bounded manual feed reader first. Store source, date, link and retrieval outcome. Test contradictory articles, stale copies, unavailable feeds, deceptive links and repeated stories. No background requests by default.
