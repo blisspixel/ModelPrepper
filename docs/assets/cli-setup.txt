@@ -1,12 +1,12 @@
 preview  no files written
-  models  /tmp/modelprepper-demo-j2AL1v/vault/models
-  catalog  /tmp/modelprepper-demo-j2AL1v/vault/catalog
-  downloads  /tmp/modelprepper-demo-j2AL1v/vault/modelprepper-stage
-  config  /tmp/modelprepper-demo-j2AL1v/config.toml
-  disk free  31.8 GB (29.6 GiB)
+  models  /tmp/modelprepper-demo-QXqozS/vault/models
+  catalog  /tmp/modelprepper-demo-QXqozS/vault/catalog
+  downloads  /tmp/modelprepper-demo-QXqozS/vault/modelprepper-stage
+  config  /tmp/modelprepper-demo-QXqozS/config.toml
+  disk free  31.7 GB (29.5 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
-  spare at limit  29.8 GB (27.8 GiB)
+  spare at limit  29.7 GB (27.7 GiB)
   weekly limit (direct)  5.0 TB (4.5 TiB)
   Transfers need approval and extra disk space.
   No downloads or scheduled checks.

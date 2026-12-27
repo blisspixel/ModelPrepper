@@ -902,7 +902,7 @@ mod tests {
         );
         assert!(parse_page(br#"[{"id":"sample/one"}]"#, true).is_err());
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("scan.json");
+        let path = dir.path().canonicalize().unwrap().join("scan.json");
         save_snapshot(&path, &new).unwrap();
         let loaded = load_snapshot(&path).unwrap();
         assert!(!compare_snapshots(&old, &loaded).unwrap().network_contact);
