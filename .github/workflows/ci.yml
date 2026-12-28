@@ -106,7 +106,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-0 \
-            libwayland-dev libssl-dev libegl1 libgl1-mesa-dri libglx-mesa0 xvfb xauth
+            libwayland-dev libssl-dev libegl1 libgl1-mesa-dri libglx-mesa0 xvfb xauth \
+            at-spi2-core dbus-daemon jq
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
@@ -117,6 +118,38 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
           MODELPREPPER_CONFIG: ${{ runner.temp }}/desktop-smoke/config.toml
         run: timeout 60s xvfb-run -a target/debug/modelprepper-desktop --smoke-test
+      - name: Read setup controls through the Linux accessibility bus
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GSETTINGS_BACKEND: memory
+        run: |
+          export HOME="$(mktemp -d)"
+          export XDG_RUNTIME_DIR="$HOME"
+          export MODELPREPPER_CONFIG="$HOME/empty.toml"
+          timeout 60s xvfb-run -a dbus-run-session -- bash -euo pipefail <<'BUS'
+          busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+          address=$(busctl --user --json=short call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress | jq -er '.data[0]')
+          # The isolated session has no user service manager to start the registry.
+          registry=$(dpkg-query -L at-spi2-core | grep '/at-spi2-registryd$')
+          AT_SPI_BUS_ADDRESS="$address" "$registry" &
+          registry_pid=$!
+          target/debug/modelprepper-desktop &
+          pid=$!
+          trap 'kill "$pid" "$registry_pid" 2>/dev/null || true' EXIT
+          # The application registers before its first frame populates the tree.
+          for attempt in {1..80}; do
+            kill -0 "$pid"
+            peer=$(busctl --address="$address" --no-legend --unique list | awk -v pid="$pid" '$2 == pid {print $1}')
+            if [[ -n "$peer" ]] && busctl --address="$address" --json=short call "$peer" /org/a11y/atspi/cache org.a11y.atspi.Cache GetItems |
+              jq -e '[.data[0][][6]] | contains(["Vault folder", "Preview storage"])' >/dev/null; then
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "Setup controls missing from the AT-SPI cache" >&2
+          exit 1
+          BUS
       - name: Verify Linux desktop glibc compatibility ceiling
         if: runner.os == 'Linux'
         working-directory: .

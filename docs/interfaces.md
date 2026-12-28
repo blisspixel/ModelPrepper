@@ -6,6 +6,8 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 
 ## Implemented CLI commands
 
+These tables describe current source builds. The v0.28.0 prerelease supports basic `discover-hub` snapshots. Chronological comparisons, `discovery-refresh`, `discovery-inbox`, `compare-inventories` and `locate-weights` require a newer [source build](../README.md#install-and-build). See [how to track new releases and moved files](../README.md#track-new-releases-and-moved-files).
+
 ### Setup and vault inspection
 
 | Command | Behavior | Source network |
@@ -19,12 +21,12 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | `cluster` | Summarize offline capability stacks, replica coverage, tool links, verification status, and missing declared bases. | No |
 | `explain` | Preview or send (`--send-local`) counts and disk readiness to a trusted loopback Ollama server only. | No hub access |
 | `alerts` | Read unresolved publisher access changes from the local catalog (`--fail-on-open` exits nonzero on open alerts). | No |
-| `settings` / `settings set` | Show or atomically update `quota`, `keep-free`, `weekly-cap`, `downloads-folder`, `check-frequency`, and `download-window`. | No |
+| `settings` / `settings set` / `settings preset prepared` | Inspect or update `quota`, `keep-free`, `weekly-cap`, `downloads-folder`, `check-frequency`, `download-window`, `retention`, `keep-revisions` and `stash-cap`, or apply the prepared preset. | No |
 | `catalog-backup` / `catalog-restore` | Export a standalone SQLite snapshot (optional `--encrypt` `MPENC001` via `--passphrase-file`/`--passphrase-env`) or restore one into a missing catalog directory. | No |
 | `update` | Explicitly check GitHub Releases or download and verify an archive against `SHA256SUMS` / `SHA512SUMS` (`update --check` or `--yes`). | GitHub Releases |
 | `languages` | Inspect the compiled offline notice catalog across 50 languages. | No |
 | `tui` | Keyboard-first read-only interactive terminal view (opens an existing catalog read-only without running migrations). | No |
-| `mcp` | Read-only MCP JSON-RPC 2.0 stdio server exposing library, status, review, alert, schedule, retention, and locator inspection tools. | No |
+| `mcp` | Expose [12 read-only inspection tools](#mcp) over JSON-RPC 2.0 stdio. | No |
 
 ### Source reviews and approvals
 
@@ -36,28 +38,31 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | `propose` | Save an immutable `SourceReview` and `Proposal` in the catalog (pending your explicit decision). | Yes |
 | `proposals list` / `proposals show` | Page through saved reviews or inspect one 64-hex `plan_id` offline. | No |
 | `decide` | Record `--decision approve` (binding selection, bounds, disk, and policy) or `reject` on a saved plan. | No |
-| `discover-hub` | Bounded manual publisher query (default 20, maximum 100 per page). [Compare chronological snapshots](contracts.md#compare-discovery-snapshots) live or offline without granting a transfer. | Yes |
-| `compare-inventories` | [Compare two saved inventories](contracts.md#compare-pinned-inventories) by exact path and reported identity. Count shared weight hashes across variants. | No |
-| `discovery-inbox` | [Match chronological scans](contracts.md#discovery-inbox) to exact reviews and recorded copies with an optional UTC cutoff. | No |
-| `discovery-refresh` | [Preview or repeat saved author scans](contracts.md#refresh-publisher-scans) into a new directory with per-scan comparisons. | With `--check` |
-| `scout` | Offline URL preview or opt-in `--check` / `--replay` for one exact pinned weight file. | With `--check` |
+| `discover-hub` | Request a [bounded publisher snapshot](contracts.md#bounded-paginated-hugging-face-discovery) (default 20, up to 100 rows per page and five pages) or replay a saved one. [Compare schema-2 snapshots](contracts.md#compare-discovery-snapshots) with `--previous` for the same query, limits and chronological order (`--sort created` or `--sort modified`). | Except with `--from-snapshot` |
+| `compare-inventories` | [Compare two complete inventories or saved resolution reports](contracts.md#compare-pinned-inventories) by path and reported identity. Counts shared weight digests without verifying bytes. | No |
+| `locate-weights` | [Find possible replacement files](contracts.md#locate-weights-across-saved-inventories) across 1 to 64 `--candidate` inventories or saved resolution reports using a `--reference`. Matches reported SHA-256 and size for weights by default or projectors with `--role projector`. No access check or transfer grant. | No |
+| `discovery-inbox` | [Match chronological scans](contracts.md#discovery-inbox) from repeated `--snapshot` or one `--scan-dir` against reviews and recorded copies by repository and commit in an initialized catalog. The 20,000-row limit applies before `--since` filtering. Unknown dates stay visible. | No |
+| `discovery-refresh` | [Preview 1 to 64 saved author scans](contracts.md#refresh-publisher-scans) offline. Repeat them with `--check --output DIR` to save snapshots and comparisons in a new directory. Page caps mark scans partial. A request failure stops the batch. | With `--check` |
+| `scout` | Preview one pinned weight URL or `--replay` a saved report offline. `--check` requests metadata without following the download redirect. | With `--check` |
 | `news-check` | Bounded offline reader for local JSON Feed 1.1, RSS 2.0, and Atom files (1 MiB / 200-item cap; DTD/XXE refused). | No |
 
 ### Local copies, custody, recovery, and readiness
 
 | Command | Behavior | Source network |
 | --- | --- | --- |
-| `verify-local` | Verify an existing local folder against a saved `--plan` offline, or against `--repo` online. | With `--repo` only |
-| `adopt` | Copy or move a matched local folder into custody as `upstream-verified (local source)` without granting download rights (optional `--dedup` reuses identical same-volume verified files via `std::io::copy`). | No |
+| `verify-local` | Verify an existing local folder against a saved review (`--config FILE --plan ID`) offline, or against `--repo` online. | With `--repo` only |
+| `adopt` | Copy or move only the files in the frozen matched set into custody as `upstream-verified (local source)` without granting download rights (optional `--dedup` reuses identical same-volume verified files via `std::io::copy`). | No |
 | `fetch` | Download and verify one approved plan in resumable ranged segments and seal it into custody. | Yes |
 | `verify-sealed` | Hash every file of a sealed custody copy or `--volume` replica and compare against bundle manifests (ignores directory symlinks). | No |
 | `inspect-gguf` | Bounded offline GGUF v3 header and tensor-range inspector with optional `--template-sha256` comparison. | No |
 | `inspect-safetensors` | Static offline Safetensors header, dtype/offset, overlap, and trailing-byte auditor plus Jinja2 chat-template and bidi linter. | No |
 | `scrub` | I/O-budgeted offline fixity check recording `verification_history` timestamps without deleting damaged files. | No |
-| `repair` | Offline atomic bundle repair from a verified replica (`--from-replica`) or primary custody (`--to-replica`). | No |
+| `repair` | Repair custody from a verified replica (`--from-replica`) or a replica from custody (`--to-replica`). Each file is replaced atomically. | No |
 | `parity` | `create`, `verify`, and `repair` pure-Rust Reed-Solomon parity sidecars (`.modelprepper-parity.bin`) for single-drive recovery without modifying bundles. | No |
-| `sign` | `keygen`, `bundle`, `verify`, `drill` for offline owner Ed25519 signing, plus `inspect-oms` for bounded offline OMS/Sigstore envelope inspection. | No |
+| `sign` | `keygen`, `bundle`, `verify`, `drill` for offline owner signing with Ed25519, [ML-DSA-65 or hybrid keys](post-quantum-signing.md), plus `inspect-oms` for bounded offline OMS/Sigstore envelope inspection. | No |
 | `view-export` | Export a read-only CoW-friendly runtime view (`modelprepper-view.json`) outside managed vault volumes. | No |
+| `runner` | Print quoted runtime commands and isolation guidance for a sealed copy. Runs no model and leaves the files untouched. | No |
+| `readiness` | Check a local recipe and report missing files or repair steps. Any drill note records prior evidence. This check never runs a model. | No |
 | `runtime-release` | `preview` or `inspect` metadata for one pinned GitHub Releases runtime tag (offline snapshot or single live tag query; never downloads assets). | Live inspect only |
 | `export-bagit` | Offline RFC 8493 BagIt v1.0 exporter writing SHA-256 and SHA-512 payload and tag manifests. | No |
 | `verify-bagit` | Offline RFC 8493 BagIt v1.0 verifier checking tag manifests, payload manifests, symlinks, stray files, and `Payload-Oxum`. | No |
@@ -70,7 +75,7 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 | `keep-tools` / `restore-tools` / `tool-guide` | Save curated local runtime folders as data with explicit confirmation previews, or inspect offline starter tool guides. | No |
 | `link-tools` / `tool-links` | Save or verify explicit links between a preserved model plan and a saved tool set without running anything. | No |
 | `protect` / `protected` / `retention-preview` | Pin or unpin exact revisions in the protected stash, list protected copies, or dry-run retention pools (never deletes files). | No |
-| `verify-locator` | Validate a bounded local schema-1 recovery locator JSON manifest against a saved review offline. | No |
+| `verify-locator` | Inspect a recovery `--manifest` or multi-locator `--index`. Supply `--plan` to compare against a saved review. Without it, results remain mirror candidates. | No |
 
 ### Offline planning, collections, watches, and scheduling
 
@@ -84,11 +89,11 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 
 ## Configuration
 
-The current validator accepts the documented fields in [examples/config.toml](../examples/config.toml). Implemented file profiles are `publisher-safetensors-v1` and `selected-gguf-v1`, with `include_repo_code = false` and `include_gguf = false` by default. Individual `[[watches]]` entries can also name their own `profile` and `select` list.
+The current validator accepts the documented fields in [examples/config.toml](../examples/config.toml). Implemented file profiles are `publisher-safetensors-v1` and `selected-gguf-v1`, and both `include_repo_code` and `include_gguf` must remain false. Name individual GGUF files in the selection. Individual `[[watches]]` entries can also name their own `profile` and `select` list.
 
-Tokens come only from explicitly selected environment or OS credential sources when needed, never from config files, command-line arguments, or manifests. Volumes identify themselves by their persisted marker UUID rather than OS mount point alone.
+Public publisher requests are anonymous. Volumes identify themselves by their persisted marker UUID.
 
-Planned future CLI commands (`watch add/list/remove`, automated `doctor` / `repair`, and policy-driven retention retirement) are not implemented and remain tracked in [roadmap.md](roadmap.md).
+Configure watches in TOML. Run `repair` explicitly for damaged copies. Retention remains preview-only. See the [roadmap](roadmap.md) for planned work.
 
 ## Collections and discovery
 
@@ -100,11 +105,11 @@ Planned future CLI commands (`watch add/list/remove`, automated `doctor` / `repa
 
 `schedule preview` renders the exact command, absolute config and stage paths, working directory, timezone, and removal command for one `watch` pass without modifying host files. `schedule install` writes and enables the host timer only when `--preview` matches that digest. `schedule remove` removes only the ModelPrepper timer.
 
-systemd and Task Scheduler target Monday 00:05 UTC. launchd converts Monday 02:05 UTC to the host's local weekday, hour, and minute so triggers stay inside Monday UTC across daylight saving transitions. Transfer caps stay bound to the configured UTC week. Automated CI exercises injected host runners and does not enable live timers.
+The [check timer](getting-started.md#check-timer) runs `watch` daily by default. `settings set check-frequency` also accepts `hourly`, `6h` and `weekly`. Publisher discovery refreshes are separate manual actions. Transfer caps stay bound to the configured UTC week. Automated CI exercises injected host runners and does not enable live timers.
 
 ## MCP
 
-`modelprepper mcp` implements a bounded, read-only JSON-RPC 2.0 server over stdio with 11 inspection tools (`vault_status`, `vault_brief`, `vault_cluster`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_tool_links`, `vault_retention_preview`, `starter_list`, `tool_guide`, and `catalog_languages`).
+`modelprepper mcp` implements a bounded, read-only JSON-RPC 2.0 server over stdio with 12 inspection tools (`vault_status`, `vault_brief`, `vault_cluster`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_tool_links`, `vault_retention_preview`, `vault_runner_handoff`, `starter_list`, `tool_guide`, and `catalog_languages`).
 
 - Clients cannot approve plans, download files, mutate config, install timers, or spawn untracked child processes.
 - Malformed requests, invalid IDs, unknown params, and invalid inputs (including zero-revision retention requests) fail cleanly with JSON-RPC errors.

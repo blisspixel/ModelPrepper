@@ -1,0 +1,16 @@
+[package]
+name = "accesskit_unix"
+# API expected by accesskit_winit. The implementation version is below.
+version = "0.24.2"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+default = ["async-io"]
+async-io = ["nexaccess-unix/async-io"]
+tokio = ["nexaccess-unix/tokio"]
+
+[dependencies]
+# The upstream Unix adapter still requires zbus 5, affected by RUSTSEC-2026-0724.
+nexaccess-unix = { version = "0.3.11", default-features = false }

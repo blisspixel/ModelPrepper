@@ -395,6 +395,18 @@ pub enum ReviewCommand {
         #[arg(long)]
         current: PathBuf,
     },
+    /// Locate matching weight or projector hashes across saved inventories offline.
+    LocateWeights {
+        /// Complete inventory or saved resolve report to look for.
+        #[arg(long)]
+        reference: PathBuf,
+        /// Alternative inventory or saved resolve report. Repeat up to 64 times.
+        #[arg(long = "candidate", required = true)]
+        candidates: Vec<PathBuf>,
+        /// Compare only files with this role on both sides.
+        #[arg(long, value_enum, default_value = "weight")]
+        role: crate::inventory_diff::locate::Selection,
+    },
     /// Read bounded local model-news feeds offline into a deduplicated review inbox.
     NewsCheck {
         /// Path to a local JSON Feed 1.1, RSS 2.0, or Atom file. Repeat as needed.
@@ -1522,6 +1534,14 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
         ReviewCommand::CompareInventories { previous, current } => {
             let report = crate::inventory_diff::compare(&previous, &current)?;
             show(&view, &report, true, crate::inventory_diff::render)
+        }
+        ReviewCommand::LocateWeights {
+            reference,
+            candidates,
+            role,
+        } => {
+            let report = crate::inventory_diff::locate::find(&reference, &candidates, role)?;
+            show(&view, &report, true, crate::inventory_diff::locate::render)
         }
         ReviewCommand::Resolve {
             config,
