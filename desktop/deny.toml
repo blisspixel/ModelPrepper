@@ -37,7 +37,7 @@ skip = [
   { name = "linux-raw-sys", version = "=0.4.15" },
   { name = "thiserror", version = "=1.0.69" },
   { name = "thiserror-impl", version = "=1.0.69" },
-  # thiserror-impl 1, enumflags2_derive and zbus-lockstep-macros use syn 2.
+  # thiserror-impl 1 still uses syn 2.
   { name = "syn", version = "=2.0.119" },
   # wl-clipboard-rs uses petgraph with an older hashbrown than AccessKit.
   { name = "hashbrown", version = "=0.15.5" },

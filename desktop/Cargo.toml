@@ -28,3 +28,9 @@ unsafe_code = "forbid"
 [profile.dev]
 debug = 0
 incremental = false
+
+# Keep the Linux screen-reader bridge on patched D-Bus dependencies.
+# Remove the compatibility crate once AccessKit ships its zbus 6 adapter.
+# https://github.com/AccessKit/accesskit/issues/927 (tracked in #177)
+[patch.crates-io]
+accesskit_unix = { path = "accesskit-unix" }
