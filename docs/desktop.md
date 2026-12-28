@@ -1,12 +1,14 @@
 # Native desktop app
 
-ModelPrepper Desktop opens a native Rust window on Linux, Apple silicon macOS and Windows. The desktop and CLI use the same configuration and catalog. Desktop uses [eframe](https://docs.rs/eframe/0.38.0/eframe/) with a native window and AccessKit. Windows uses wgpu with Direct3D support. Linux and macOS use OpenGL. It links the same vault library as the CLI. The separate Cargo workspace keeps the windowing dependencies out of headless installations.
+ModelPrepper Desktop opens a native Rust window on Linux, Apple silicon macOS and Windows. The desktop and CLI use the same configuration and catalog. Desktop uses [eframe](https://docs.rs/eframe/0.38.1/eframe/) with a native window and AccessKit. Windows uses wgpu with Direct3D support. Linux and macOS use OpenGL. It links the same vault library as the CLI. The separate Cargo workspace keeps the windowing dependencies out of headless installations.
 
 Read [first steps](start.md) in your language. Open `START-HERE.txt` next to the executable on Linux or Windows. On macOS, choose **Show Package Contents** on ModelPrepper.app and open **Contents / Resources / START-HERE.txt**. These draft translations preserve the English button names.
 
 ## Download
 
 Choose a desktop archive from [v0.28.0](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.28.0). The CLI installers install only the command-line program.
+
+**Linux accessibility update.** The v0.28.0 Linux desktop archives use a D-Bus dependency affected by [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html). An unexpected message header can disconnect the application from the bus. [Build from the updated checkout](#run-from-a-checkout) for the fix. The headless CLI does not use this adapter.
 
 | Computer | Desktop archive | Open after extraction |
 | --- | --- | --- |
@@ -31,6 +33,8 @@ cargo run --locked --manifest-path desktop/Cargo.toml
 ```
 
 The desktop config field uses the [CLI defaults](getting-started.md#configure-and-adopt-storage), including `MODELPREPPER_CONFIG`. Use an absolute path. Opening the window does not open a catalog, contact a publisher, enable a timer or check for updates.
+
+Linux source builds keep AccessKit enabled and use [nexaccess-unix](https://crates.io/crates/nexaccess-unix) for the AT-SPI bridge with `zbus` 6.9.0. A [local compatibility crate](../desktop/accesskit-unix/Cargo.toml) forwards the adapter API and runtime selection used by the windowing library. Windows and macOS keep their native adapters. See the [accessibility checks](quality.md#linux-desktop-accessibility).
 
 ## Appearance
 
