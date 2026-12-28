@@ -247,20 +247,20 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/modelprepper-tools/bin
-          key: tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'xtask/Cargo.toml', '.cargo/config.toml') }}-audit-deny-cargo-audit-0.22.2-cargo-deny-0.19.8-release-default
+          key: tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'xtask/Cargo.toml', '.cargo/config.toml') }}-audit-deny-cargo-audit-0.23.0-cargo-deny-0.22.3-release-default
       - name: Build pinned dependencies tools on a cache miss
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          cargo install --locked --root "$RUNNER_TEMP/modelprepper-tools" cargo-audit --version 0.22.2
-          cargo install --locked --root "$RUNNER_TEMP/modelprepper-tools" cargo-deny --version 0.19.8
+          cargo install --locked --root "$RUNNER_TEMP/modelprepper-tools" cargo-audit --version 0.23.0
+          cargo install --locked --root "$RUNNER_TEMP/modelprepper-tools" cargo-deny --version 0.22.3
       - run: echo "$RUNNER_TEMP/modelprepper-tools/bin" >> "$GITHUB_PATH"
       - run: cargo audit
-      - run: cargo deny check
+      - run: cargo deny --locked check -D unmatched-skip -D unnecessary-skip
       - name: Audit the desktop lockfile and native dependency policy
         working-directory: desktop
         run: |
           cargo audit
-          cargo deny --locked check
+          cargo deny --locked check -D unmatched-skip -D unnecessary-skip
       - name: Save dependencies tools from main
         if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

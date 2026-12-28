@@ -591,6 +591,137 @@ fn wrong_version_and_bad_arguments_do_not_install(case: &Case) -> Result<()> {
     Ok(())
 }
 
+fn assert_retained(case: &Case, license: bool) -> Result<()> {
+    ensure!(read(&case.executable)? == b"previous executable");
+    ensure!(read(&case.destination.join("config.toml"))? == b"retain me");
+    let path = case.destination.join("modelprepper.LICENSE");
+    if license {
+        ensure!(read(&path)? == b"previous license");
+    } else {
+        ensure!(!path.try_exists().map_err(io("license"))?);
+    }
+    ensure!(case.leftovers()?.is_empty(), "{:?}", case.leftovers());
+    for entry in fs::read_dir(&case.root).map_err(io("installer work area"))? {
+        let entry = entry.map_err(io("installer work entry"))?;
+        let name = entry.file_name();
+        ensure!(
+            !name.to_string_lossy().starts_with("modelprepper-install"),
+            "installer workspace leaked: {name:?}"
+        );
+    }
+    Ok(())
+}
+
+fn staged_version_failure_preserves_installation(case: &Case) -> Result<()> {
+    fs::create_dir(&case.destination).map_err(io("destination"))?;
+    fs::write(&case.executable, b"previous executable").map_err(io("executable"))?;
+    fs::write(case.destination.join("config.toml"), b"retain me").map_err(io("config"))?;
+    fs::write(
+        case.destination.join("modelprepper.LICENSE"),
+        b"previous license",
+    )
+    .map_err(io("license"))?;
+    let result = case.install_with_sha512(
+        &case.archive,
+        &case.digest,
+        &sha512(&read(&case.archive)?),
+        "v999.0.0",
+    )?;
+    ensure!(!result.ok());
+    ensure!(
+        result
+            .stderr
+            .to_lowercase()
+            .contains("binary version does not match"),
+        "{}",
+        result.stderr
+    );
+    assert_retained(case, true)
+}
+
+fn failed_replacement_restores_previous_license_state(case: &Case) -> Result<()> {
+    fs::create_dir(&case.destination).map_err(io("destination"))?;
+    fs::write(&case.executable, b"previous executable").map_err(io("executable"))?;
+    fs::write(case.destination.join("config.toml"), b"retain me").map_err(io("config"))?;
+    let version = format!("v{}", case.version);
+    let digest512 = sha512(&read(&case.archive)?);
+    // Windows cannot replace an executable when a reader denies delete sharing.
+    #[cfg(windows)]
+    let lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1) // FILE_SHARE_READ
+            .open(&case.executable)
+            .map_err(io("lock installed executable"))?
+    };
+    // Unix can rename over a running program. Fail that one rename in the
+    // fixture while delegating all other renames, including rollback, to mv.
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::fs::PermissionsExt;
+        let mv = case.root.join("mv");
+        fs::write(
+            &mv,
+            r#"#!/bin/sh
+for dest do :; done
+if [ "$dest" = "$MP_LOCKED" ]; then
+    # Interrupt the installer between publication and rollback.
+    if [ "$MP_INTERRUPT" = yes ]; then kill -TERM "$PPID" || exit 2; fi
+    exit 1
+fi
+PATH=$MP_PATH exec mv "$@"
+"#,
+        )
+        .map_err(io("rename fixture"))?;
+        fs::set_permissions(&mv, fs::Permissions::from_mode(0o755)).map_err(io("mode"))?;
+        let original = std::env::var_os("PATH").ok_or("missing PATH")?;
+        let injected = std::env::join_paths(
+            std::iter::once(case.root.clone()).chain(std::env::split_paths(&original)),
+        )
+        .map_err(|e| e.to_string())?;
+        (original, injected)
+    };
+    for license in [false, true] {
+        if license {
+            fs::write(
+                case.destination.join("modelprepper.LICENSE"),
+                b"previous license",
+            )
+            .map_err(io("license"))?;
+        }
+        let mut command =
+            case.install_command(&case.archive, &case.digest, Some(&digest512), &version);
+        #[cfg(unix)]
+        command
+            .env("PATH", &path.1)
+            .env("MP_PATH", &path.0)
+            .env("MP_INTERRUPT", if license { "yes" } else { "no" })
+            .env("MP_LOCKED", &case.executable);
+        let result = crate::run::capture(&mut command, Duration::from_secs(30))?;
+        ensure!(!result.ok());
+        ensure!(
+            result
+                .stderr
+                .to_lowercase()
+                .contains("executable replacement failed"),
+            "{}",
+            result.stderr
+        );
+        assert_retained(case, license)?;
+    }
+    #[cfg(windows)]
+    drop(lock);
+    case.installed()?;
+    ensure!(read(&case.executable)? == read(&case.binary)?);
+    ensure!(
+        read(&case.destination.join("modelprepper.LICENSE"))?
+            == read(&crate::root().join("LICENSE"))?
+    );
+    ensure!(case.leftovers()?.is_empty());
+    Ok(())
+}
+
 fn archive_paths_and_extra_entries_are_rejected(case: &Case) -> Result<()> {
     let wrong = if WINDOWS {
         "other.exe"
@@ -852,7 +983,15 @@ fn release_provenance_before_install(case: &Case) -> Result<()> {
 
 type Test = fn(&Case) -> Result<()>;
 
-const TESTS: [(&str, Test); 15] = [
+const TESTS: [(&str, Test); 17] = [
+    (
+        "failed_replacement_restores_previous_license_state",
+        failed_replacement_restores_previous_license_state,
+    ),
+    (
+        "staged_version_failure_preserves_installation",
+        staged_version_failure_preserves_installation,
+    ),
     (
         "release_provenance_before_install",
         release_provenance_before_install,
