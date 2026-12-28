@@ -9,8 +9,12 @@ use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 
-/// MCP protocol version advertised by this read-only server.
+/// Legacy revision negotiated by initialize.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+const STATELESS_VERSION: &str = "2026-07-28";
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+const CLIENT_KEY: &str = "io.modelcontextprotocol/clientInfo";
 
 /// Maximum accepted JSON-RPC request line length (64 KiB).
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -210,13 +214,93 @@ fn handle_message(config_path: &Path, message: Value) -> Option<Value> {
     // JSON-RPC 2.0 notifications omit `id` and never receive a response.
     let id = raw_id?.clone();
     let params = obj.get("params");
+    let meta = params.and_then(|p| p.get("_meta"));
+    if meta.is_some_and(|value| !value.is_object()) {
+        return Some(rpc_error(id, ERR_INVALID_PARAMS, "_meta must be an object"));
+    }
+    // Legacy clients can also send progress tokens or tracing metadata.
+    // Only the versioned protocol fields select stateless handling.
+    let stateless = method == "server/discover"
+        || meta.is_some_and(|m| {
+            [VERSION_KEY, CAPABILITIES_KEY, CLIENT_KEY]
+                .iter()
+                .any(|key| m.get(*key).is_some())
+        });
+    if stateless && let Err(error) = validate_metadata(&id, meta) {
+        return Some(error);
+    }
+    let mut response = dispatch(config_path, id, method, params, stateless);
+    if stateless && let Some(result) = response.get_mut("result") {
+        result["resultType"] = json!("complete");
+        result["_meta"] = json!({"io.modelcontextprotocol/serverInfo": server_info()});
+    }
+    Some(response)
+}
 
+fn server_info() -> Value {
+    json!({"name":"modelprepper","version":env!("CARGO_PKG_VERSION")})
+}
+
+fn validate_metadata(id: &Value, meta: Option<&Value>) -> std::result::Result<(), Value> {
+    let Some(meta) = meta else {
+        return Err(rpc_error(
+            id.clone(),
+            ERR_INVALID_PARAMS,
+            "missing request metadata",
+        ));
+    };
+    let Some(version) = meta.get(VERSION_KEY).and_then(Value::as_str) else {
+        return Err(rpc_error(
+            id.clone(),
+            ERR_INVALID_PARAMS,
+            "protocolVersion must be a string",
+        ));
+    };
+    if version != STATELESS_VERSION {
+        let mut error = rpc_error(id.clone(), -32022, "Unsupported protocol version");
+        error["error"]["data"] = json!({"supported":[STATELESS_VERSION],"requested":version});
+        return Err(error);
+    }
+    if !meta.get(CAPABILITIES_KEY).is_some_and(Value::is_object) {
+        return Err(rpc_error(
+            id.clone(),
+            ERR_INVALID_PARAMS,
+            "clientCapabilities must be an object",
+        ));
+    }
+    if let Some(info) = meta.get(CLIENT_KEY)
+        && !(info["name"].is_string() && info["version"].is_string())
+    {
+        return Err(rpc_error(
+            id.clone(),
+            ERR_INVALID_PARAMS,
+            "clientInfo needs a name and version",
+        ));
+    }
+    Ok(())
+}
+
+fn dispatch(
+    config_path: &Path,
+    id: Value,
+    method: &str,
+    params: Option<&Value>,
+    stateless: bool,
+) -> Value {
     match method {
-        "initialize" => {
+        "server/discover" => rpc_result(
+            id,
+            json!({
+                "supportedVersions": [STATELESS_VERSION],
+                "capabilities": {"tools":{"listChanged":false}},
+                "instructions": SERVER_INSTRUCTIONS
+            }),
+        ),
+        "initialize" if !stateless => {
             if let Err(msg) = require_optional_object_params(params) {
-                return Some(rpc_error(id, ERR_INVALID_PARAMS, msg));
+                return rpc_error(id, ERR_INVALID_PARAMS, msg);
             }
-            Some(rpc_result(
+            rpc_result(
                 id,
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
@@ -225,32 +309,29 @@ fn handle_message(config_path: &Path, message: Value) -> Option<Value> {
                             "listChanged": false
                         }
                     },
-                    "serverInfo": {
-                        "name": "modelprepper",
-                        "version": env!("CARGO_PKG_VERSION")
-                    },
+                    "serverInfo": server_info(),
                     "instructions": SERVER_INSTRUCTIONS
                 }),
-            ))
+            )
         }
         "ping" => {
             if let Err(msg) = require_optional_object_params(params) {
-                return Some(rpc_error(id, ERR_INVALID_PARAMS, msg));
+                return rpc_error(id, ERR_INVALID_PARAMS, msg);
             }
-            Some(rpc_result(id, json!({})))
+            rpc_result(id, json!({}))
         }
         "tools/list" => {
             if let Err(msg) = require_optional_object_params(params) {
-                return Some(rpc_error(id, ERR_INVALID_PARAMS, msg));
+                return rpc_error(id, ERR_INVALID_PARAMS, msg);
             }
-            Some(rpc_result(id, json!({ "tools": tool_definitions() })))
+            rpc_result(id, json!({ "tools": tool_definitions() }))
         }
-        "tools/call" => Some(handle_tool_call(config_path, id, params)),
-        _ => Some(rpc_error(
+        "tools/call" => handle_tool_call(config_path, id, params),
+        _ => rpc_error(
             id,
             ERR_METHOD_NOT_FOUND,
             format!("method not found: {method}"),
-        )),
+        ),
     }
 }
 
@@ -259,6 +340,7 @@ fn allowed_args(tool_name: &str) -> Option<&'static [&'static str]> {
         "vault_brief" | "vault_status" | "vault_alerts" | "vault_settings" | "vault_protected"
         | "vault_cluster" | "starter_list" => Some(&[]),
         "vault_tool_links" => Some(&["plan"]),
+        "vault_replica_budget" => Some(&["available_bytes"]),
         "vault_retention_preview" => Some(&["mode", "keep_revisions"]),
         "vault_runner_handoff" => Some(&["plan", "target"]),
         "tool_guide" => Some(&["topic"]),
@@ -306,6 +388,22 @@ fn handle_tool_call(config_path: &Path, id: Value, params: Option<&Value>) -> Va
         "vault_settings" => call_vault_settings(config_path),
         "vault_protected" => call_vault_protected(config_path),
         "vault_cluster" => call_vault_cluster(config_path),
+        "vault_replica_budget" => {
+            let available_bytes = match args.get("available_bytes") {
+                None => None,
+                Some(value) => match value.as_u64() {
+                    Some(bytes) => Some(bytes),
+                    None => {
+                        return rpc_error(
+                            id,
+                            ERR_INVALID_PARAMS,
+                            "argument `available_bytes` must be a non-negative 64-bit integer",
+                        );
+                    }
+                },
+            };
+            call_vault_replica_budget(config_path, available_bytes)
+        }
         "vault_tool_links" => match optional_string_arg(args, "plan") {
             Ok(plan) => call_vault_tool_links(config_path, plan),
             Err(msg) => return rpc_error(id, ERR_INVALID_PARAMS, msg),
@@ -464,6 +562,14 @@ fn call_vault_cluster(config_path: &Path) -> Result<Value> {
     to_value(crate::vault::cluster(&located)?)
 }
 
+fn call_vault_replica_budget(config_path: &Path, available_bytes: Option<u64>) -> Result<Value> {
+    let located = load_located(config_path)?;
+    to_value(crate::vault::replica_budget::build(
+        &located,
+        available_bytes,
+    )?)
+}
+
 fn call_vault_tool_links(config_path: &Path, plan: Option<&str>) -> Result<Value> {
     let located = load_located(config_path)?;
     // Strictly catalog-only: never triggers disk rehashing over MCP.
@@ -577,6 +683,23 @@ pub fn tool_definitions() -> Vec<Value> {
                     "plan": {
                         "type": "string",
                         "description": "Optional plan ID to filter recorded tool links."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": annotations
+        }),
+        json!({
+            "name": "vault_replica_budget",
+            "description": "Estimate payload space for originals with no recorded replica. No copy is created or verified (same report as `modelprepper replica-budget --json`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "available_bytes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": u64::MAX,
+                        "description": "Optional usable payload allowance in bytes after reserve, staging and overhead."
                     }
                 },
                 "additionalProperties": false
@@ -888,6 +1011,7 @@ mod tests {
                 "vault_settings",
                 "vault_protected",
                 "vault_cluster",
+                "vault_replica_budget",
                 "vault_tool_links",
                 "vault_retention_preview",
                 "starter_list",
@@ -954,7 +1078,18 @@ mod tests {
         assert_eq!(lines[1]["result"], json!({}));
 
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 13);
+        let budget = tools
+            .iter()
+            .find(|tool| tool["name"] == "vault_replica_budget")
+            .unwrap();
+        let schema = &budget["inputSchema"];
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
+        assert!(schema.get("required").is_none());
+        let allowance = &schema["properties"]["available_bytes"];
+        assert_eq!(allowance["type"], "integer");
+        assert_eq!(allowance["minimum"], 0);
+        assert_eq!(allowance["maximum"], u64::MAX);
         for tool in tools {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             assert_eq!(tool["annotations"]["destructiveHint"], false);
@@ -973,6 +1108,7 @@ mod tests {
             "vault_settings",
             "vault_protected",
             "vault_cluster",
+            "vault_replica_budget",
             "vault_tool_links",
             "vault_retention_preview",
             "starter_list",
@@ -1164,6 +1300,45 @@ mod tests {
             bad_target["result"]["structuredContent"]["error"]["code"],
             "invalid_usage"
         );
+    }
+
+    #[test]
+    fn replica_budget_validates_allowance_before_opening_the_vault() {
+        let (dir, cfg) = initialized_vault();
+        let call = |path: &Path, args: Value| {
+            let request = json!({
+                "jsonrpc":"2.0", "id":"budget", "method":"tools/call",
+                "params":{"name":"vault_replica_budget","arguments":args}
+            });
+            handle_line(path, &request.to_string()).unwrap()
+        };
+        let missing = dir.path().join("absent.toml");
+        for bad in [
+            json!(null),
+            json!(-1),
+            json!(1.0),
+            json!(1.5),
+            json!(false),
+            json!("1"),
+            json!([]),
+            json!({}),
+            json!(1e20),
+        ] {
+            let response = call(&missing, json!({"available_bytes":bad}));
+            assert_eq!(response["error"]["code"], ERR_INVALID_PARAMS, "{response}");
+        }
+        for key in ["config", "path", "volume", "plan", "confirm"] {
+            let response = call(&missing, json!({(key):"other"}));
+            assert_eq!(response["error"]["code"], ERR_INVALID_PARAMS, "{response}");
+        }
+        for bytes in [0, u64::MAX] {
+            let response = call(&cfg, json!({"available_bytes":bytes}));
+            let report = &response["result"]["structuredContent"];
+            assert_eq!(report["available_bytes"], bytes);
+            assert_eq!(report["vault_mutated"], false);
+            assert_eq!(report["transfer_authorized"], false);
+            assert_eq!(report["network_contact"], false);
+        }
     }
 
     #[test]

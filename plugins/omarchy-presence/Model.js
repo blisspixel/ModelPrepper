@@ -22,21 +22,21 @@ function staleMs() { return STALE_MS }
 function projectionVersion() { return PROJECTION_VERSION }
 
 function statusArgv(executable, configPath) {
-    return [String(executable), "status", "--json", "--config", String(configPath)]
+    return [String(executable), "status", "--inspect-only", "--json", "--config", String(configPath)]
 }
 
 function inspectArgv(executable, configPath) {
-    return [String(executable), "status", "--config", String(configPath)]
+    return [String(executable), "status", "--inspect-only", "--config", String(configPath)]
 }
 
 function argvOk(argv, kind) {
     if (!argv || typeof argv.length !== "number") return false
-    var expected = kind === "inspect" ? 4 : 5
+    var expected = kind === "inspect" ? 5 : 6
     if (argv.length !== expected) return false
-    if (!argv[0] || argv[1] !== "status") return false
+    if (!argv[0] || argv[1] !== "status" || argv[2] !== "--inspect-only") return false
     if (kind === "inspect") {
-        if (argv[2] !== "--config" || !argv[3]) return false
-    } else if (argv[2] !== "--json" || argv[3] !== "--config" || !argv[4]) {
+        if (argv[3] !== "--config" || !argv[4]) return false
+    } else if (argv[3] !== "--json" || argv[4] !== "--config" || !argv[5]) {
         return false
     }
     var index
@@ -147,6 +147,7 @@ function meaning(chip) {
     if (chip === "mismatch") return "A disk identity does not match this vault."
     if (chip === "missing") return "A disk is present but its identity marker is missing."
     if (chip === "empty") return "This vault has no configured disks."
+    if (chip === "upgrade") return "Back up the catalog before upgrading it outside the widget."
     if (chip === "blocked") return "Catalog setup is not finished."
     if (chip === "busy") return "The vault writer is busy."
     if (chip === "config") return "No config file is selected."
@@ -183,6 +184,7 @@ function classifyError(error) {
         ? clipMessage(error.message)
         : (code || "status failed")
     if (code === "writer_busy") return makeFailure("writer_busy", "busy", message, code)
+    if (code === "catalog_upgrade_required") return makeFailure("catalog_upgrade_required", "upgrade", message, code)
     if (code === "vault_not_initialized") return makeFailure("blocked", "blocked", message, code)
     if (code === "invalid_config" || code === "unsafe_vault_path" || code === "volume_configuration_changed" || code === "overlapping_vault_paths" || code === "unsupported_catalog_filesystem") {
         return makeFailure("invalid_config", "invalid", message, code)

@@ -23,12 +23,32 @@ To repeat the second check, explicitly configure your own host and provide the p
 
 MCP opens the catalog read-only. If it reports `catalog_upgrade_required`, stop the session, back up the catalog and upgrade separately. CLI inspection can still upgrade a catalog.
 
-For hosts that support the Model Context Protocol over stdio, `modelprepper mcp [--config FILE]` exposes a strictly read-only JSON-RPC 2.0 server backed by the same core reports as the CLI `--json` commands (`vault_brief`, `vault_status`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_cluster`, `vault_tool_links`, `vault_retention_preview`, `vault_runner_handoff`, `starter_list`, `tool_guide`, and `catalog_languages`).
+For hosts that support the Model Context Protocol over stdio, `modelprepper mcp [--config FILE]` exposes a strictly read-only JSON-RPC 2.0 server backed by the same core reports as the CLI `--json` commands (`vault_brief`, `vault_status`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_cluster`, `vault_tool_links`, `vault_replica_budget`, `vault_retention_preview`, `vault_runner_handoff`, `starter_list`, `tool_guide`, and `catalog_languages`).
 
 - The configuration path is bound once at server launch (`--config FILE` or the default config location); MCP clients cannot pass filesystem paths.
 - Request lines are bounded to 64 KiB and malformed or unknown methods are rejected.
 - Approvals (`decide`), downloads (`fetch`, `watch`), schedule changes, settings mutations, and network requests are intentionally unavailable over MCP.
 - The plugin folder remains instructions-only and never launches a server automatically; configure `command: "modelprepper"` with `args: ["mcp"]` (or `["mcp", "--config", "/absolute/path/to/modelprepper.toml"]`) explicitly in your local MCP host only if you want that host to inspect your vault.
+
+### Choose the request format
+
+Source builds after v0.28.0 accept [stateless stdio discovery](https://modelcontextprotocol.io/specification/2026-07-28/server/discover). Include the same protocol version and client capabilities in `params._meta` on each call, including `tools/list` and `tools/call`. Discovery is optional. Check the advertised tools before calling one.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+The legacy `initialize` handshake still advertises `2025-06-18`. Examples without protocol metadata use the legacy format. Both formats share the same tools, limits and vault settings.
+
+### Estimate space for the first backup
+
+Source builds after v0.28.0 add `vault_replica_budget`. Check `tools/list` first. Use `vault_brief` for counts alone. The [replica budget](replica-budget.md) also reveals repository names, plan IDs and volume labels to the host.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_replica_budget","arguments":{"available_bytes":2000000000000}}}
+```
+
+Use a nonnegative integer allowance after reserving space for overhead and staging. Omit `available_bytes` to estimate the payload without testing a capacity. A null `required_payload_bytes` means size evidence is incomplete. Check `originals_without_verified_replica` separately because the estimate excludes originals with a recorded but damaged or unverified replica. The tool creates no copy and cannot confirm physical independence.
 
 ## A starter shortlist
 

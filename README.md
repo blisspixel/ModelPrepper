@@ -39,7 +39,7 @@ Already have the files? [Verify an existing folder](docs/getting-started.md#veri
 | CLI & JSON | Full setup, source reviews, approvals, fetch, watch, verification, rebuild, offline tools | `modelprepper <command>` |
 | Terminal view | Keyboard-first read-only inspector (no catalog migrations) | `modelprepper tui` |
 | Desktop app | Native Rust GUI (`eframe` + AccessKit) for Linux, macOS Apple silicon, Windows x64 | [Desktop archives](docs/desktop.md) |
-| Agent integration | Read-only MCP stdio JSON-RPC server (12 read-only tools), `--print-config`, and workspace skill | `modelprepper mcp` |
+| Agent integration | Read-only MCP stdio JSON-RPC server (13 read-only tools in source, 12 in v0.28.0), `--print-config`, and workspace skill | `modelprepper mcp` |
 
 ## Why
 

@@ -204,6 +204,9 @@ pub enum SetupCommand {
     },
     /// Inspect catalog, preserved copies, and disk identities offline.
     Status {
+        /// Open the catalog read-only, refusing migrations and pending registration work.
+        #[arg(long)]
+        inspect_only: bool,
         /// Vault configuration file. Defaults to the standard location; see `settings`.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
@@ -1923,8 +1926,12 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
                 |r| crate::present::render_alerts(r, view.color, view.columns),
             )
         }
-        SetupCommand::Status { config } => {
-            let loaded = Config::parse(&read_text(&config)?)?;
+        SetupCommand::Status {
+            config,
+            inspect_only,
+        } => {
+            let mut loaded = Config::parse(&read_text(&config)?)?;
+            loaded.inspect_only = inspect_only;
             let located = crate::vault::locate(&loaded, &config)?;
             let status = crate::vault::overview(&located)?;
             show(&view, &status, true, |status| {

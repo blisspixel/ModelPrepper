@@ -16,7 +16,7 @@ These tables describe current source builds. The v0.28.0 prerelease supports bas
 | `config init` / `config check` | Write an exclusive config file or validate paths, quotas, and policy limits offline. | No |
 | `init` | Initialize the SQLite catalog and adopt configured storage directories. | No |
 | `add-volume` | Preview and register an existing empty backup folder on another disk (`--confirm DIGEST` required). | No |
-| `status` | Report catalog overview, disk states, preserved copies, replicas, protected pins, and saved events. | No |
+| `status` | Report catalog overview, disk states, preserved copies, replicas, protected pins, and saved events. Use `--inspect-only` to skip registration and refuse catalog migrations. | No |
 | `brief` | Print a path-free, model-free summary of disk state, pending reviews, and open alerts. | No |
 | `cluster` | Summarize offline capability stacks, replica coverage, tool links, verification status, and missing declared bases. | No |
 | `explain` | Preview or send (`--send-local`) counts and disk readiness to a trusted loopback Ollama server only. | No hub access |
@@ -26,7 +26,7 @@ These tables describe current source builds. The v0.28.0 prerelease supports bas
 | `update` | Explicitly check GitHub Releases or download and verify an archive against `SHA256SUMS` / `SHA512SUMS` (`update --check` or `--yes`). | GitHub Releases |
 | `languages` | Inspect the compiled offline notice catalog across 50 languages. | No |
 | `tui` | Keyboard-first read-only interactive terminal view (opens an existing catalog read-only without running migrations). | No |
-| `mcp` | Expose [12 read-only inspection tools](#mcp) over JSON-RPC 2.0 stdio. | No |
+| `mcp` | Expose [13 read-only inspection tools](#mcp) over JSON-RPC 2.0 stdio. | No |
 
 ### Source reviews and approvals
 
@@ -114,7 +114,7 @@ The [check timer](getting-started.md#check-timer) runs `watch` daily by default.
 
 ## MCP
 
-`modelprepper mcp` implements a bounded, read-only JSON-RPC 2.0 server over stdio with 12 inspection tools (`vault_status`, `vault_brief`, `vault_cluster`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_tool_links`, `vault_retention_preview`, `vault_runner_handoff`, `starter_list`, `tool_guide`, and `catalog_languages`).
+`modelprepper mcp` implements a bounded, read-only JSON-RPC 2.0 server over stdio with 13 inspection tools (`vault_status`, `vault_brief`, `vault_cluster`, `vault_alerts`, `vault_settings`, `vault_protected`, `vault_tool_links`, `vault_retention_preview`, `vault_replica_budget`, `vault_runner_handoff`, `starter_list`, `tool_guide`, and `catalog_languages`).
 
 - Clients cannot approve plans, download files, mutate config, install timers, or spawn untracked child processes.
 - Malformed requests, invalid IDs, unknown params, and invalid inputs (including zero-revision retention requests) fail cleanly with JSON-RPC errors.

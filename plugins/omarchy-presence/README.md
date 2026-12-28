@@ -4,7 +4,9 @@ Optional Omarchy Quattro bar chip. It shows whether the configured vault disks a
 
 The chip is a view of `modelprepper status`. It is not a second custody verdict. Catalog rows are historical provenance. They are not a fresh hash, not a mounted-disk check, and not evidence that a model is safe or can run offline. The chip never says safe or verified. A runtime coverage count is not shown; that would need the partial and unchecked rules from `local list`, and this widget does not run that command.
 
-`status` acquires the vault writer lock and can update SQLite journal bookkeeping. It does not contact a publisher, hash weights, or change preserved bytes. This widget does not call any other command.
+Version 0.2.0 requires a CLI built with `status --inspect-only` after v0.28.0. Both actions open SQLite read-only and skip pending volume registration. An older supported catalog needs a separate upgrade. The widget never retries without the flag.
+
+`status --inspect-only` acquires the vault writer lock and can update SQLite journal bookkeeping. It does not contact a publisher, hash weights, or change preserved bytes. This widget does not call any other command.
 
 ## What this repository does not do
 
@@ -28,13 +30,13 @@ No tokens, account names, or other secrets belong in these settings. A null byte
 A refresh uses this argument list and no shell:
 
 ```text
-<executable> status --json --config <config>
+<executable> status --inspect-only --json --config <config>
 ```
 
 Copy and Open inspection use:
 
 ```text
-<executable> status --config <config>
+<executable> status --inspect-only --config <config>
 ```
 
 Copy writes that list as JSON. It is not a shell command. Under Wayland, Quickshell's clipboard stays empty unless a shell window is focused.
@@ -45,7 +47,7 @@ One operation runs at a time. A second monitor, a timer tick, or a click during 
 
 The output cap is 256 KiB. The deadline is 4 seconds. A result from an older config, a disabled widget, a timed-out process, or a destroyed widget is ignored.
 
-The last successful snapshot stays on screen when a later read fails or goes stale. It is dimmed and keeps its original time. These stay distinct: unknown, writer busy, missing config, unreadable config, invalid config, offline disk, missing identity marker, replaced disk, malformed status, missing executable, timeout, and stale data.
+The last successful snapshot stays on screen when a later read fails or goes stale. It is dimmed and keeps its original time. These stay distinct: unknown, upgrade required, writer busy, missing config, unreadable config, invalid config, offline disk, missing identity marker, replaced disk, malformed status, missing executable, timeout, and stale data.
 
 The refresh interval is 60 seconds. The snapshot is stale at 120 seconds. The age timer does not start a process. There is no background service and no second Quickshell process.
 
