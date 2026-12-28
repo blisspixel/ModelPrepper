@@ -61,7 +61,7 @@ Access to code, weights, and documentation can disappear without notice. ModelPr
 The [v0.28.0 prerelease](https://github.com/blisspixel/ModelPrepper/releases/tag/v0.28.0) can save and replay publisher snapshots. The following workflow needs a newer [source build](#install-and-build). Check `modelprepper --help` for the commands your copy supports.
 
 1. [Save chronological snapshots](docs/contracts.md#compare-discovery-snapshots) with `discover-hub --sort created` for new repositories or `--sort modified` for edits. [Preview a refresh](docs/contracts.md#refresh-publisher-scans) with `discovery-refresh`. Only `--check` contacts the publisher during a refresh.
-2. Use [`discovery-inbox`](docs/contracts.md#discovery-inbox) offline to see which exact commits already have a review or recorded copy. A repository missing from a bounded scan may have fallen outside the page limit.
+2. Use [`discovery-inbox`](docs/contracts.md#discovery-inbox) offline to see which exact commits already have a review or recorded copy. Use [`discovery-history`](docs/contracts.md#discovery-history) to trace gaps and returns across saved runs. A missing repository may have fallen outside the page limit.
 3. Save `resolve --json` reports for the exact commits while they are accessible. A snapshot alone lacks the file inventory. Use [`compare-inventories`](docs/contracts.md#compare-pinned-inventories) to inspect changes to weights, supporting files and terms.
 4. If files move, use [`locate-weights`](docs/contracts.md#locate-weights-across-saved-inventories) offline to find matching SHA-256 and size claims across saved inventories. Check vision projectors separately with `--role projector`. Confirm access, terms and actual bytes before relying on a replacement.
 
