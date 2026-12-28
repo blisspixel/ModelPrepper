@@ -67,9 +67,11 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/modelprepper-install.XXXXXX")
 case "$work" in /*) ;; *) work="$(pwd)/$work" ;; esac
 candidate=
 license_candidate=
+license_backup=
 cleanup() {
     [ -z "$candidate" ] || rm -f "$candidate"
     [ -z "$license_candidate" ] || rm -f "$license_candidate"
+    [ -z "$license_backup" ] || rm -f "$license_backup"
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -331,6 +333,7 @@ while [ "$walk" != / ]; do
 done
 [ ! -L "$install_dir/modelprepper" ] && [ ! -d "$install_dir/modelprepper" ] || fail 'existing executable cannot be a symlink or directory'
 [ ! -L "$install_dir/modelprepper.LICENSE" ] && [ ! -d "$install_dir/modelprepper.LICENSE" ] || fail 'existing license cannot be a symlink or directory'
+[ ! -e "$install_dir/modelprepper.LICENSE" ] || [ -f "$install_dir/modelprepper.LICENSE" ] || fail 'existing license must be a regular file'
 mkdir -p -- "$install_dir"
 license_candidate=$(mktemp "$install_dir/.modelprepper-license.XXXXXX")
 cp -- "$work/LICENSE" "$license_candidate"
@@ -338,10 +341,31 @@ chmod 644 "$license_candidate"
 candidate=$(mktemp "$install_dir/.modelprepper.XXXXXX")
 cp -- "$work/modelprepper" "$candidate"
 chmod 755 "$candidate"
-mv -f -- "$candidate" "$install_dir/modelprepper"
-candidate=
-mv -f -- "$license_candidate" "$install_dir/modelprepper.LICENSE"
+# Publish the executable last. Keep the previous license on the same filesystem
+# until the executable rename succeeds, even if the temporary disk fills up.
+license="$install_dir/modelprepper.LICENSE"
+if [ -f "$license" ]; then
+    license_backup=$(mktemp "$install_dir/.modelprepper-license-backup.XXXXXX")
+    cp -p -- "$license" "$license_backup"
+fi
+# Do not let cancellation run EXIT cleanup midway through publication or
+# rollback. The rename commands inherit the ignored signals from the shell.
+trap '' HUP INT TERM
+mv -f -- "$license_candidate" "$license"
 license_candidate=
+if ! mv -f -- "$candidate" "$install_dir/modelprepper"; then
+    if [ -n "$license_backup" ]; then
+        restore=$license_backup
+        license_backup=
+        mv -f -- "$restore" "$license" ||
+            fail "executable replacement failed and the previous license remains at $restore"
+    else
+        rm -f -- "$license" || fail "executable replacement failed and the new license remains at $license"
+    fi
+    fail 'executable replacement failed. Previous license state restored.'
+fi
+candidate=
+trap 'exit 1' HUP INT TERM
 printf '%s\n' "Installed ModelPrepper ${version#v} at $install_dir/modelprepper"
 case ":${PATH:-}:" in *":$install_dir:"*) ;; *) printf '%s\n' "Add $install_dir to PATH, or run the executable by its full path." ;; esac
 case "$version" in

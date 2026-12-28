@@ -47,7 +47,7 @@ function args(argv) {
 function assertStatusLaunch(launch, executable, configPath) {
   assert.ok(launch);
   assert.equal(launch.kind, 'status');
-  assert.deepEqual(args(launch.argv), [executable, 'status', '--json', '--config', configPath]);
+  assert.deepEqual(args(launch.argv), [executable, 'status', '--inspect-only', '--json', '--config', configPath]);
   assert.equal(api.argvOk(launch.argv, 'status'), true);
   assert.equal(launch.timeoutMs, api.TIMEOUT_MS);
   assert.equal(launch.outputCap, api.OUTPUT_CAP);
@@ -67,9 +67,9 @@ test('status and inspection stay literal argv arrays', () => {
   const configPath = '/tmp/$(touch pwned)/config.toml\n; rm -rf / "quoted"';
   const step = ready(executable, configPath, 5);
   assertStatusLaunch(step.launch, executable, configPath);
-  assert.equal(step.launch.argv.length, 5);
-  assert.equal(step.view.inspectArgv.length, 4);
-  assert.deepEqual(args(step.view.inspectArgv), [executable, 'status', '--config', configPath]);
+  assert.equal(step.launch.argv.length, 6);
+  assert.equal(step.view.inspectArgv.length, 5);
+  assert.deepEqual(args(step.view.inspectArgv), [executable, 'status', '--inspect-only', '--config', configPath]);
   assert.equal(step.view.copyText.includes('\n'), false);
   assert.deepEqual(JSON.parse(step.view.copyText), args(step.view.inspectArgv));
   assert.notEqual(step.view.copyText, args(step.view.inspectArgv).join(' '));
@@ -78,8 +78,8 @@ test('status and inspection stay literal argv arrays', () => {
 
   const longPath = `/vault/${'n'.repeat(4000)}/config.toml`;
   const longStep = ready('modelprepper', longPath, 6);
-  assert.equal(longStep.launch.argv[4], longPath);
-  assert.equal(longStep.launch.argv.length, 5);
+  assert.equal(longStep.launch.argv[5], longPath);
+  assert.equal(longStep.launch.argv.length, 6);
 
   const nul = api.configure(api.createSession(0), 'modelprepper', '/tmp/a\0.toml', true, 7);
   assert.equal(nul.launch, null);
@@ -92,7 +92,7 @@ test('status and inspection stay literal argv arrays', () => {
   assert.equal(same.session.generation, step.session.generation);
 
   const trimmed = ready('  modelprepper  ', '  /vault/config.toml  ', 9);
-  assert.deepEqual(args(trimmed.launch.argv), ['modelprepper', 'status', '--json', '--config', '/vault/config.toml']);
+  assert.deepEqual(args(trimmed.launch.argv), ['modelprepper', 'status', '--inspect-only', '--json', '--config', '/vault/config.toml']);
 });
 
 test('free space uses the CLI decimal and binary pair', () => {
@@ -538,7 +538,7 @@ test('inspection waits for the current status read and uses the text argv', () =
     spawnError: '',
   });
   assert.equal(after.launch.kind, 'inspect');
-  assert.deepEqual(args(after.launch.argv), ['modelprepper', 'status', '--config', '/vault/config.toml']);
+  assert.deepEqual(args(after.launch.argv), ['modelprepper', 'status', '--inspect-only', '--config', '/vault/config.toml']);
   assert.equal(after.launch.argv.includes('--json'), false);
   assert.equal(after.launch.argv.includes('--repo'), false);
   assert.equal(after.view.capturedAt, 150);
@@ -711,7 +711,7 @@ test('a capped status read still opens a waiting inspection', () => {
   assert.equal(waiting.launch, null);
   const capped = api.sharedCapped(again.launch.generation, 220);
   assert.equal(capped.launch.kind, 'inspect');
-  assert.deepEqual(args(capped.launch.argv), ['modelprepper', 'status', '--config', '/vault/config.toml']);
+  assert.deepEqual(args(capped.launch.argv), ['modelprepper', 'status', '--inspect-only', '--config', '/vault/config.toml']);
   assert.equal(capped.view.failureKind, 'output_capped');
   assert.equal(capped.view.chip, 'present');
   assert.equal(capped.view.capturedAt, 150);
@@ -839,4 +839,22 @@ test('the QML shell only displays the model and does not build a command', () =>
   assert.equal(readme.includes('were not run'), true);
   assert.equal(readme.includes('qmllint'), true);
   assert.equal(readme.toLowerCase().includes('all models safe'), false);
+});
+
+test('polling and panel inspection have no writable fallback on an older catalog', () => {
+  const step = ready();
+  for (const kind of ['status', 'inspect']) {
+    const argv = kind === 'status' ? step.launch.argv : step.view.inspectArgv;
+    assert.equal(argv[2], '--inspect-only');
+    assert.equal(api.argvOk(argv.filter(a => a !== '--inspect-only'), kind), false);
+    assert.equal(api.argvOk(argv.map(a => a === '--inspect-only' ? '--quiet' : a), kind), false);
+  }
+  const upgrade = finish(step, '', 1_100, 1, JSON.stringify({
+    schema_version: 1,
+    error: { code: 'catalog_upgrade_required', message: 'Catalog upgrade required' },
+  }));
+  assert.equal(upgrade.view.chip, 'upgrade');
+  assert.equal(upgrade.view.failureKind, 'catalog_upgrade_required');
+  assert.match(upgrade.view.meaning, /Back up/);
+  assert.ok(!upgrade.launch);
 });

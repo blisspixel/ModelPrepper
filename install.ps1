@@ -31,6 +31,7 @@ $candidate = $null
 $licenseCandidate = $null
 $backup = $null
 $licenseBackup = $null
+$published = $false
 New-Item -ItemType Directory -Path $work | Out-Null
 $originalTls = [Net.ServicePointManager]::SecurityProtocol
 function Invoke-SafeDownload {
@@ -225,18 +226,37 @@ try {
     Copy-Item -LiteralPath (Join-Path $work 'LICENSE') -Destination $licenseCandidate
     $candidate = Join-Path $InstallDir ('.modelprepper-' + [guid]::NewGuid() + '.exe')
     Copy-Item -LiteralPath $executable -Destination $candidate
-    if (Test-Path -LiteralPath $destination) {
-        $backup = Join-Path $InstallDir ('.modelprepper-backup-' + [guid]::NewGuid() + '.exe')
-        [IO.File]::Replace($candidate, $destination, $backup)
-    }
-    else { [IO.File]::Move($candidate, $destination) }
-    $candidate = $null
+    # Publish the executable last. If it is locked, restore the prior license
+    # and keep any backup that could not be restored for manual recovery.
     if (Test-Path -LiteralPath $licenseDestination) {
         $licenseBackup = Join-Path $InstallDir ('.modelprepper-license-backup-' + [guid]::NewGuid())
         [IO.File]::Replace($licenseCandidate, $licenseDestination, $licenseBackup)
     }
     else { [IO.File]::Move($licenseCandidate, $licenseDestination) }
     $licenseCandidate = $null
+    try {
+        if (Test-Path -LiteralPath $destination) {
+            $backup = Join-Path $InstallDir ('.modelprepper-backup-' + [guid]::NewGuid() + '.exe')
+            [IO.File]::Replace($candidate, $destination, $backup)
+        }
+        else { [IO.File]::Move($candidate, $destination) }
+        $candidate = $null
+        $published = $true
+    } catch {
+        $reason = $_.Exception.Message
+        try {
+            if ($licenseBackup) {
+                [IO.File]::Replace($licenseBackup, $licenseDestination, [NullString]::Value)
+            }
+            else { [IO.File]::Delete($licenseDestination) }
+        } finally {
+            # A license error must not block recovery of a missing executable.
+            if ($backup -and [IO.File]::Exists($backup) -and ![IO.File]::Exists($destination)) {
+                [IO.File]::Move($backup, $destination)
+            }
+        }
+        throw "Executable replacement failed. Previous license state restored. $reason"
+    }
     if (!$NoPath) {
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
         $parts = @($userPath -split ';' | Where-Object { $_ })
@@ -256,8 +276,8 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = $originalTls
     if ($candidate -and (Test-Path -LiteralPath $candidate)) { Remove-Item -LiteralPath $candidate }
     if ($licenseCandidate -and (Test-Path -LiteralPath $licenseCandidate)) { Remove-Item -LiteralPath $licenseCandidate }
-    if ($backup -and (Test-Path -LiteralPath $backup)) { Remove-Item -LiteralPath $backup }
-    if ($licenseBackup -and (Test-Path -LiteralPath $licenseBackup)) { Remove-Item -LiteralPath $licenseBackup }
+    if ($published -and $backup -and (Test-Path -LiteralPath $backup)) { Remove-Item -LiteralPath $backup }
+    if ($published -and $licenseBackup -and (Test-Path -LiteralPath $licenseBackup)) { Remove-Item -LiteralPath $licenseBackup }
     if (Test-Path -LiteralPath $work) {
         $resolvedWork = [IO.Path]::GetFullPath($work)
         $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'

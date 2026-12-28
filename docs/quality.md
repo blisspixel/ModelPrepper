@@ -35,7 +35,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo build --locked --release
 cargo audit
-cargo deny check
+cargo deny --locked check -D unmatched-skip -D unnecessary-skip
 ```
 
 Line and branch coverage use a separate pinned nightly toolchain because cargo-llvm-cov branch instrumentation is currently unstable. Release code is pinned in rust-toolchain.toml.
@@ -49,7 +49,11 @@ cargo xtask check-coverage --file xtask/src/links.rs --file xtask/src/coverage.r
 
 Install cargo-llvm-cov 0.9.1 and the nightly llvm-tools-preview component for that development-only check. The gate requires real line and branch measurements of at least 80%; it rejects an empty branch report. Tests are excluded from the coverage denominator, while the entire owned src tree, including the CLI, remains included.
 
-Dependency checks use cargo-audit 0.22.2 and cargo-deny 0.19.8 as development tools. [deny.toml](../deny.toml) gates permissive dependency licenses, registry sources, advisories, and duplicate versions. These tools and their advisory database are not runtime dependencies.
+Dependency checks use cargo-audit 0.23.0 and cargo-deny 0.22.3 as development tools. [deny.toml](../deny.toml) gates permissive dependency licenses, registry sources, advisories, and duplicate versions. These tools and their advisory database are not runtime dependencies.
+
+CI rejects unmatched or unnecessary duplicate-version exceptions in both workspaces. Run `cargo deny --locked check -D unmatched-skip -D unnecessary-skip` in each workspace after changing a lockfile.
+
+Loopback tests cover proxy selection, refusal of a CONNECT request and redirect privacy. Live proxy routing still needs separate qualification.
 
 ## Linux desktop accessibility
 

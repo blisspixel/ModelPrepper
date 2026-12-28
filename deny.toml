@@ -12,8 +12,8 @@ wildcards = "deny"
 # rustix, tempfile, socket2 and terminal_size still use 0.61. Remove these
 # skips once they move. Tracked in issue #148.
 skip = [
-  { name = "windows-sys", version = "0.61" },
-  { name = "windows-link", version = "0.2" },
+  { name = "windows-sys", version = "=0.61.2" },
+  { name = "windows-link", version = "=0.2.1" },
 ]
 
 [sources]

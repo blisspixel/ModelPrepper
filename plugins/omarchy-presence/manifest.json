@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.blisspixel.modelprepper-presence",
   "name": "ModelPrepper presence",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "blisspixel",
   "license": "MIT",
   "description": "Optional bar chip for ModelPrepper disk presence. It reads status and does not publish, install, or judge model safety.",

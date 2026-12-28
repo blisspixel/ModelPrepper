@@ -2106,6 +2106,9 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
     assert_eq!(restored["custody_count"], 2);
 
     // End-to-end read-only MCP stdio session via the compiled binary.
+    let expected_budget = json(&["replica-budget", "--config", cfg, "--available-bytes", "0"]);
+    assert_eq!(expected_budget["originals_without_backup"], 2);
+    assert_eq!(expected_budget["fits_payload"], false);
     let mut child = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
         .args(["mcp", "--config", cfg])
         .stdin(Stdio::piped())
@@ -2131,6 +2134,15 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"vault_brief"}}}}"#
         )
         .unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({
+                "jsonrpc":"2.0","id":3,"method":"tools/call",
+                "params":{"name":"vault_replica_budget","arguments":{"available_bytes":0}}
+            })
+        )
+        .unwrap();
     }
     let output = child.wait_with_output().expect("wait mcp");
     assert!(
@@ -2144,7 +2156,7 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(mcp_lines.len(), 2);
+    assert_eq!(mcp_lines.len(), 3);
     assert_eq!(mcp_lines[0]["result"]["serverInfo"]["name"], "modelprepper");
     assert_eq!(mcp_lines[1]["result"]["isError"], false);
     assert_eq!(
@@ -2155,6 +2167,8 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
         mcp_lines[1]["result"]["structuredContent"]["network_contact"],
         false
     );
+    assert_eq!(mcp_lines[2]["result"]["isError"], false);
+    assert_eq!(mcp_lines[2]["result"]["structuredContent"], expected_budget);
 
     // Offline recovery locator qualification via CLI (mirror-only without --plan).
     let locator_file = root.join("openface-locator.json");

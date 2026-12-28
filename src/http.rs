@@ -319,3 +319,161 @@ fn validate_url(url: &Url, test_origin: Option<&str>) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod privacy {
+    use super::*;
+    use crate::fixture::{Server, response};
+    use std::{net::TcpListener, process::Command};
+
+    const CASE: &str = "MODELPREPPER_TEST_PROXY_CASE";
+    const TEST: &str = "http::privacy::process_routes_cannot_bypass_proxy_or_leak_query";
+
+    #[test]
+    fn process_routes_cannot_bypass_proxy_or_leak_query() {
+        // Change only a child environment. Other tests can use the shared client
+        // concurrently, and Windows treats environment key case differently.
+        if let Ok(case) = std::env::var(CASE) {
+            exercise(&case);
+            println!("route checked");
+            return;
+        }
+        for case in ["explicit", "https", "all", "invalid", "local"] {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", TEST, "--nocapture"]).env(CASE, case);
+            for key in ["HTTPS_PROXY", "ALL_PROXY", "HTTP_PROXY", "NO_PROXY"] {
+                child.env_remove(key).env_remove(key.to_ascii_lowercase());
+            }
+            let unused = TcpListener::bind("127.0.0.1:0").unwrap();
+            let decoy = format!("http://{}", unused.local_addr().unwrap());
+            child.env("HTTP_PROXY", &decoy).env("ALL_PROXY", &decoy);
+            if case != "local" {
+                child.env("NO_PROXY", "*");
+            }
+            let proxy = match case {
+                "https" | "all" => {
+                    let server = rejecting_proxy();
+                    let key = if case == "https" {
+                        "HTTPS_PROXY"
+                    } else {
+                        "ALL_PROXY"
+                    };
+                    child.env(key, &server.origin);
+                    Some(server)
+                }
+                _ => {
+                    child.env("HTTPS_PROXY", "http://user:private-proxy@127.0.0.1");
+                    None
+                }
+            };
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "{case}: {output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("route checked"),
+                "missing child test for {case}"
+            );
+            if let Some(proxy) = proxy {
+                check_tunnel(proxy);
+            }
+            assert_unused(unused);
+        }
+    }
+
+    fn rejecting_proxy() -> Server {
+        Server::new(vec![response(
+            407,
+            "Proxy-Authenticate: Basic realm=\"private-realm\"\r\n",
+            b"private-body",
+        )])
+    }
+
+    fn check_tunnel(proxy: Server) {
+        let requests = proxy.finish();
+        let request = requests[0].to_ascii_lowercase();
+        assert!(request.starts_with("connect 127.0.0.1:"));
+        for forbidden in ["private-", "authorization:", "cookie:", "referer:"] {
+            assert!(!request.contains(forbidden), "{request}");
+        }
+    }
+
+    fn assert_unused(listener: TcpListener) {
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    fn exercise(case: &str) {
+        if case == "local" {
+            // The loopback-only explanation client explicitly disables proxy
+            // discovery even when HTTP_PROXY and ALL_PROXY are populated.
+            let local = Server::new(vec![response(200, "", b"local")]);
+            let response = crate::network::agent(None, 3)
+                .get(&local.origin)
+                .call()
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            assert!(local.finish()[0].starts_with("GET / "));
+            return;
+        }
+        if case == "invalid" {
+            let Err(error) = Http::routed(None) else {
+                panic!("invalid first proxy was ignored")
+            };
+            assert_eq!(error.code, "invalid_proxy");
+            assert!(!error.to_string().contains("private-"));
+            return;
+        }
+        let explicit = (case == "explicit").then(rejecting_proxy);
+        let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("https://{}", destination.local_addr().unwrap());
+        let url = Url::parse(&format!("{origin}/private-path?sig=private-signature")).unwrap();
+        let mut http = Http::routed(explicit.as_ref().map(|p| p.origin.as_str())).unwrap();
+        http.test_origin = Some(origin);
+        let error = http.segment_scope().open(&url, Some((0, 1))).unwrap_err();
+        assert_eq!(error.code, "source_unavailable");
+        assert!(!error.to_string().contains("private-"));
+        assert!(!error.to_string().contains("127.0.0.1"));
+        if let Some(proxy) = explicit {
+            check_tunnel(proxy);
+        }
+        assert_unused(destination);
+    }
+
+    #[test]
+    fn redirect_and_later_requests_do_not_replay_server_tracking_state() {
+        let server = Server::new(vec![
+            response(
+                302,
+                "Location: /file\r\nSet-Cookie: id=private-token; Path=/\r\n",
+                b"",
+            ),
+            response(200, "Set-Cookie: id=second-token; Path=/\r\n", b"ok"),
+            response(200, "", b"ok"),
+        ]);
+        let client = Http::fixture(&server.origin);
+        let origin = Url::parse(&server.origin).unwrap();
+        client
+            .get(&origin.join("start?sig=private-query").unwrap(), 2)
+            .unwrap();
+        client
+            .segment_scope()
+            .get(&origin.join("later").unwrap(), 2)
+            .unwrap();
+        let requests = server.finish();
+        assert!(requests[0].contains("sig=private-query"));
+        for request in &requests[1..] {
+            let headers = request.to_ascii_lowercase();
+            for private in [
+                "cookie:",
+                "referer:",
+                "authorization:",
+                "private-query",
+                "token",
+            ] {
+                assert!(!headers.contains(private), "{request}");
+            }
+        }
+    }
+}

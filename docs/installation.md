@@ -94,6 +94,14 @@ sh install.sh --version v0.28.0 --install-dir "$HOME/tools/modelprepper"
 
 Prerelease tags can be selected explicitly. The default latest endpoint selects stable releases. There is no source-build fallback or background upgrade. Rerun with a chosen version to upgrade or downgrade. Model data remains separate from the executable.
 
+## Installer staging and rollback
+
+The current `install.sh` and `install.ps1` scripts verify a temporary copy of the archive, inspect its entries and run the extracted binary with `--version`. A checksum failure, failed version check or tag mismatch stops installation before either installed file changes.
+
+The scripts stage both files in the destination directory, retain any previous license, publish `modelprepper.LICENSE` and replace the executable last. If executable replacement fails, they try to restore the previous license or remove the new license if none existed. The Unix installer briefly ignores HUP, INT and TERM during publication and rollback. On Windows, the installer attempts to restore a missing executable from its backup even if license recovery fails. Close any program holding the executable open before retrying.
+
+These are separate filesystem operations. A power loss, interrupted process, concurrent installer or failed rollback can leave a mixed installation. Windows PATH changes occur after file replacement. If installation reports an error, run the executable by its full path with `--version` and check the adjacent license against the trusted archive. Preserve any remaining `.modelprepper-*` backups until you have verified both files. To restore the earlier version, use its reviewed installer and trusted archive. Check [catalog compatibility](#before-upgrading) before opening an upgraded vault.
+
 ## User-run CLI updates
 
 Installed native binaries provide an explicit `update` command that contacts GitHub Releases only when you run it. No background check, telemetry, or log file is created:
@@ -126,7 +134,7 @@ Keep the reviewed installer, platform archive, trusted `SHA256SUMS` (and `SHA512
 sh install.sh --version v0.28.0 --archive ./modelprepper-v0.28.0-x86_64-unknown-linux-gnu.tar.gz --sha256 YOUR_DIGEST
 ```
 
-Replace YOUR_DIGEST with 64 lowercase hexadecimal characters. Offline installation makes no network requests and still checks archive contents and executable version. A trusted local binary can also be copied and run directly.
+Replace YOUR_DIGEST with 64 lowercase hexadecimal characters. With the online provenance option omitted, local archive installation makes no network requests and still checks archive contents and executable version. A trusted local binary can also be copied and run directly.
 
 ## Packaging and verification
 
@@ -138,4 +146,6 @@ cargo xtask package --binary target/release/modelprepper.exe --version v0.28.0 -
 cargo xtask test-installers --binary target/release/modelprepper.exe
 ```
 
-Use target/release/modelprepper on Linux/macOS. The single CI workflow runs offline installer fixtures after native builds. The packaging and installer tests are repository tooling, not runtime dependencies. Dependency notices, provenance, architecture smoke tests, clean-machine setup, and the other [release gates](release.md) remain required before publishing downloads.
+Use `target/release/modelprepper` on Linux and macOS. The native CI jobs run the offline installer fixtures after building the CLI. One fixture supplies both correct archive digests but requests a different version. Another blocks executable replacement with a file lock on Windows or a simulated rename failure on Linux and macOS. On Unix it also sends TERM after the license changes. It checks rollback with and without a previous license, preservation of the executable and config, temporary file cleanup and a successful retry.
+
+These tests run in temporary directories. Clean-machine setup, architecture smoke tests, dependency notices, provenance and the other [release gates](release.md) still require separate evidence.
