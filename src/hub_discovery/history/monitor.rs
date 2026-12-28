@@ -97,7 +97,10 @@ impl Event {
 }
 
 pub(crate) fn build(directories: &[PathBuf]) -> Result<Report> {
-    let history = super::build(directories)?;
+    from_history(super::build(directories)?)
+}
+
+pub(in crate::hub_discovery) fn from_history(history: super::Report) -> Result<Report> {
     let run_count = history.run_count;
     // History orders each filename separately. Combining windows also requires
     // every scan for an author to precede that author's next run.

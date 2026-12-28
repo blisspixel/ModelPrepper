@@ -1,4 +1,5 @@
 //! Offline comparison of reported identities. Never read weights or open a vault.
+pub(crate) mod evidence;
 mod input;
 pub(crate) mod locate;
 pub(crate) mod recovery;
@@ -161,6 +162,33 @@ fn group_paths(files: &Files, role: Role) -> (Weights, Vec<String>) {
     (paths, unknown)
 }
 
+fn license_evidence_changed(previous: &Side, current: &Side) -> bool {
+    previous.license_id != current.license_id
+        || previous.reported_license_status != current.reported_license_status
+        || previous.license_paths != current.license_paths
+}
+
+fn terms_files_changed(left: &Files, right: &Files) -> Option<bool> {
+    let mut changed = Some(false);
+    for file in left
+        .values()
+        .chain(right.values())
+        .filter(|f| matches!(f.role, Role::License | Role::Notice | Role::Policy))
+    {
+        let old = left.get(&file.path);
+        let new = right.get(&file.path);
+        if old.map(|f| f.role) != new.map(|f| f.role) {
+            return Some(true);
+        }
+        match status(old, new) {
+            Some(Status::Changed) => return Some(true),
+            Some(Status::Unknown) => changed = None,
+            _ => {}
+        }
+    }
+    changed
+}
+
 pub(crate) fn compare(previous: &Path, current: &Path) -> Result<Comparison> {
     let a = input::load(previous)?;
     let b = input::load(current)?;
@@ -194,7 +222,7 @@ pub(crate) fn compare(previous: &Path, current: &Path) -> Result<Comparison> {
     let paths: std::collections::BTreeSet<_> = left.keys().chain(right.keys()).cloned().collect();
     let mut changes = Vec::new();
     let mut unchanged = 0;
-    let mut terms_files_changed = Some(false);
+    let terms_files_changed = terms_files_changed(&left, &right);
     for path in paths {
         let old = left.remove(&path);
         let new = right.remove(&path);
@@ -202,18 +230,6 @@ pub(crate) fn compare(previous: &Path, current: &Path) -> Result<Comparison> {
             unchanged += 1;
             continue;
         };
-        if old
-            .iter()
-            .chain(&new)
-            .any(|f| matches!(f.role, Role::License | Role::Notice | Role::Policy))
-        {
-            let roles_changed = old.as_ref().map(|f| f.role) != new.as_ref().map(|f| f.role);
-            if roles_changed || status == Status::Changed {
-                terms_files_changed = Some(true);
-            } else if status == Status::Unknown && terms_files_changed == Some(false) {
-                terms_files_changed = None;
-            }
-        }
         changes.push(Change {
             path,
             status,
@@ -228,9 +244,7 @@ pub(crate) fn compare(previous: &Path, current: &Path) -> Result<Comparison> {
         hub_created_at_changed,
         access_flags_changed: previous.gated != current.gated
             || previous.private != current.private,
-        license_evidence_changed: previous.license_id != current.license_id
-            || previous.reported_license_status != current.reported_license_status
-            || previous.license_paths != current.license_paths,
+        license_evidence_changed: license_evidence_changed(&previous, &current),
         previous,
         current,
         terms_files_changed,

@@ -17,7 +17,7 @@ pub(crate) struct Target {
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", tag = "kind", deny_unknown_fields)]
-enum Access {
+pub(crate) enum Access {
     Linked { sha256: String, size_bytes: u64 },
     Gated,
     EntryMissing,
@@ -27,11 +27,11 @@ enum Access {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Observation {
+pub(crate) struct Observation {
     observed_unix: i64,
-    observed_utc: String,
+    pub(crate) observed_utc: String,
     http_status: u16,
-    access: Access,
+    pub(crate) access: Access,
 }
 
 fn invalid() -> Error {
@@ -51,10 +51,76 @@ fn now() -> i64 {
 #[derive(Deserialize)]
 struct Saved {
     schema_version: u32,
+    #[serde(deserialize_with = "object")]
     target: Target,
     source_url: String,
     mode: String,
+    #[serde(deserialize_with = "object")]
     observation: Observation,
+}
+
+// The derived struct decoder also accepts positional arrays. Require named fields.
+fn object<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+    struct Object<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a scout report object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    deserializer.deserialize_map(Object(std::marker::PhantomData))
+}
+
+impl Saved {
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        let mut json = serde_json::Deserializer::from_slice(bytes);
+        let saved = object(&mut json).map_err(|_| invalid())?;
+        json.end().map_err(|_| invalid())?;
+        Ok(saved)
+    }
+}
+
+/// Bind a single, bounded report to the expected candidate before joining by path.
+pub(crate) fn candidate_observation(
+    path: &Path,
+    repo: &str,
+    revision: &str,
+) -> Result<(String, Observation)> {
+    use std::{fs, io::Read};
+    const CAP: u64 = 64 * 1024;
+    let unreadable = |_| Error::new("filesystem_unreadable", "cannot read scout report");
+    let meta = fs::symlink_metadata(path).map_err(unreadable)?;
+    if crate::vault::is_link_or_reparse(&meta) {
+        return Err(Error::new("symlink_rejected", "linked scout report"));
+    }
+    if !meta.is_file() {
+        return Err(Error::new(
+            "filesystem_unreadable",
+            "expected a regular scout file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(unreadable)?
+        .take(CAP + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > CAP {
+        return Err(Error::new("file_too_large", "scout report exceeds 64 KiB"));
+    }
+    let saved = Saved::parse(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
+    let target =
+        Target::new(repo, revision.to_owned(), saved.target.file.clone()).map_err(|_| invalid())?;
+    let observation = target.validate(saved)?;
+    Ok((target.file, observation))
 }
 
 impl Target {
@@ -62,12 +128,7 @@ impl Target {
         let repo = validation::normalize_repo(repo)?;
         validation::validate_hex(&revision, 40)?;
         validation::validate_file_path(&file)?;
-        if !matches!(
-            file.rsplit_once('.')
-                .map(|(_, ext)| ext.to_ascii_lowercase())
-                .as_deref(),
-            Some("gguf" | "safetensors")
-        ) {
+        if !Self::supports(&file) {
             return Err(Error::new(
                 "invalid_weight_file",
                 "Choose one .gguf or .safetensors file.",
@@ -78,6 +139,15 @@ impl Target {
             revision,
             file,
         })
+    }
+
+    pub(crate) fn supports(file: &str) -> bool {
+        matches!(
+            file.rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+                .as_deref(),
+            Some("gguf" | "safetensors")
+        )
     }
 
     fn url(&self) -> Url {
@@ -91,8 +161,10 @@ impl Target {
     }
 
     fn load(&self, path: &Path) -> Result<Observation> {
-        let saved: Saved =
-            serde_json::from_str(&crate::cli::read_text(path)?).map_err(|_| invalid())?;
+        self.validate(Saved::parse(crate::cli::read_text(path)?.as_bytes())?)
+    }
+
+    fn validate(&self, saved: Saved) -> Result<Observation> {
         let o = saved.observation;
         if saved.schema_version != 1
             || saved.mode != "live"

@@ -14,6 +14,37 @@ const MAX_INPUTS: usize = 64;
 pub(super) const MAX_ROWS: usize = 20_000;
 
 #[derive(Serialize)]
+pub(crate) struct Filters {
+    pub(crate) pipeline_tags: Vec<String>,
+    pub(crate) untagged: bool,
+    pub(crate) unrecorded: bool,
+}
+
+pub(super) fn valid_tag(tag: &str) -> bool {
+    (1..=64).contains(&tag.len())
+        && tag.as_bytes()[0].is_ascii_alphanumeric()
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+impl Filters {
+    fn matches(&self, entry: &Entry) -> bool {
+        if self.unrecorded && !entry.matches.is_empty() {
+            return false;
+        }
+        (self.pipeline_tags.is_empty() && !self.untagged)
+            || entry
+                .observations
+                .iter()
+                .any(|row| match &row.pipeline_tag {
+                    Some(tag) => self.pipeline_tags.contains(tag),
+                    None => self.untagged,
+                })
+    }
+}
+
+#[derive(Serialize)]
 pub(crate) struct Inbox {
     schema_version: u32,
     since: Option<String>,
@@ -22,6 +53,8 @@ pub(crate) struct Inbox {
     sources: Vec<Source>,
     observed_rows: usize,
     filtered_rows: usize,
+    filters: Filters,
+    excluded_entries: usize,
     entries_with_reviews: usize,
     entries_with_custody: usize,
     entries_with_upstream_provenance: usize,
@@ -49,6 +82,7 @@ struct Source {
 #[derive(Serialize)]
 struct Observation {
     snapshot: usize,
+    pipeline_tag: Option<String>,
     retrieved_at_utc: String,
     sort: DiscoverySort,
     created_at: Option<String>,
@@ -124,7 +158,14 @@ pub(crate) fn build(
     paths: &[PathBuf],
     scan_dir: Option<&std::path::Path>,
     since: Option<String>,
+    filters: Filters,
 ) -> Result<Inbox> {
+    if filters.pipeline_tags.len() > 16 || filters.pipeline_tags.iter().any(|t| !valid_tag(t)) {
+        return Err(Error::new(
+            "invalid_usage",
+            "supply up to 16 exact pipeline tags of 1 to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit",
+        ));
+    }
     let directory = scan_dir.map(super::batch::paths).transpose()?;
     let paths = directory.as_deref().unwrap_or(paths);
     if !(1..=MAX_INPUTS).contains(&paths.len()) {
@@ -186,6 +227,7 @@ pub(crate) fn build(
                 .or_default()
                 .push(Observation {
                     snapshot,
+                    pipeline_tag: row.pipeline_tag,
                     sort,
                     retrieved_at_utc: scan.retrieved_at_utc.clone(),
                     created_at: row.created_at,
@@ -197,9 +239,14 @@ pub(crate) fn build(
     }
     let repos: BTreeSet<_> = observed.keys().cloned().collect();
     let records = discovery::lookup(config, &repos)?;
-    let entries = entries(observed, records);
+    // Filter after grouping so a matching observation cannot hide a conflicting one.
+    let mut entries = entries(observed, records);
+    let before = entries.len();
+    entries.retain(|entry| filters.matches(entry));
     Ok(Inbox {
         schema_version: 1,
+        filters,
+        excluded_entries: before - entries.len(),
         since,
         snapshot_count: sources.len(),
         partial_snapshots: sources.iter().filter(|s| s.partial).count(),
@@ -241,6 +288,12 @@ pub(crate) fn render(report: &Inbox) -> String {
         "Matching names and revisions  {} with reviews, {} with recorded copies, {} with upstream provenance",
         report.entries_with_reviews, report.entries_with_custody, report.entries_with_upstream_provenance
     ));
+    if report.excluded_entries > 0 {
+        lines.push(format!(
+            "{} grouped entries excluded by filters",
+            report.excluded_entries
+        ));
+    }
     if report.partial_snapshots > 0 {
         lines.push(format!(
             "Partial scans  {} of {}. Keep the last complete baseline.",
@@ -250,6 +303,15 @@ pub(crate) fn render(report: &Inbox) -> String {
     for entry in &report.entries {
         let rev = entry.commit.as_deref().unwrap_or("unknown revision");
         lines.push(format!("  {}  {rev}", entry.repo_id));
+        let tags: BTreeSet<_> = entry
+            .observations
+            .iter()
+            .map(|row| row.pipeline_tag.as_deref().unwrap_or("(untagged)"))
+            .collect();
+        lines.push(format!(
+            "    Reported tasks  {}",
+            tags.into_iter().collect::<Vec<_>>().join(", ")
+        ));
         if entry.multiple_commits {
             lines.push("    Multiple commits observed".into());
         }
@@ -356,6 +418,7 @@ mod tests {
                 (
                     pin,
                     vec![Observation {
+                        pipeline_tag: None,
                         snapshot: 1,
                         retrieved_at_utc: "2026-12-20T12:00:00Z".into(),
                         sort: DiscoverySort::Created,

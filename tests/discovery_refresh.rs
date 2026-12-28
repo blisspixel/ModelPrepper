@@ -361,3 +361,35 @@ fn symlinked_scans_and_ancestors_are_rejected_without_following_them() {
     symlink(root.join("file"), root.join("saved/example-modified.json")).unwrap();
     reject(&dir, PREVIEW, "symlink_rejected");
 }
+
+#[test]
+fn monitored_preview_is_offline_and_rejects_inconsistent_input_before_network() {
+    let dir = fixture();
+    let mut example = scan("example", "created");
+    save(&dir, "example-created.json", &example);
+    let args = [PREVIEW, &["--monitor", "--output", "next"]].concat();
+    let preview = report(&dir, &args);
+    assert_eq!(preview["monitor_enabled"], true);
+    assert_eq!(preview.get("monitor_event_count"), Some(&Value::Null));
+    assert_eq!(report(&dir, PREVIEW)["monitor_enabled"], false);
+    for flag in ["--fail-on-change", "--fail-on-partial"] {
+        reject(&dir, &[args.as_slice(), &[flag]].concat(), "invalid_usage");
+        reject(
+            &dir,
+            &[
+                PREVIEW,
+                &["--check", "--output", "next", flag, "--config", "absent"],
+            ]
+            .concat(),
+            "invalid_usage",
+        );
+    }
+    example["candidates"][0]["repo_id"] = json!("unrelated/thing");
+    save(&dir, "example-created.json", &example);
+    reject(
+        &dir,
+        &[args.as_slice(), &["--check", "--config", "absent"]].concat(),
+        "invalid_discovery_snapshot",
+    );
+    assert!(!dir.path().join("next").exists());
+}

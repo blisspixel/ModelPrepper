@@ -1,7 +1,7 @@
 //! Track sightings within a fixed query window. A gap is never a removal verdict.
 pub(crate) mod monitor;
 
-use super::{DiscoveryQuery, batch};
+use super::{DiscoveryQuery, DiscoverySnapshot, batch};
 use crate::{Error, Result};
 use serde::Serialize;
 use std::{collections::BTreeMap, path::PathBuf};
@@ -76,39 +76,72 @@ pub(crate) fn build(directories: &[PathBuf]) -> Result<Report> {
             files.entry(name.to_owned()).or_default().push(path);
         }
     }
-    let mut report = Report {
-        schema_version: 1,
-        run_count: directories.len(),
-        partial_scans: 0,
-        observed_rows: 0,
-        scans: Vec::new(),
-        timelines: Vec::new(),
-        network_contact: false,
-        vault_mutated: false,
-        schedule_mutated: false,
-        license_verified: false,
-        transfer_authorized: false,
-        absence_implies_removal: false,
-        ranked: false,
-        workspace_bytes: None,
-        guidance: "Gaps do not prove removal. Check access separately and keep prior evidence.",
-    };
+    let mut report = Report::new(directories.len());
     for (name, paths) in files {
-        if paths.len() != directories.len() {
-            return Err(invalid("each run must contain the same named scans"));
-        }
-        report.add_series(&name, &paths)?;
+        report.add_series(&name, paths.iter().map(|path| batch::baseline(path)))?;
     }
     Ok(report)
 }
 
+pub(super) fn validate_scan(scan: &DiscoverySnapshot) -> Result<()> {
+    if !(1..=scan.query.max_pages).contains(&scan.pages_fetched)
+        || scan.candidates.len() > (scan.pages_fetched * scan.query.limit) as usize
+    {
+        return Err(invalid(
+            "scan counts exceed the query bounds or lack a fetched page",
+        ));
+    }
+    let author = scan
+        .query
+        .author
+        .as_deref()
+        .ok_or_else(|| invalid("expected an author"))?;
+    for row in &scan.candidates {
+        if !row
+            .repo_id
+            .split_once('/')
+            .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(author))
+        {
+            return Err(invalid("repository outside the queried author"));
+        }
+    }
+    Ok(())
+}
+
 impl Report {
-    fn add_series(&mut self, name: &str, paths: &[PathBuf]) -> Result<()> {
+    pub(super) fn new(run_count: usize) -> Self {
+        Self {
+            schema_version: 1,
+            run_count,
+            partial_scans: 0,
+            observed_rows: 0,
+            scans: Vec::new(),
+            timelines: Vec::new(),
+            network_contact: false,
+            vault_mutated: false,
+            schedule_mutated: false,
+            license_verified: false,
+            transfer_authorized: false,
+            absence_implies_removal: false,
+            ranked: false,
+            workspace_bytes: None,
+            guidance: "Gaps do not prove removal. Check access separately and keep prior evidence.",
+        }
+    }
+
+    pub(super) fn add_series(
+        &mut self,
+        name: &str,
+        scans: impl ExactSizeIterator<Item = Result<DiscoverySnapshot>>,
+    ) -> Result<()> {
+        if scans.len() != self.run_count {
+            return Err(invalid("each run must contain the same named scans"));
+        }
         let mut query: Option<DiscoveryQuery> = None;
         let mut sightings: BTreeMap<String, Vec<Observation>> = BTreeMap::new();
         let start = self.scans.len();
-        for (index, path) in paths.iter().enumerate() {
-            let scan = batch::baseline(path)?;
+        for (index, scan) in scans.enumerate() {
+            let scan = scan?;
             if let Some(scope) = &query {
                 if scope != &scan.query
                     || self.scans[start + index - 1].retrieved_at_utc >= scan.retrieved_at_utc
@@ -120,33 +153,15 @@ impl Report {
             } else {
                 query = Some(scan.query.clone());
             }
-            if !(1..=scan.query.max_pages).contains(&scan.pages_fetched)
-                || scan.candidates.len() > (scan.pages_fetched * scan.query.limit) as usize
-            {
-                return Err(invalid(
-                    "scan counts exceed the query bounds or lack a fetched page",
-                ));
-            }
+            validate_scan(&scan)?;
             self.observed_rows += scan.candidates.len();
             if self.observed_rows > MAX_ROWS {
                 return Err(invalid(
                     "history exceeds 64000 observations. Split by scan filename across all runs",
                 ));
             }
-            let author = scan
-                .query
-                .author
-                .as_deref()
-                .ok_or_else(|| invalid("expected an author"))?;
             let run = index + 1;
             for row in scan.candidates {
-                if !row
-                    .repo_id
-                    .split_once('/')
-                    .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(author))
-                {
-                    return Err(invalid("repository outside the queried author"));
-                }
                 sightings.entry(row.repo_id).or_default().push(Observation {
                     run,
                     commit: row.commit,

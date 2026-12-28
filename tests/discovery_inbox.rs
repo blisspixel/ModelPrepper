@@ -468,3 +468,105 @@ fn a_review_selection_and_a_local_label_never_imply_an_upstream_copy() {
     assert!(body.contains("Selection tiny.gguf"));
     assert!(body.contains("Profile selected-gguf-v1"));
 }
+
+fn filtered(dir: &TempDir, flags: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+        .current_dir(dir.path().canonicalize().unwrap())
+        .args([
+            "discovery-inbox",
+            "--config",
+            "config.toml",
+            "--snapshot",
+            "one",
+            "--snapshot",
+            "two",
+            "--json",
+        ])
+        .args(flags)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn exact_tasks_filter_groups_without_hiding_disagreement_or_inventing_tags() {
+    let dir = vault();
+    let mut text = row("a", Some("a"));
+    text["pipeline_tag"] = json!("text-generation");
+    let mut vision = row("b", Some("b"));
+    vision["pipeline_tag"] = json!("image-text-to-text");
+    let mut malformed = row("c", None);
+    malformed["pipeline_tag"] = json!("text-\ngeneration");
+    save(
+        &dir,
+        "one",
+        &scan("created", vec![text.clone(), vision, malformed]),
+    );
+    text["pipeline_tag"] = json!("translation");
+    text["private"] = true.into();
+    save(&dir, "two", &scan("modified", vec![text, row("d", None)]));
+    let select = |flags: &[&str]| -> Value {
+        let out = filtered(&dir, flags);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let result = select(&["--pipeline-tag", "text-generation"]);
+    assert_eq!(result["excluded_entries"], 3);
+    assert_eq!(result["filtered_rows"], 0);
+    assert_eq!(result["observed_rows"], 5);
+    assert_eq!(result["entries"][0]["access_flags_disagree"], true);
+    assert_eq!(
+        result["entries"][0]["observations"][1]["pipeline_tag"],
+        "translation"
+    );
+    assert_eq!(
+        select(&["--untagged"])["entries"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        select(&[
+            "--pipeline-tag",
+            "text-generation",
+            "--pipeline-tag",
+            "translation",
+            "--untagged"
+        ])["excluded_entries"],
+        1
+    );
+    assert_eq!(select(&["--pipeline-tag", "text"])["excluded_entries"], 4);
+    reject(
+        filtered(&dir, &["--pipeline-tag", "text generation"]),
+        "invalid_usage",
+    );
+    reject(
+        filtered(&dir, &["--pipeline-tag", "a"].repeat(17)),
+        "invalid_usage",
+    );
+}
+
+#[test]
+fn unrecorded_uses_the_exact_pin_and_keeps_unknown_revisions() {
+    let dir = vault();
+    let db = rusqlite::Connection::open(dir.path().join("catalog/catalog.sqlite3")).unwrap();
+    db.execute("INSERT INTO custody (plan_id,repo_id,resolved_revision,provenance,volume_label,relative_dir,manifest)
+         VALUES (?1,'example/same',?2,?3,'primary','not-mounted','[]')",
+         rusqlite::params!["a".repeat(64),"1".repeat(40),PROVENANCE_LOCAL_UPSTREAM]).unwrap();
+    drop(db);
+    save(
+        &dir,
+        "one",
+        &scan(
+            "created",
+            vec![row("same", Some("1")), row("unknown", None)],
+        ),
+    );
+    save(&dir, "two", &scan("modified", vec![row("same", Some("2"))]));
+    let out = filtered(&dir, &["--unrecorded"]);
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["excluded_entries"], 1);
+    assert_eq!(report["entries_with_custody"], 0);
+    assert_eq!(report["entries"][0]["commit"], "2".repeat(40));
+    assert_eq!(report["entries"][0]["multiple_commits"], true);
+    assert_eq!(report["entries"][1]["commit"], Value::Null);
+    assert_eq!(report["entries"].as_array().unwrap().len(), 2);
+}

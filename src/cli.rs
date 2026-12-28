@@ -372,6 +372,15 @@ pub enum ReviewCommand {
         /// Repeat the saved author queries and save snapshots and differences.
         #[arg(long, requires = "output")]
         check: bool,
+        /// Combine changes across scan windows and save monitor.json when checking.
+        #[arg(long)]
+        monitor: bool,
+        /// Exit unsuccessfully on monitored events, keeping the completed run.
+        #[arg(long, requires_all = ["monitor", "check"])]
+        fail_on_change: bool,
+        /// Exit unsuccessfully on partial coverage, keeping the completed run.
+        #[arg(long, requires_all = ["monitor", "check"])]
+        fail_on_partial: bool,
         /// Use this configuration for network routing when checking.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -412,6 +421,15 @@ pub enum ReviewCommand {
         /// Include creations and updates since this UTC day (YYYY-MM-DD).
         #[arg(long)]
         since: Option<String>,
+        /// Include entries reporting this exact publisher task. Repeat up to 16 times.
+        #[arg(long = "pipeline-tag")]
+        pipeline_tags: Vec<String>,
+        /// Include entries with at least one missing or invalid pipeline tag.
+        #[arg(long)]
+        untagged: bool,
+        /// Exclude exact pins with any catalog review or recorded original.
+        #[arg(long)]
+        unrecorded: bool,
     },
     /// Compare two complete pinned inventories or saved resolve reports offline.
     CompareInventories {
@@ -421,6 +439,18 @@ pub enum ReviewCommand {
         /// Later inventory or alternative variant.
         #[arg(long)]
         current: PathBuf,
+    },
+    /// Check candidate weight and projector identities against saved access reports offline.
+    RecoveryEvidence {
+        /// Earlier complete inventory or saved resolution report.
+        #[arg(long)]
+        reference: PathBuf,
+        /// Possible replacement inventory or resolution report.
+        #[arg(long)]
+        candidate: PathBuf,
+        /// Live scout report for an exact candidate file. Repeat up to 256 times.
+        #[arg(long = "scout")]
+        scouts: Vec<PathBuf>,
     },
     /// Compare weight and projector coverage across multiple pinned inventories offline.
     RecoveryCandidates {
@@ -1538,9 +1568,12 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             output,
             check,
             config,
+            monitor,
+            fail_on_change,
+            fail_on_partial,
         } => {
             use crate::hub_discovery::refresh;
-            let plan = refresh::prepare(&baseline, output.as_deref())?;
+            let plan = refresh::prepare(&baseline, output.as_deref())?.with_monitor(monitor)?;
             let report = if check {
                 let output = output.ok_or_else(|| {
                     Error::new("invalid_usage", "refresh requires a new output directory")
@@ -1549,7 +1582,10 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             } else {
                 plan.preview()
             };
-            show(&view, &report, report.ok, refresh::render)
+            let ok = report.ok
+                && !(fail_on_change && report.monitor_event_count.is_some_and(|n| n > 0)
+                    || fail_on_partial && report.partial_scans > 0);
+            show(&view, &report, ok, refresh::render)
         }
         ReviewCommand::DiscoveryHistory { directories } => {
             use crate::hub_discovery::history;
@@ -1572,6 +1608,9 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             snapshots,
             scan_dir,
             since,
+            pipeline_tags,
+            untagged,
+            unrecorded,
         } => {
             let mut cfg = Config::parse(&read_text(&config)?)?;
             cfg.inspect_only = true;
@@ -1580,12 +1619,26 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
                 &snapshots,
                 scan_dir.as_deref(),
                 since,
+                crate::hub_discovery::inbox::Filters {
+                    pipeline_tags,
+                    untagged,
+                    unrecorded,
+                },
             )?;
             show(&view, &report, true, crate::hub_discovery::inbox::render)
         }
         ReviewCommand::CompareInventories { previous, current } => {
             let report = crate::inventory_diff::compare(&previous, &current)?;
             show(&view, &report, true, crate::inventory_diff::render)
+        }
+        ReviewCommand::RecoveryEvidence {
+            reference,
+            candidate,
+            scouts,
+        } => {
+            use crate::inventory_diff::evidence;
+            let report = evidence::build(&reference, &candidate, &scouts)?;
+            show(&view, &report, true, evidence::render)
         }
         ReviewCommand::RecoveryCandidates {
             references,
