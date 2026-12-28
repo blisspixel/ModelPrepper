@@ -9,6 +9,7 @@
 mod batch;
 mod comparison;
 mod date;
+pub(crate) mod history;
 pub(crate) mod inbox;
 pub(crate) mod refresh;
 pub use comparison::{DiscoveryChange, DiscoveryComparison, RevisionChange, compare_snapshots};
@@ -646,6 +647,16 @@ fn load(path: &Path, for_inbox: bool) -> Result<DiscoverySnapshot> {
     } else {
         route
     };
+    if for_inbox {
+        // Preserve interruption evidence even when sanitizing an empty reason.
+        snapshot.partial |= snapshot.interrupted_reason.is_some();
+        if snapshot.pages_fetched > MAX_PAGES_PER_RUN {
+            return Err(Error::new(
+                "invalid_discovery_snapshot",
+                "scan exceeds page ceiling",
+            ));
+        }
+    }
     snapshot.interrupted_reason = snapshot
         .interrupted_reason
         .as_deref()

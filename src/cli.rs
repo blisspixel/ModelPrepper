@@ -367,6 +367,12 @@ pub enum ReviewCommand {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Trace changes and gaps across saved publisher scans offline.
+    DiscoveryHistory {
+        /// Named scan directories, oldest first. Repeat 2 to 32 times.
+        #[arg(long = "scan-dir", required = true)]
+        directories: Vec<PathBuf>,
+    },
     /// Match chronological publisher scans to recorded reviews and custody offline.
     DiscoveryInbox {
         /// Initialized vault configuration to inspect.
@@ -1514,6 +1520,11 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
                 plan.preview()
             };
             show(&view, &report, report.ok, refresh::render)
+        }
+        ReviewCommand::DiscoveryHistory { directories } => {
+            use crate::hub_discovery::history;
+            let report = history::build(&directories)?;
+            show(&view, &report, true, history::render)
         }
         ReviewCommand::DiscoveryInbox {
             config,

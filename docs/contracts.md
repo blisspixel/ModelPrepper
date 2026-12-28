@@ -448,6 +448,24 @@ Refresh validates the full input before sending queries in filename order. Only 
 - A failed request or invalid page stops further queries and returns a nonzero status. The summary identifies the failure and skipped scans. HTTP 429 can include bounded retry guidance. No automatic retry occurs. A write failure or interruption can leave only some files. An unfinished `scans/` directory carries `.incomplete` and cannot serve as a directory input. Retain the original baseline and retry later in a new directory.
 - The inbox accepts 20,000 observations in a single comparison. If a completed run exceeds that limit, use smaller groups of explicit `--snapshot` inputs.
 
+### Discovery history
+
+To see whether a repository reappeared after a gap, compare 2 to 32 [saved scan directories](#refresh-publisher-scans) offline, oldest first. Include the baseline as run 1 if you want to count observations from that scan.
+
+```text
+modelprepper discovery-history --scan-dir baseline --scan-dir run-02/scans --scan-dir run-03/scans --json
+```
+
+Each directory must contain the same named scans. For each filename, keep the query and page limits identical and advance the UTC retrieval timestamp strictly between runs. The reader rejects inconsistent page or row counts and repositories outside the queried author (compared case-insensitively). The combined limit is 64,000 candidate rows, enough for two full runs of 64 scans each. For longer histories over that limit, split the same filenames into smaller groups across all runs.
+
+The schema-1 report gives `run_count` and `partial_scans`. Each entry in `scans` records `file_name`, one-based `run`, `retrieved_at_utc` and `partial`, ordered by filename then run. The `timelines` array groups sightings by `file_name` and case-preserving normalized `repo_id`, sorted by those keys. Created and modified scans stay separate.
+
+- `first_seen_run` and `last_seen_run` bound the sightings. Each item in `observations` gives `run`, `commit`, `gated` and `private`.
+- `missing_runs` counts runs after the last sighting. `missing_complete_runs` counts only complete scans in that gap. `returns` counts reappearances after one or more missed runs. A repository seen in runs 1 and 3 has one return and no trailing gap at run 3.
+- `commit_changes` and `access_changes` compare consecutive sightings even across gaps. A commit change requires two known commits. An access change means either flag changed.
+
+Even repeated gaps in complete scans cannot establish removal. Check access separately. The command does not contact the publisher, modify the vault or schedule, rank results, verify licenses or approve a transfer. `workspace_bytes` stays null.
+
 ### Discovery inbox
 
 Combine chronological scans from one or more publishers with an initialized catalog. Supply one `--snapshot` per file in the order you want their observations listed, or use `--scan-dir` with the named author files described above. Use `--since` for an inclusive UTC date, or omit it to include every observation.

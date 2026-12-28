@@ -6,7 +6,7 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 
 ## Implemented CLI commands
 
-These tables describe current source builds. The v0.28.0 prerelease supports basic `discover-hub` snapshots. Chronological comparisons, `discovery-refresh`, `discovery-inbox`, `compare-inventories` and `locate-weights` require a newer [source build](../README.md#install-and-build). See [how to track new releases and moved files](../README.md#track-new-releases-and-moved-files).
+These tables describe current source builds. The v0.28.0 prerelease supports basic `discover-hub` snapshots. Chronological comparisons, `discovery-refresh`, `discovery-history`, `discovery-inbox`, `compare-inventories` and `locate-weights` require a newer [source build](../README.md#install-and-build). See [how to track new releases and moved files](../README.md#track-new-releases-and-moved-files).
 
 ### Setup and vault inspection
 
@@ -41,6 +41,7 @@ These tables describe current source builds. The v0.28.0 prerelease supports bas
 | `discover-hub` | Request a [bounded publisher snapshot](contracts.md#bounded-paginated-hugging-face-discovery) (default 20, up to 100 rows per page and five pages) or replay a saved one. [Compare schema-2 snapshots](contracts.md#compare-discovery-snapshots) with `--previous` for the same query, limits and chronological order (`--sort created` or `--sort modified`). | Except with `--from-snapshot` |
 | `compare-inventories` | [Compare two complete inventories or saved resolution reports](contracts.md#compare-pinned-inventories) by path and reported identity. Counts shared weight digests without verifying bytes. | No |
 | `locate-weights` | [Find possible replacement files](contracts.md#locate-weights-across-saved-inventories) across 1 to 64 `--candidate` inventories or saved resolution reports using a `--reference`. Matches reported SHA-256 and size for weights by default or projectors with `--role projector`. No access check or transfer grant. | No |
+| `discovery-history` | [Trace gaps, returns and changes](contracts.md#discovery-history) across 2 to 32 matching sets of saved author scans. Repeat `--scan-dir DIR` oldest first. The combined limit is 64,000 rows. | No |
 | `discovery-inbox` | [Match chronological scans](contracts.md#discovery-inbox) from repeated `--snapshot` or one `--scan-dir` against reviews and recorded copies by repository and commit in an initialized catalog. The 20,000-row limit applies before `--since` filtering. Unknown dates stay visible. | No |
 | `discovery-refresh` | [Preview 1 to 64 saved author scans](contracts.md#refresh-publisher-scans) offline. Repeat them with `--check --output DIR` to save snapshots and comparisons in a new directory. Page caps mark scans partial. A request failure stops the batch. | With `--check` |
 | `scout` | Preview one pinned weight URL or `--replay` a saved report offline. `--check` requests metadata without following the download redirect. | With `--check` |
