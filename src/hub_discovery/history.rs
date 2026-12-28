@@ -1,4 +1,6 @@
 //! Track sightings within a fixed query window. A gap is never a removal verdict.
+pub(crate) mod monitor;
+
 use super::{DiscoveryQuery, batch};
 use crate::{Error, Result};
 use serde::Serialize;

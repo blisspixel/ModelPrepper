@@ -1,6 +1,7 @@
 //! Offline comparison of reported identities. Never read weights or open a vault.
 mod input;
 pub(crate) mod locate;
+pub(crate) mod recovery;
 
 use crate::{
     Error, Inventory, Result,

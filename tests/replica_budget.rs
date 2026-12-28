@@ -1,0 +1,217 @@
+//! Size recorded payloads with no bundle files or mounted model volumes.
+use modelprepper::{Config, config::Volume, vault};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+fn configured() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let mut config = Config::default_for("catalog".into(), "models".into());
+    for label in ["backup", "spare"] {
+        config.volumes.push(Volume {
+            label: label.into(),
+            path: label.into(),
+        });
+    }
+    fs::write(
+        dir.path().join("config.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    dir
+}
+
+fn init(dir: &TempDir) -> Connection {
+    let path = dir.path().join("config.toml");
+    let config = Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    vault::initialize(&vault::locate(&config, &path).unwrap()).unwrap();
+    Connection::open(dir.path().join("catalog/catalog.sqlite3")).unwrap()
+}
+
+fn original(db: &Connection, id: &str, manifest: Value) {
+    db.execute("INSERT INTO custody (plan_id,repo_id,resolved_revision,provenance,volume_label,relative_dir,manifest)
+        VALUES (?1,'example/tiny',?2,?3,'primary','offline',?4)",
+        params![id.repeat(64),id.repeat(40),vault::PROVENANCE_LOCAL_UPSTREAM,manifest.to_string()]).unwrap();
+}
+
+fn run(dir: &TempDir, bytes: Option<u64>, json: bool) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_modelprepper"));
+    cmd.current_dir(dir.path().canonicalize().unwrap())
+        .args(["replica-budget", "--config", "config.toml"])
+        .env("MODELPREPPER_TEXT", "1");
+    if let Some(bytes) = bytes {
+        cmd.arg("--available-bytes").arg(bytes.to_string());
+    }
+    if json {
+        cmd.arg("--json");
+    }
+    cmd.output().unwrap()
+}
+
+fn report(dir: &TempDir, bytes: Option<u64>) -> Value {
+    let output = run(dir, bytes, true);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty());
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["schema_version"], 1);
+    for key in [
+        "network_contact",
+        "vault_mutated",
+        "transfer_authorized",
+        "payloads_verified",
+        "physical_independence_checked",
+    ] {
+        assert_eq!(result[key], false);
+    }
+    assert_eq!(result.get("workspace_bytes"), Some(&Value::Null));
+    result
+}
+
+fn reject(dir: &TempDir, code: &str) {
+    let output = run(dir, None, true);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], code, "{error}");
+}
+
+#[test]
+fn counts_first_copies_separately_from_copy_health_without_mounts() {
+    let dir = configured();
+    let db = init(&dir);
+    for id in ["d", "b", "a", "c"] {
+        original(&db, id, json!([{"size_bytes":7},{"size_bytes":5}]));
+    }
+    db.execute(
+        "INSERT INTO protected_plans (plan_id,reason) VALUES (?1,'private reason')",
+        ["a".repeat(64)],
+    )
+    .unwrap();
+    for (id, volume) in [("b", "backup"), ("b", "spare"), ("c", "spare")] {
+        db.execute("INSERT INTO replicas SELECT plan_id,?2,relative_dir,manifest FROM custody WHERE plan_id=?1",
+            params![id.repeat(64),volume]).unwrap();
+    }
+    for (id, kind, volume, status) in [
+        ("a", "custody", "primary", "verified"),
+        ("a", "replica", "spare", "verified"), // stale, absent replica
+        ("b", "replica", "backup", "verified"),
+        ("c", "replica", "backup", "verified"), // wrong volume
+        ("c", "replica", "spare", "damaged"),
+        ("d", "custody", "primary", "damaged"),
+    ] {
+        db.execute("INSERT INTO verification_history (copy_kind,plan_id,volume_label,last_verified_at,status)
+          VALUES (?1,?2,?3,1,?4)",params![kind,id.repeat(64),volume,status]).unwrap();
+    }
+    drop(db);
+    for volume in ["models", "backup", "spare"] {
+        fs::rename(
+            dir.path().join(volume),
+            dir.path().join(format!("{volume}-away")),
+        )
+        .unwrap();
+    }
+    let path = dir.path().join("catalog/catalog.sqlite3");
+    let before = fs::read(&path).unwrap();
+    let result = report(&dir, Some(24));
+    assert_eq!(result["recorded_originals"], 4);
+    assert_eq!(result["originals_without_backup"], 2);
+    assert_eq!(result["originals_without_verified_replica"], 3);
+    assert_eq!(result["unmeasured_originals"], 0);
+    assert_eq!(result["required_payload_bytes"], 24);
+    assert_eq!(result["known_payload_bytes"], 24);
+    assert_eq!(result["fits_payload"], true);
+    assert_eq!(result["shortfall_bytes"], 0);
+    let entries = &result["entries"];
+    assert_eq!(entries[0]["plan_id"], "a".repeat(64));
+    assert_eq!(entries[0]["protected"], true);
+    assert_eq!(entries[0]["needs_first_replica"], true);
+    assert_eq!(entries[0]["original_status"], "verified");
+    assert_eq!(entries[1]["verified_replicas"], 1);
+    assert_eq!(entries[1]["unverified_replicas"], 1);
+    assert_eq!(entries[2]["damaged_replicas"], 1);
+    assert_eq!(entries[2]["needs_first_replica"], false);
+    assert_eq!(entries[2]["verified_replicas"], 0);
+    assert_eq!(entries[3]["original_status"], "damaged");
+    assert!(!result.to_string().contains("private reason"));
+    let short = report(&dir, Some(23));
+    assert_eq!(short["fits_payload"], false);
+    assert_eq!(short["shortfall_bytes"], 1);
+    let text = run(&dir, Some(10), false);
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("short") && text.contains("protected") && text.contains("damaged"));
+    assert_eq!(before, fs::read(path).unwrap());
+    assert!(!dir.path().join("models").exists());
+}
+
+#[test]
+fn missing_sizes_never_create_a_false_fit() {
+    let dir = configured();
+    let db = init(&dir);
+    original(&db, "a", json!([{"size_bytes":20}]));
+    original(&db, "b", json!([]));
+    original(&db, "c", json!([{"size_bytes":2},{}]));
+    original(&db, "d", json!([{"size_bytes":u64::MAX},{"size_bytes":1}]));
+    original(&db, "e", json!([[2]]));
+    drop(db);
+    let result = report(&dir, Some(100));
+    assert_eq!(result["known_payload_bytes"], 20);
+    assert_eq!(result["unmeasured_originals"], 4);
+    for key in ["required_payload_bytes", "fits_payload", "shortfall_bytes"] {
+        assert_eq!(result.get(key), Some(&Value::Null));
+    }
+    let text = run(&dir, Some(100), false);
+    assert!(
+        String::from_utf8(text.stdout)
+            .unwrap()
+            .contains("fit unknown")
+    );
+}
+
+#[test]
+fn empty_vault_and_zero_length_file_are_measurable_without_assuming_a_budget() {
+    let dir = configured();
+    let db = init(&dir);
+    let result = report(&dir, None);
+    assert_eq!(result["entries"], json!([]));
+    assert_eq!(result["required_payload_bytes"], 0);
+    assert_eq!(result.get("fits_payload"), Some(&Value::Null));
+    original(&db, "a", json!([{"size_bytes":0}]));
+    drop(db);
+    assert_eq!(report(&dir, Some(0))["fits_payload"], true);
+}
+
+#[test]
+fn refuses_overflow_and_impossible_replica_placement() {
+    let dir = configured();
+    let db = init(&dir);
+    original(&db, "a", json!([{"size_bytes":u64::MAX}]));
+    original(&db, "b", json!([{"size_bytes":1}]));
+    reject(&dir, "size_overflow");
+    db.execute(
+        "INSERT INTO replicas SELECT plan_id,volume_label,relative_dir,manifest FROM custody",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    reject(&dir, "invalid_catalog");
+}
+
+#[test]
+fn inspection_never_initializes_or_upgrades_a_catalog() {
+    let dir = configured();
+    reject(&dir, "vault_not_initialized");
+    assert!(!dir.path().join("catalog").exists());
+    let db = init(&dir);
+    db.pragma_update(None, "user_version", 11).unwrap();
+    reject(&dir, "catalog_upgrade_required");
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        11
+    );
+}

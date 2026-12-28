@@ -466,6 +466,27 @@ The schema-1 report gives `run_count` and `partial_scans`. Each entry in `scans`
 
 Even repeated gaps in complete scans cannot establish removal. Check access separately. The command does not contact the publisher, modify the vault or schedule, rank results, verify licenses or approve a transfer. `workspace_bytes` stays null.
 
+### Discovery monitor
+
+Use this offline check after a successful [refresh](#refresh-publisher-scans). Supply the same ordered directories as [discovery history](#discovery-history), with the same input limits. The command reads no vault, starts no timer and contacts no publisher.
+
+```text
+modelprepper discovery-monitor --scan-dir baseline --scan-dir run-02/scans --scan-dir run-03/scans --fail-on-change --json
+```
+
+The monitor combines created and modified windows by case-preserving repository ID. For each author, every scan in one run must precede every scan in the next run. Overlapping windows could reverse the apparent direction of a change. Each affected repository gets one event, sorted by ID. Moving between windows alone creates no event. A run number is one-based. Each event carries the latest observations in `current`, the last earlier sightings in `previous`, their `previous_seen_run` (null if none), and one or more reasons.
+
+| Reason | Interpretation |
+| --- | --- |
+| `first_seen` | Present in the latest run and absent from all earlier supplied runs. The repository could be older than the scans. |
+| `returned` | Present again after at least one missed run. Supply three or more runs to distinguish a return from a first sighting. |
+| `gap` | Present in the preceding run but absent across all latest windows. A continuing gap does not trigger another event. Check pinned access separately. |
+| `commit_changed` | The last two runs each report one consistent, known commit and the commits differ. |
+| `access_changed` | The last two runs each agree internally about gated and private flags and at least one flag differs between runs. |
+| `conflicting_observations` | Latest windows disagree on known commits or access flags. The monitor chooses no winner. A missing commit blocks commit comparison without suppressing an access change. |
+
+By default a valid report exits successfully. With `--fail-on-change`, any event produces a nonzero status. With `--fail-on-partial`, a partial scan in the latest run produces a nonzero status. Combine both to check either condition. In both cases the schema-1 report remains on stdout. Check `event_count`, `latest_partial_scans` and `latest_partial_files` before raising an alert. Invalid inputs produce an error without a report. Even complete scans cannot establish removal, approve a transfer or verify custody.
+
 ### Discovery inbox
 
 Combine chronological scans from one or more publishers with an initialized catalog. Supply one `--snapshot` per file in the order you want their observations listed, or use `--scan-dir` with the named author files described above. Use `--since` for an inclusive UTC date, or omit it to include every observation.

@@ -24,7 +24,7 @@ The active SQLite catalog lives on a local filesystem of the single writer host.
 
 Do not place the active WAL database on a mounted network share. [SQLite documents this limitation](https://www.sqlite.org/wal.html). Use its [backup API](https://www.sqlite.org/backup.html) for consistent database backups rather than copying only a live database file.
 
-Implemented on-disk layout (current prototype, catalog schema 9):
+Implemented on-disk layout (current prototype, catalog schema 12):
 
 ```text
 catalog/
@@ -73,6 +73,8 @@ Lifecycle is writable, read-only, or retired. Availability is mounted or offline
 
 The default destination is user-selected. Each complete revision resides on one volume. A replica also resides on one volume and must be self-contained.
 
+Use [replica-budget](replica-budget.md) to estimate the payload of first copies. Confirm the destination uses independent storage before relying on it for recovery. A second virtual disk can share the same underlying physical disk.
+
 A missing path never falls back to a plain directory on the system disk. Match volume.json and reject identity mismatch. Reattaching a disk under a new letter binds by volume UUID through an explicit mount/adopt operation.
 
 ## Space accounting
@@ -102,7 +104,7 @@ Use transactional reservations to prevent overcommitting final capacity. Reconci
 
 The current implemented ledger (`period_charges`) bounds admitted payload bytes once per plan per UTC week touched (reserving only remaining uncommitted checkpoint bytes when a plan retries in a later UTC week); actual wire/response body bytes, retries, and metadata fetches are not yet charged by that ledger. Because the window is a Monday-anchored UTC calendar week, two plans started across the Sunday 23:59:59 / Monday 00:00:00 UTC boundary can each admit up to the weekly ceiling (`2C` across a seven-day span). The scheduled systemd and Task Scheduler timers also cap one run at 12 hours, so a single all-or-nothing file must finish within that window to commit a checkpoint.
 
-Before opening an older catalog, run `modelprepper catalog-backup --config <file> --output <new-file>` with the previous version. Opening the catalog upgrades it to schema 9. Older binaries refuse that schema. To [restore the snapshot](headless-linux.md#recover-before-depending-on-the-archive), include an empty `writer.lock` alongside `catalog.sqlite3` in a fresh private directory. Existing charges survive the upgrade. Earlier reads cannot be reconstructed.
+Before opening an older catalog, run `modelprepper catalog-backup --config <file> --output <new-file>` with the previous version. A current writable open upgrades supported older catalogs to schema 12. Binaries before v0.23.0 cannot open the upgraded catalog. To [restore the snapshot](headless-linux.md#recover-before-depending-on-the-archive), include an empty `writer.lock` alongside `catalog.sqlite3` in a fresh private directory. Existing charges survive the upgrade. Earlier reads cannot be reconstructed.
 
 `status` shows how much payload the application has read since measurement began in this catalog. The JSON fields are `payload_reads.body_bytes` and `payload_reads.unfinished_attempts`. The catalog groups observations by plan and the UTC week when the run started. Each staging attempt increments a durable pending counter before the request. On return, even on error, one update adds the bytes read and decrements the counter. A crash can leave an unfinished attempt. The total then excludes its unknown bytes, even after a successful retry. An active transfer can also appear unfinished.
 

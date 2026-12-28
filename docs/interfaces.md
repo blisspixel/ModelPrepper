@@ -6,7 +6,7 @@ Progress lines go to stderr when stderr is a terminal so stdout stays parseable 
 
 ## Implemented CLI commands
 
-These tables describe current source builds. The v0.28.0 prerelease supports basic `discover-hub` snapshots. Chronological comparisons, `discovery-refresh`, `discovery-history`, `discovery-inbox`, `compare-inventories` and `locate-weights` require a newer [source build](../README.md#install-and-build). See [how to track new releases and moved files](../README.md#track-new-releases-and-moved-files).
+These tables describe current source builds. The v0.28.0 prerelease supports basic `discover-hub` snapshots. Chronological comparisons, `discovery-refresh`, `discovery-history`, `discovery-monitor`, `discovery-inbox`, `compare-inventories`, `locate-weights`, `recovery-candidates` and `replica-budget` require a newer [source build](../README.md#install-and-build). See [how to track new releases and moved files](../README.md#track-new-releases-and-moved-files).
 
 ### Setup and vault inspection
 
@@ -41,7 +41,9 @@ These tables describe current source builds. The v0.28.0 prerelease supports bas
 | `discover-hub` | Request a [bounded publisher snapshot](contracts.md#bounded-paginated-hugging-face-discovery) (default 20, up to 100 rows per page and five pages) or replay a saved one. [Compare schema-2 snapshots](contracts.md#compare-discovery-snapshots) with `--previous` for the same query, limits and chronological order (`--sort created` or `--sort modified`). | Except with `--from-snapshot` |
 | `compare-inventories` | [Compare two complete inventories or saved resolution reports](contracts.md#compare-pinned-inventories) by path and reported identity. Counts shared weight digests without verifying bytes. | No |
 | `locate-weights` | [Find possible replacement files](contracts.md#locate-weights-across-saved-inventories) across 1 to 64 `--candidate` inventories or saved resolution reports using a `--reference`. Matches reported SHA-256 and size for weights by default or projectors with `--role projector`. No access check or transfer grant. | No |
+| `recovery-candidates` | [Compare multiple references and candidate pins](recovery-candidates.md) for matching weight and projector metadata. | No |
 | `discovery-history` | [Trace gaps, returns and changes](contracts.md#discovery-history) across 2 to 32 matching sets of saved author scans. Repeat `--scan-dir DIR` oldest first. The combined limit is 64,000 rows. | No |
+| `discovery-monitor` | [Report the latest changes](contracts.md#discovery-monitor) across saved scan directories. Use `--fail-on-change` or `--fail-on-partial` for a nonzero exit with a valid report. | No |
 | `discovery-inbox` | [Match chronological scans](contracts.md#discovery-inbox) from repeated `--snapshot` or one `--scan-dir` against reviews and recorded copies by repository and commit in an initialized catalog. The 20,000-row limit applies before `--since` filtering. Unknown dates stay visible. | No |
 | `discovery-refresh` | [Preview 1 to 64 saved author scans](contracts.md#refresh-publisher-scans) offline. Repeat them with `--check --output DIR` to save snapshots and comparisons in a new directory. Page caps mark scans partial. A request failure stops the batch. | With `--check` |
 | `scout` | Preview one pinned weight URL or `--replay` a saved report offline. `--check` requests metadata without following the download redirect. | With `--check` |
@@ -69,6 +71,7 @@ These tables describe current source builds. The v0.28.0 prerelease supports bas
 | `verify-bagit` | Offline RFC 8493 BagIt v1.0 verifier checking tag manifests, payload manifests, symlinks, stray files, and `Payload-Oxum`. | No |
 | `import-bagit` | Verify an RFC 8493 BagIt v1.0 directory offline and import it strictly as `local-baseline`. | No |
 | `vault-diff` | Read-only offline comparison of two saved status snapshots by plan, repo, revision, and provenance. | No |
+| `replica-budget` | [Estimate the payload](replica-budget.md) for originals without a recorded replica. Supply `--available-bytes` to check usable capacity. | No |
 | `replica` | Copy and rehash one verified custody revision onto another mounted vault disk. | No |
 | `rebuild` | Reconstruct custody and replica rows offline from `modelprepper-bundle.json` manifests into a missing catalog. | No |
 | `import` | Copy an unverified local folder as `local-baseline` without upstream provenance claims. | No |

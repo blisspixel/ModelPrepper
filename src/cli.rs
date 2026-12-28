@@ -214,6 +214,15 @@ pub enum SetupCommand {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
     },
+    /// Estimate payload space for originals without a recorded replica, offline.
+    ReplicaBudget {
+        /// Vault configuration file.
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Usable payload capacity after setting aside reserve and overhead.
+        #[arg(long)]
+        available_bytes: Option<u64>,
+    },
     /// Summarize offline capability stacks and dependency gaps across preserved models.
     Cluster {
         /// Vault configuration file.
@@ -373,6 +382,18 @@ pub enum ReviewCommand {
         #[arg(long = "scan-dir", required = true)]
         directories: Vec<PathBuf>,
     },
+    /// Report latest publisher changes across saved scan windows offline.
+    DiscoveryMonitor {
+        /// Named scan directories, oldest first. Repeat 2 to 32 times.
+        #[arg(long = "scan-dir", required = true)]
+        directories: Vec<PathBuf>,
+        /// Return a nonzero status when events are present.
+        #[arg(long)]
+        fail_on_change: bool,
+        /// Return a nonzero status when the latest run contains partial scans.
+        #[arg(long)]
+        fail_on_partial: bool,
+    },
     /// Match chronological publisher scans to recorded reviews and custody offline.
     DiscoveryInbox {
         /// Initialized vault configuration to inspect.
@@ -400,6 +421,15 @@ pub enum ReviewCommand {
         /// Later inventory or alternative variant.
         #[arg(long)]
         current: PathBuf,
+    },
+    /// Compare weight and projector coverage across multiple pinned inventories offline.
+    RecoveryCandidates {
+        /// Complete inventory or saved resolve report. Repeat up to 64 times.
+        #[arg(long = "reference", required = true)]
+        references: Vec<PathBuf>,
+        /// Possible replacement inventory or resolve report. Repeat up to 64 times.
+        #[arg(long = "candidate", required = true)]
+        candidates: Vec<PathBuf>,
     },
     /// Locate matching weight or projector hashes across saved inventories offline.
     LocateWeights {
@@ -1526,6 +1556,17 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             let report = history::build(&directories)?;
             show(&view, &report, true, history::render)
         }
+        ReviewCommand::DiscoveryMonitor {
+            directories,
+            fail_on_change,
+            fail_on_partial,
+        } => {
+            use crate::hub_discovery::history::monitor;
+            let report = monitor::build(&directories)?;
+            let ok = !(fail_on_change && report.event_count > 0
+                || fail_on_partial && report.latest_partial_scans > 0);
+            show(&view, &report, ok, monitor::render)
+        }
         ReviewCommand::DiscoveryInbox {
             config,
             snapshots,
@@ -1545,6 +1586,14 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
         ReviewCommand::CompareInventories { previous, current } => {
             let report = crate::inventory_diff::compare(&previous, &current)?;
             show(&view, &report, true, crate::inventory_diff::render)
+        }
+        ReviewCommand::RecoveryCandidates {
+            references,
+            candidates,
+        } => {
+            use crate::inventory_diff::recovery;
+            let report = recovery::build(&references, &candidates)?;
+            show(&view, &report, true, recovery::render)
         }
         ReviewCommand::LocateWeights {
             reference,
@@ -1779,6 +1828,14 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
             show(&view, &report, true, |r| {
                 crate::present::render_brief(r, view.color, view.columns)
             })
+        }
+        SetupCommand::ReplicaBudget {
+            config,
+            available_bytes,
+        } => {
+            use crate::vault::replica_budget;
+            let report = replica_budget::build(&located_config(&config)?, available_bytes)?;
+            show(&view, &report, true, replica_budget::render)
         }
         SetupCommand::Cluster { config } => {
             let report = crate::vault::cluster(&located_config(&config)?)?;

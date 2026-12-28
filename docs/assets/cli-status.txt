@@ -1,11 +1,11 @@
-ready  vault 2be7f6e1
+ready  vault 768a6b27
   catalog  0 originals, 0 backups, 0 without a backup
   quota  primary  0 B of 1 GB
   checks  daily configured, 0 watched, timer not checked
   downloads  any time
   source alerts  0 open
   network route  direct
-  primary  mounted  tmpfs  31.5 GB (29.3 GiB) free
-  path  /tmp/modelprepper-demo-e5VEPN/vault/models
+  primary  mounted  tmpfs  31.5 GB (29.4 GiB) free
+  path  /tmp/modelprepper-demo-9791jP/vault/models
   preserved  none yet
 next: modelprepper add <org/model>
