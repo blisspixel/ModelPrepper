@@ -111,6 +111,28 @@ The fixture uses tiny synthetic bytes, fresh temporary bind mounts, no network, 
 
 For an operator command, bind the local catalog/stage filesystem at a fixed container path such as `/state`, and the identified data filesystem at a fixed path such as `/data`. Supply an explicit `--user <uid>:<gid>`, `--read-only`, `--cap-drop=ALL` and `--security-opt=no-new-privileges`. Use `--mount type=bind` with pre-existing source directories; do not create a missing disk path as a container side effect. Mount completed intake read-only and expose published copies read-only to consumers. Preserve container paths across restarts because the catalog binds configured absolute paths. Keep state off the image layer. Unsupported overlay or Desktop-shared filesystems remain refused. Container packaging does not broaden the filesystem policy. The host's mount UUID and non-writable bare mountpoint checks still apply before launch. Do not mount the Docker socket or make the container privileged.
 
+## Review new publisher activity
+
+These commands require a source build newer than the v0.28.0 preview. Start with a private directory of [named author scans](contracts.md#refresh-publisher-scans) and keep the previous observations. Choose a new destination for each pass. Replace the paths in this example with your own.
+
+```text
+modelprepper discovery-refresh --baseline scans/week-01 --monitor
+modelprepper discovery-refresh --baseline scans/week-01 --monitor --config config.toml --check --output scans/week-02 --fail-on-change --json
+modelprepper discovery-monitor --scan-dir scans/week-01 --scan-dir scans/week-02/scans --json
+modelprepper discovery-inbox --config config.toml --scan-dir scans/week-02/scans --pipeline-tag text-generation --untagged --unrecorded --json
+```
+
+Only the second command contacts the publisher. Check its [completion and alert fields](contracts.md#monitor-a-refresh-in-one-pass) before running the two offline commands. Keep the dated scans, complete resolution reports and access observations together. The monitor can be replayed even when the vault is unavailable.
+
+| Event | What to do |
+| --- | --- |
+| First sighting or return | Check for a usable commit, a previous review and the intended file selection. A task label alone cannot establish suitability. |
+| Changed commit | Compare [pinned inventories](contracts.md#compare-pinned-inventories) before budgeting another copy. An edit to a model card can leave all weight identities unchanged and still warrant a terms review. |
+| Gap or access change | Check the earlier pin independently. A page cap can hide a repository. For a moved file, [check recovery evidence](recovery-evidence.md) against the exact replacement path. |
+| Conflicting observations | Keep both observations. Inspect the disagreement before using either commit. |
+
+This workflow installs no service, edits no watch and grants no download permission. A filtered inbox can omit an already reviewed pin, including a rejected one. Remove the filters to inspect the full catalog comparison.
+
 ## Budget the copy on both sides of the VM
 
 Record free bytes on the system, data and backup filesystems before intake, at peak staging, after publication, and after any separately authorized cleanup. Use the host storage administrator's measurement of backing-pool free capacity, thin provisioning and snapshot growth alongside the guest's `df`. Two guest disks sharing a physical HDD share its failure domain.

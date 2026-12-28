@@ -52,6 +52,8 @@ Review a source:
                        and custody offline
   compare-inventories  Compare two complete pinned inventories or saved resolve
                        reports offline
+  recovery-evidence    Check candidate weight and projector identities against
+                       saved access reports offline
   recovery-candidates  Compare weight and projector coverage across multiple
                        pinned inventories offline
   locate-weights       Locate matching weight or projector hashes across saved

@@ -1,6 +1,6 @@
 //! Freeze author queries before opening a connection. No saved URL is a target.
 use super::{
-    DiscoverySnapshot, DiscoverySort, batch, compare_snapshots, save_json, save_snapshot,
+    DiscoverySnapshot, DiscoverySort, batch, compare_snapshots, history, save_json, save_snapshot,
     scan_with_policy,
 };
 use crate::{Error, Result, http::Http};
@@ -22,7 +22,9 @@ pub(crate) struct Report {
     scan_count: usize,
     max_pages_total: u32,
     scans: Vec<Scan>,
-    partial_scans: usize,
+    pub(crate) partial_scans: usize,
+    monitor_enabled: bool,
+    pub(crate) monitor_event_count: Option<usize>,
     observed_rows: usize,
     inbox_row_limit: usize,
     network_contact: bool,
@@ -112,6 +114,8 @@ pub(crate) fn prepare(directory: &Path, output: Option<&Path>) -> Result<Plan> {
             max_pages_total: scans.iter().map(|s| s.max_pages).sum(),
             scans,
             partial_scans: 0,
+            monitor_enabled: false,
+            monitor_event_count: None,
             observed_rows: 0,
             inbox_row_limit: super::inbox::MAX_ROWS,
             network_contact: false,
@@ -129,6 +133,17 @@ pub(crate) fn prepare(directory: &Path, output: Option<&Path>) -> Result<Plan> {
 }
 
 impl Plan {
+    pub(crate) fn with_monitor(mut self, enabled: bool) -> Result<Self> {
+        if enabled {
+            // Reject incompatible evidence before opening a publisher connection.
+            for scan in &self.previous {
+                history::validate_scan(scan)?;
+            }
+        }
+        self.report.monitor_enabled = enabled;
+        Ok(self)
+    }
+
     pub(crate) fn preview(self) -> Report {
         self.report
     }
@@ -142,6 +157,7 @@ impl Plan {
 
     fn execute(self, output: &Path, http: &Http, origin: &Url, route: &str) -> Result<Report> {
         let mut report = self.report;
+        let mut history = report.monitor_enabled.then(|| history::Report::new(2));
         let scans = output.join("scans");
         let changes = output.join("changes");
         batch::create_output(output)?;
@@ -196,6 +212,17 @@ impl Plan {
                 unchanged: diff.unchanged,
                 not_observed: diff.not_observed,
             });
+            if let Some(history) = &mut history {
+                // Consume the exact pair used for the diff. Never reopen a mutable baseline.
+                history.add_series(&item.file_name, [Ok(old), Ok(current)].into_iter())?;
+            }
+        }
+        if report.ok
+            && let Some(history) = history
+        {
+            let monitor = history::monitor::from_history(history)?;
+            save_json(&output.join("monitor.json"), &monitor)?;
+            report.monitor_event_count = Some(monitor.event_count);
         }
         if report.ok && report.observed_rows > report.inbox_row_limit {
             report.guidance = "The run exceeds the inbox row limit. Inspect smaller groups with repeated --snapshot arguments. Retain previous scans.";
@@ -236,6 +263,13 @@ pub(crate) fn render(report: &Report) -> String {
             row.push_str(&format!("  retry after {delay}s"));
         }
         lines.push(row);
+    }
+    if report.monitor_enabled {
+        lines.push(match report.monitor_event_count {
+            Some(count) => format!("Monitor  {count} events in monitor.json"),
+            None if report.ok => "Monitor  compare both runs after a successful refresh".into(),
+            None => "Monitor  incomplete refresh, no comparison saved".into(),
+        });
     }
     lines.push(report.guidance.into());
     lines.join("\n")

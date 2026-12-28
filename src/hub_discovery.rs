@@ -612,6 +612,7 @@ fn load(path: &Path, for_inbox: bool) -> Result<DiscoverySnapshot> {
         cand.pipeline_tag = cand
             .pipeline_tag
             .as_deref()
+            .filter(|tag| !for_inbox || inbox::valid_tag(tag))
             .map(|s| sanitize_short(s, 64))
             .filter(|s| !s.is_empty());
         cand.last_modified = cand
@@ -705,6 +706,7 @@ fn parse_page(bytes: &[u8], ordered: bool) -> Result<Vec<DiscoveryCandidate>> {
         let pipeline_tag = obj
             .get("pipeline_tag")
             .and_then(serde_json::Value::as_str)
+            .filter(|tag| !ordered || inbox::valid_tag(tag))
             .map(|s| sanitize_short(s, 64))
             .filter(|s| !s.is_empty());
         let downloads = obj.get("downloads").and_then(serde_json::Value::as_u64);

@@ -448,6 +448,21 @@ Refresh validates the full input before sending queries in filename order. Only 
 - A failed request or invalid page stops further queries and returns a nonzero status. The summary identifies the failure and skipped scans. HTTP 429 can include bounded retry guidance. No automatic retry occurs. A write failure or interruption can leave only some files. An unfinished `scans/` directory carries `.incomplete` and cannot serve as a directory input. Retain the original baseline and retry later in a new directory.
 - The inbox accepts 20,000 observations in a single comparison. If a completed run exceeds that limit, use smaller groups of explicit `--snapshot` inputs.
 
+### Monitor a refresh in one pass
+
+Preview with `--monitor` to check that a saved baseline supports monitoring. Use a fresh destination for each live run.
+
+```text
+modelprepper discovery-refresh --baseline baseline --monitor
+modelprepper discovery-refresh --baseline baseline --monitor --check --output run-02 --fail-on-change --json
+```
+
+An enabled monitor compares the frozen baseline with the newly fetched observations in memory. It makes no additional publisher requests. A completed run writes `monitor.json` beside `refresh.json` before removing the incomplete marker. The monitor uses the same rules as [discovery-monitor](#discovery-monitor) with two directories. Use three or more directories offline to recognize returns. The monitor's own `network_contact` is false because it only combines observations. The refresh records its publisher contact separately.
+
+The refresh report gives `monitor_enabled` and `monitor_event_count`. The count is null in previews, when disabled or when the comparison did not finish. Zero means a completed comparison found no events. A monitored run rejects invalid author or page evidence, or scans for the same author without a strict time gap between runs.
+
+Both `--fail-on-change` and `--fail-on-partial` require `--monitor --check`. The first alerts on any event. The second alerts when a new scan is partial. Either flag can make a successful refresh exit nonzero with `ok: false` on stdout. The saved `refresh.json` records whether collection completed independently of these alert options. Confirm that file has `ok: true`, the event count is present and `scans/.incomplete` is absent before using a monitored run. A nonzero exit alone cannot distinguish a change from a failed request. Keep previous evidence and investigate gaps before replacing a baseline.
+
 ### Discovery history
 
 To see whether a repository reappeared after a gap, compare 2 to 32 [saved scan directories](#refresh-publisher-scans) offline, oldest first. Include the baseline as run 1 if you want to count observations from that scan.
@@ -493,11 +508,16 @@ Combine chronological scans from one or more publishers with an initialized cata
 
 ```text
 modelprepper discovery-inbox --config config.toml --snapshot created.json --snapshot modified.json --since 2026-12-20 --json
+modelprepper discovery-inbox --config config.toml --scan-dir run-02/scans --pipeline-tag text-generation --pipeline-tag image-text-to-text --untagged --unrecorded --json
 ```
 
 The inbox reads saved schema-2 snapshots with the exact host `huggingface.co`. It groups by normalized repository name and full commit. An unknown revision stays separate and cannot match a plan. A repository seen at two commits gets two entries. Rows are sorted by repository and commit. Each observation refers to its one-based input in `sources`. Inspect `partial_snapshots`, `multiple_commits` and `access_flags_disagree` before treating a scan as representative. No observation proves access or removal.
 
 The date filter drops a row only if both creation and modification are known to precede the cutoff. Missing or invalid dates remain visible as null. Filtering uses the reported publisher dates, independent of retrieval time. `observed_rows` counts all input rows before filtering or grouping.
+
+Use up to 16 `--pipeline-tag` values to select exact, case-sensitive publisher task labels. Tags are 1 to 64 ASCII letters, digits, dots, underscores or hyphens and must start with a letter or digit. Missing or malformed labels appear as null. Use `--untagged` alone for those observations or combine it with tags to include either. With no task filter, all tasks remain visible. A task label is a publisher claim and cannot establish runtime support.
+
+Task filters operate on grouped entries. If one observation matches, the inbox retains all observations of that pin that passed the date filter, including conflicting access flags. Add `--unrecorded` to exclude any exact name and commit already in a review or recorded original, even a declined or stale review. Unknown commits remain unmatched. The report echoes `filters`, counts date exclusions in `filtered_rows` and counts grouped exclusions in `excluded_entries`. Review and custody totals describe the retained entries.
 
 For each matching name and revision string, `matches` lists distinct plan IDs. A review shows its decision, policy freshness, recorded blocker count (including advisories), profile when known, explicit selection and payload summary. A review may be rejected or stale. A matching commit can have several file selections, and its presence does not establish that a particular variant is preserved.
 
