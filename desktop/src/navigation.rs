@@ -64,7 +64,13 @@ impl Desktop {
             ui.add_space(3.);
         }
         if editable {
-            for &(dest, label) in items {
+            // Avoid a third tab spilling past the window with wider system
+            // fonts. Keep the six destinations in three keyboard-ordered rows.
+            let paired = !wide && ui.available_width() < 460.;
+            for (index, &(dest, label)) in items.iter().enumerate() {
+                if paired && index > 0 && index.is_multiple_of(2) {
+                    ui.end_row();
+                }
                 let active = dest == selected;
                 if dest == Switch && wide {
                     ui.add_space(14.);

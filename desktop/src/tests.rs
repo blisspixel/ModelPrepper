@@ -1204,9 +1204,19 @@ fn tab_in_viewport(
                 repaint.textures_delta.clear();
             }
             if let Some(resp) = ctx.read_response(focused) {
+                let label = output
+                    .platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .and_then(|tree| {
+                        tree.nodes
+                            .iter()
+                            .find(|(id, _)| id.0 == focused.value())
+                            .and_then(|(_, node)| node.label())
+                    });
                 assert!(
                     screen.contains_rect(resp.rect),
-                    "focused control {:?} outside {screen:?} at scale {} before {target_label}",
+                    "focused control {label:?} {:?} outside {screen:?} at scale {} before {target_label}",
                     resp.rect,
                     ctx.pixels_per_point()
                 );
