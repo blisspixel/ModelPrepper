@@ -696,6 +696,54 @@ fn a_plain_release_keeps_its_inventory_evidence_and_plan_identity() {
 }
 
 #[test]
+fn legal_text_is_preserved_without_granting_a_license() {
+    for path in [
+        "LEGAL.md",
+        "TERMS",
+        "terms_of_use.txt",
+        "Terms-of-Use.md",
+        "terms_of_service",
+        "Terms-of-Service.txt",
+        "acceptable_use.md",
+        "ACCEPTABLE-USE",
+    ] {
+        assert_eq!(classify(path), Role::Policy, "{path}");
+    }
+    for path in [
+        "docs/LEGAL.md",
+        "LEGALLY.md",
+        "myterms.txt",
+        "terms.md.py",
+        "TERMS.pdf",
+        "privacy.md",
+    ] {
+        assert_eq!(classify(path), Role::Other, "{path}");
+    }
+    let (mut meta, config) = document();
+    let files = meta["siblings"].as_array_mut().unwrap();
+    files.retain(|f| f["rfilename"] != "LICENSE");
+    // Even a byte-for-byte license template is only terms evidence here.
+    files.push(sibling("LEGAL.md", licenses::MIT.as_bytes()));
+    let resolved = inspect(&meta, vec![licenses::MIT.as_bytes().to_vec(), config]).unwrap();
+    assert_ne!(resolved.inventory.license.status, EvidenceStatus::Matched);
+    assert!(resolved.inventory.license.paths.is_empty());
+    let captured = resolved
+        .evidence
+        .iter()
+        .find(|e| e.path == "LEGAL.md")
+        .unwrap();
+    assert_eq!(captured.sha256, digest(licenses::MIT.as_bytes()));
+    let policy = crate::Config::default_for("catalog".into(), "models".into());
+    let preview = crate::build_plan(&policy, &resolved.inventory, u64::MAX).unwrap();
+    assert!(
+        preview
+            .selected_files
+            .iter()
+            .any(|f| f.path == "LEGAL.md" && f.role == Role::Policy && f.required)
+    );
+}
+
+#[test]
 fn publisher_terms_are_selected_and_captured_without_changing_the_verdict() {
     for (path, role) in [
         ("USAGE_POLICY", Role::Policy),
