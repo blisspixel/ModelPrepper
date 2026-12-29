@@ -138,3 +138,15 @@ This is an engineering recommendation based on documented fit, not a reliability
 Discovery entries can appear before a transfer adapter exists, but must say unsupported_source or unsupported_layout. Rankings remain the separate evidence pipeline in [archival policies](archive-policy.md); provider popularity cannot authorize a transfer.
 
 Each adapter must prove stable identity, complete pagination, exact hash semantics, captured rights, bounded transfer/workspace, interruption recovery, credential isolation, portable paths, and independent restoration. Keep implementation compiled and reviewable rather than executing arbitrary source plugins. See [architecture](architecture.md) and [roadmap](roadmap.md).
+
+## Decide what earns a local copy
+
+Start with a task you cannot yet do offline. A smaller model that fills that gap may be more useful than another conversion of a model you already have.
+
+1. Check a publisher announcement and its pinned repository. Compare chronological [Hub snapshots](contracts.md#bounded-paginated-hugging-face-discovery) with both creation and modification dates. A new conversion, an updated card and changed weights are different reasons to review a listing.
+2. Look for independent task evidence. Try the [MTEB leaderboard](https://huggingface.co/spaces/mteb/leaderboard) for retrieval, the [Open ASR leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard) for speech recognition or [Artificial Analysis](https://artificialanalysis.ai/leaderboards/models) for general comparisons. Match languages and tasks. A score for the original model does not qualify a quantized copy.
+3. Check runtime availability in the [Ollama library](https://ollama.com/library) or [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases). Record a compatible build, format, template and required companions. Look for a second route to the same bytes and compare digests before treating it as a fallback.
+4. Read saved release feeds alongside independent reporting. For example, save the [Ollama Atom feed](https://github.com/ollama/ollama/releases.atom) and [LLM reporting feed](https://simonwillison.net/tags/llms.atom) as local files. Run `modelprepper news-check --feed ollama.xml --feed llms.xml --stale-days 14 --json`. A feed with update times alone can have unknown publication dates. Check its original release page.
+5. Before each refresh, run `modelprepper discovery-refresh --baseline baseline --fail-on-empty`. Check spelling, capitalization and scan bounds. Compare a new run with the last good one. Investigate empty and partial windows separately. Neither is proof of a takedown.
+
+Repeat weekly or when a runtime adds support for a task you need. These are manual checks. Keep the working copy until the replacement passes an [offline task](offline-tools.md) and you can recover from an independent disk.

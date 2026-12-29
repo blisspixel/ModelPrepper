@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-29T19:28:21+00:00",
+  "captured_at": "2026-12-29T20:00:51+00:00",
   "platform": "Linux",
   "version": "modelprepper 0.28.0",
-  "source_digest": "8de7620a38ca3d1ba91fe23e5bb6d8fabfa4488d24c1a4d4f94d6509f03036df",
+  "source_digest": "1b59910d848f15f0118b40e88a20e96c049777a7afb3d2c827f64e15b27cc115",
   "captures": [
     {
       "command": "modelprepper --help",
@@ -16,22 +16,22 @@
       "command": "modelprepper setup --root vault --config config.toml --reserve 1GB --budget 1GB",
       "output": "cli-setup.txt",
       "image": "cli-setup.png",
-      "output_sha256": "b06d76c9477ab69ddf37eb94ccb862a018011483578014e24c9c5275b77fe4ea",
-      "image_sha256": "a2b24344c1adde3743fbc1807b4e5c7189dc3226d1104c55bc2359556c73b491"
+      "output_sha256": "b8b3ffaa440d67f90b03c7a858226a102cfbe97873fd5c4cdb0152e1e6d9fb55",
+      "image_sha256": "a7009db39e3550e7566cc132066f4fca3ce8f024bb6d65d81060c5ad36a1e994"
     },
     {
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "cfcdaf0af12581352eafe25eb4588960e9a5f6e805ff4265df18bcabc8920143",
-      "image_sha256": "2d3dc86d2d84a5654f6b1d87a4c6c5dee4a8390df9b2c8d016b2f7d7f0df0d71"
+      "output_sha256": "d7890aac73dec9859e465b283b7d48e4a3c43fea183b4c2b8388537d538d9306",
+      "image_sha256": "706ae6be902dc5a2ebc20370946f2f45e5e9a1f5ace0ee1bca58bce80822db93"
     },
     {
       "command": "modelprepper add Qwen/Qwen2.5-0.5B-Instruct --config config.toml",
       "output": "cli-add.txt",
       "image": "cli-add.png",
-      "output_sha256": "4417f480c6eb4e8dde39484a3e8c7bf5ecb35746b4cfc0df1390a3c4c3abd5d7",
-      "image_sha256": "62c13d85093738b86aaa6800edc2399c69941ffe3665deb7bf7da7528eb870a8"
+      "output_sha256": "c8c48cf3f244ccc490418a2b8c741b9ef0d1f257c59795a5c989ea9ebf12a151",
+      "image_sha256": "699c3dc21b73bd5f8bc88939f0b76287f45889e776cf4c7f1f84818328b27cd4"
     }
   ]
 }

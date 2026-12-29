@@ -34,6 +34,7 @@ struct Scan {
     run: usize,
     retrieved_at_utc: String,
     partial: bool,
+    rows: usize,
 }
 
 #[derive(Serialize)]
@@ -161,6 +162,7 @@ impl Report {
                 ));
             }
             let run = index + 1;
+            let rows = scan.candidates.len();
             for row in scan.candidates {
                 sightings.entry(row.repo_id).or_default().push(Observation {
                     run,
@@ -175,6 +177,7 @@ impl Report {
                 run,
                 retrieved_at_utc: scan.retrieved_at_utc,
                 partial: scan.partial,
+                rows,
             });
         }
         let scans = &self.scans[start..];

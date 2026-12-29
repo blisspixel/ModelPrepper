@@ -13,6 +13,7 @@ pub(crate) struct Report {
     partial_scans: usize,
     pub(crate) latest_partial_scans: usize,
     latest_partial_files: Vec<String>,
+    pub(crate) latest_empty_files: Vec<String>,
     pub(crate) event_count: usize,
     reason_counts: BTreeMap<&'static str, usize>,
     gaps_with_partial_coverage: usize,
@@ -178,6 +179,12 @@ pub(in crate::hub_discovery) fn from_history(history: super::Report) -> Result<R
             ));
         }
     }
+    let latest_empty_files = history
+        .scans
+        .iter()
+        .filter(|scan| scan.run == run_count && scan.rows == 0)
+        .map(|scan| scan.file_name.clone())
+        .collect();
     let latest_partial_files: Vec<_> = history
         .scans
         .into_iter()
@@ -245,6 +252,7 @@ pub(in crate::hub_discovery) fn from_history(history: super::Report) -> Result<R
         partial_scans: history.partial_scans,
         latest_partial_scans: latest_partial_files.len(),
         latest_partial_files,
+        latest_empty_files,
         event_count: events.len(),
         reason_counts,
         gaps_with_partial_coverage: events
@@ -289,6 +297,11 @@ pub(crate) fn render(report: &Report) -> String {
     }
     if let Some(n) = report.recorded_event_count {
         lines.push(format!("Changes on {n} recorded repositories"));
+    }
+    for file in &report.latest_empty_files {
+        lines.push(format!(
+            "  Empty scan  {file}  Check publisher spelling and capitalization."
+        ));
     }
     for file in &report.latest_partial_files {
         lines.push(format!("  partial  {file}"));

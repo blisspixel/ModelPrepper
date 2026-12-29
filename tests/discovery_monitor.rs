@@ -374,3 +374,40 @@ fn restriction_alerts_require_consecutive_consistent_access_flags() {
     assert_eq!(back["restriction_count"], 0);
     assert_events(&back, &[("model", &["returned"])]);
 }
+
+#[test]
+fn empty_scan_alert_does_not_require_a_change_and_clears_on_recovery() {
+    let dir = TempDir::new().unwrap();
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+            .current_dir(dir.path())
+            .args([
+                "discovery-monitor",
+                "--scan-dir",
+                "1",
+                "--scan-dir",
+                "2",
+                "--fail-on-empty",
+                "--json",
+            ])
+            .output()
+            .unwrap()
+    };
+    for run in 1..=2 {
+        save(&dir, run, &scan(run, "created", vec![]));
+        save(
+            &dir,
+            run,
+            &scan(run, "modified", vec![row("one", Some('a'))]),
+        );
+    }
+    let normal = report(&dir, 2, false);
+    assert_eq!(normal["event_count"], 0);
+    assert_eq!(normal["latest_empty_files"], json!(["org-created.json"]));
+    let out = check();
+    assert!(!out.status.success());
+    let flagged: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(flagged["latest_empty_files"], normal["latest_empty_files"]);
+    save(&dir, 2, &scan(2, "created", vec![row("one", Some('a'))]));
+    assert!(check().status.success());
+}

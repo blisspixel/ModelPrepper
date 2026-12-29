@@ -473,7 +473,9 @@ An enabled monitor compares the frozen baseline with the newly fetched observati
 
 The refresh report gives `monitor_enabled`, `monitor_event_count` and `monitor_restriction_count`. Counts are null in previews, when disabled or when the comparison did not finish. Zero means a completed comparison found no events of that kind. Use `--monitor --check --fail-on-restriction` to alert on newly set access flags. A monitored run rejects invalid author or page evidence, or scans for the same author without a strict time gap between runs. The refresh uses any supplied configuration for networking only. To check catalog matches, replay the saved runs offline.
 
-All three alert options require `--monitor --check`. Use `--fail-on-change` for any event or `--fail-on-partial` when a new scan is partial. Any alert option can make a successful refresh exit nonzero with `ok: false` on stdout. The saved `refresh.json` records whether collection completed independently of these alert options. Confirm that file has `ok: true`, the event count is present and `scans/.incomplete` is absent before using a monitored run. A nonzero exit alone cannot distinguish a change from a failed request. Keep previous evidence and investigate gaps before replacing a baseline.
+A successful query can return zero rows, even for a misspelled or incorrectly capitalized author. Use `discovery-refresh --baseline DIR --fail-on-empty` offline before spending requests. The report lists `empty_files` for that baseline and shows `previous_rows` per scan. With `--check`, only new successful zero-row responses count. Failed or skipped requests stay separate. This option works without `--monitor`. An empty result never proves removal.
+
+The change, restriction and partial scan alerts require `--monitor --check`. Use `--fail-on-change` for any event or `--fail-on-partial` when a new scan is partial. Any alert option can make a successful refresh exit nonzero with `ok: false` on stdout. The saved `refresh.json` records whether collection completed independently of these alert options. Confirm that file has `ok: true`, the event count is present and `scans/.incomplete` is absent before using a monitored run. A nonzero exit alone cannot distinguish a change from a failed request. Keep previous evidence and investigate gaps before replacing a baseline.
 
 ### Discovery history
 
@@ -525,6 +527,7 @@ By default a valid report exits successfully. Choose any combination of these ch
 | --- | --- |
 | `--fail-on-change` | Any event |
 | `--fail-on-partial` | A partial scan in the latest run |
+| `--fail-on-empty` | A scan with zero rows in the latest run, listed in `latest_empty_files` even when both windows were always empty |
 | `--fail-on-restriction` | A newly set gated or private flag |
 | `--fail-on-recorded-change` | An event for a repository in the supplied catalog at any revision. Requires `--config`. |
 
