@@ -102,7 +102,7 @@ fn invalid() -> Error {
     )
 }
 
-fn destination(catalog: &Catalog, config: &Config) -> Result<(String, String, u64)> {
+pub(super) fn destination(catalog: &Catalog, config: &Config) -> Result<(String, String, u64)> {
     let status = report(catalog, config)?;
     if status.state != "ready" {
         return Err(Error::new(

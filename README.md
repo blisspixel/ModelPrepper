@@ -18,6 +18,8 @@ There are no user accounts, no telemetry, and no required Python, Docker, GPU, o
 
 Approving a saved review grants permission to transfer its exact files. Run `fetch` or a configured `watch` pass to use that grant.
 
+Source builds after v0.28.0 also offer [keep](docs/keep.md). Preview one model page or a preferences file offline. Add `--apply` to authorize an entire pass within your limits. Each eligible transfer still gets an exact grant. New seals from `keep` get a protection pin.
+
 ```text
   preview (offline) ---> review (metadata + terms) ---> decide --decision approve ---> fetch / watch ---> verify-sealed / replica
 ```

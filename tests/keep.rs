@@ -1,0 +1,141 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+fn cli(dir: &TempDir, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+        .current_dir(dir.path())
+        .env("MODELPREPPER_CONFIG", dir.path().join("vault.toml"))
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap()
+}
+
+fn fixture() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let mut cfg = modelprepper::Config::default_for("catalog".into(), "models".into());
+    cfg.storage.min_free_bytes = 1_000_000;
+    fs::write(
+        dir.path().join("vault.toml"),
+        toml::to_string(&cfg).unwrap(),
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn keep_page_and_preferences_previews_do_not_create_a_vault() {
+    let dir = fixture();
+    let out = cli(
+        &dir,
+        &[
+            "keep",
+            "https://huggingface.co/org/name",
+            "--select",
+            "small.gguf",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["preferences"]["models"][0]["repo"], "org/name");
+    assert_eq!(report["preferences"]["models"][0]["select"], "small.gguf");
+    assert_eq!(report["network_contact"], false);
+    assert_eq!(report["apply"], false);
+    assert_eq!(report["attempted_models"], 0);
+    fs::write(
+        dir.path().join("preferences.toml"),
+        include_str!("../examples/keep.toml"),
+    )
+    .unwrap();
+    let out = cli(&dir, &["keep", "--preferences", "preferences.toml"]);
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["network_contact"], false);
+    assert_eq!(report["results"], json!([]));
+    assert!(!dir.path().join("catalog").exists());
+}
+
+#[test]
+fn keep_refuses_mixed_authority_and_malformed_rules() {
+    let dir = fixture();
+    for args in [
+        &["keep", "--preferences", "a", "org/name"][..],
+        &["keep", "--preferences", "a", "--select", "x.gguf"],
+        &["keep", "https://example.org/org/name"],
+        &["keep", "org/name", "--select", "../name.gguf"],
+        &["keep"],
+    ] {
+        assert!(!cli(&dir, args).status.success(), "{args:?}");
+    }
+    for broken in [
+        "max_models = 0",
+        "max_models = 129",
+        "max_models = 1\nextra = true",
+        "max_models = 1\n[[publishers]]\nauthor='org'\nprefix=''\ntasks=['text-generation']\nlimit=1",
+    ] {
+        fs::write(dir.path().join("a"),format!("schema_version=1\nmax_model_bytes=500\nmax_run_bytes=600\n{broken}\n[[models]]\nrepo='org/name'")).unwrap();
+        assert!(!cli(&dir, &["keep", "--preferences", "a"]).status.success());
+    }
+}
+
+#[test]
+fn excluded_model_stays_offline_even_on_apply() {
+    let dir = fixture();
+    let init = cli(&dir, &["init"]);
+    assert!(init.status.success(), "{init:?}");
+    fs::write(dir.path().join("a"),"schema_version=1\nmax_model_bytes=500\nmax_run_bytes=600\nmax_models=1\nexclude=['Org/Name']\n[[models]]\nrepo='org/name'").unwrap();
+    let result = cli(&dir, &["keep", "--preferences", "a", "--apply"]);
+    assert!(result.status.success(), "{result:?}");
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["network_contact"], false);
+    assert_eq!(report["results"][0]["outcome"], "excluded");
+    assert_eq!(report["attempted_bytes"], 0);
+}
+
+#[test]
+fn blocked_route_leaves_the_previous_copy_and_evidence_verifiable() {
+    let dir = fixture();
+    assert!(cli(&dir, &["init"]).status.success());
+    let source = dir.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("LICENSE"), "saved evidence").unwrap();
+    fs::write(source.join("weights.gguf"), "offline weights").unwrap();
+    let saved = cli(
+        &dir,
+        &[
+            "import",
+            "--repo",
+            "example/model",
+            "--revision",
+            &"a".repeat(40),
+            "--volume",
+            "primary",
+            "--path",
+            source.to_str().unwrap(),
+        ],
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    let copy: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    let plan = copy["plan_id"].as_str().unwrap();
+    fs::remove_dir_all(source).unwrap();
+    let blocked = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+        .current_dir(dir.path())
+        .env("MODELPREPPER_CONFIG", dir.path().join("vault.toml"))
+        .env("HTTPS_PROXY", "http://private:secret@localhost")
+        .args(["keep", "example/model", "--apply", "--json"])
+        .output()
+        .unwrap();
+    assert!(!blocked.status.success());
+    let result: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(result["results"][0]["error"]["code"], "invalid_proxy");
+    assert!(!result.to_string().contains("secret"));
+    assert_eq!(result["attempted_bytes"], 0);
+    let check = cli(&dir, &["verify-sealed", "--plan", plan]);
+    assert!(check.status.success(), "{check:?}");
+    let verified: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(verified["matched"], true);
+}

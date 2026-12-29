@@ -207,7 +207,7 @@ fn group_root_help(text: &str) -> String {
             .strip_prefix("  ")
             .and_then(|entry| entry.split_once(' '))
             .map_or("", |(name, _)| name);
-        if name == "lineup" {
+        if name == "keep" {
             out.push_str("\nReview a source:\n");
         } else if name == "verify-local" {
             out.push_str("\nLocal copies:\n");
