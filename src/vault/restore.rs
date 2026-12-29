@@ -307,7 +307,12 @@ fn replica_with(
     check_bundle_identity(&bundle, &row, &files)?;
     let size = match verified_size {
         Some(size) => size,
-        None => sweep_published_with(&source, &bundle.files, &mut checkpoint)?,
+        None => sweep_published_with(
+            &source,
+            &bundle.files,
+            FilePurpose::Custody,
+            &mut checkpoint,
+        )?,
     };
     let published = dest_root.join(&row.relative);
     let staging = dest_root.join(".modelprepper-adopt").join(&row.plan_id);
@@ -325,7 +330,12 @@ fn replica_with(
         } else {
             &existing_copy.files
         };
-        sweep_published_with(&published, sweep_files, &mut checkpoint)?;
+        sweep_published_with(
+            &published,
+            sweep_files,
+            FilePurpose::Custody,
+            &mut checkpoint,
+        )?;
         disks.check()?;
         record_replica(&catalog, &row, volume_label)?;
         if let Some(sidecar) = super::protect::load_sidecar_for(&catalog.db, plan_id)? {
@@ -968,12 +978,12 @@ fn prepare_baseline(
             ));
         }
         let path = crate::verify::local_path(&source, &name);
-        let hashed = crate::integrity::hash_exact(
-            File::open(&path).map_err(super::io)?,
-            meta.len(),
-            crate::inventory::HashAlgorithm::Sha256,
-            |_| {},
-        )?;
+        let purpose = if tools {
+            FilePurpose::Tool
+        } else {
+            FilePurpose::Custody
+        };
+        let hashed = purpose.hash(&path, meta.len(), &name)?;
         progress(files.len() as u64 + 1, count);
         sha512s.insert(name.clone(), hashed.sha512);
         files.push(ManifestFile {
@@ -1589,6 +1599,7 @@ fn sealed_status(
         file.size_bytes,
         &file.sha256,
         expected_sha512,
+        FilePurpose::Custody,
     ) {
         Ok(()) => "match",
         Err(error) if error.code == "hash_mismatch" && fs::symlink_metadata(&path).is_err() => {
@@ -1827,12 +1838,34 @@ fn sweep_with(
 }
 
 fn sweep_published(root: &Path, files: &[seal::PublishedFile]) -> Result<u64> {
-    sweep_published_with(root, files, &mut || Ok(()))
+    sweep_published_with(root, files, FilePurpose::Custody, &mut || Ok(()))
+}
+
+#[derive(Clone, Copy)]
+enum FilePurpose {
+    Custody,
+    Tool,
+}
+
+impl FilePurpose {
+    fn hash(self, path: &Path, size: u64, name: &str) -> Result<crate::integrity::StreamedHash> {
+        let input = File::open(path).map_err(super::io)?;
+        match self {
+            Self::Custody => crate::integrity::hash_exact(
+                input,
+                size,
+                crate::inventory::HashAlgorithm::Sha256,
+                |_| {},
+            ),
+            Self::Tool => crate::integrity::hash_retained_payload(input, size, name),
+        }
+    }
 }
 
 fn sweep_published_with(
     root: &Path,
     files: &[seal::PublishedFile],
+    purpose: FilePurpose,
     checkpoint: &mut dyn FnMut() -> Result<()>,
 ) -> Result<u64> {
     let mut total = 0_u64;
@@ -1843,6 +1876,7 @@ fn sweep_published_with(
             file.size_bytes,
             &file.sha256,
             file.sha512.as_deref(),
+            purpose,
         )?;
         checkpoint()?;
         total = total
@@ -1853,7 +1887,14 @@ fn sweep_published_with(
 }
 
 fn hash_file(root: &Path, file: &ManifestFile) -> Result<()> {
-    hash_file_digests(root, &file.path, file.size_bytes, &file.sha256, None)
+    hash_file_digests(
+        root,
+        &file.path,
+        file.size_bytes,
+        &file.sha256,
+        None,
+        FilePurpose::Custody,
+    )
 }
 
 fn hash_file_digests(
@@ -1862,6 +1903,7 @@ fn hash_file_digests(
     size_bytes: u64,
     expected_sha256: &str,
     expected_sha512: Option<&str>,
+    purpose: FilePurpose,
 ) -> Result<()> {
     if crate::validation::validate_file_path(rel_path).is_err() {
         return Err(Error::new(
@@ -1886,12 +1928,7 @@ fn hash_file_digests(
         ));
     }
     let path = crate::verify::local_path(root, rel_path);
-    let hashed = crate::integrity::hash_exact(
-        File::open(&path).map_err(super::io)?,
-        size_bytes,
-        crate::inventory::HashAlgorithm::Sha256,
-        |_| {},
-    )?;
+    let hashed = purpose.hash(&path, size_bytes, rel_path)?;
     if hashed.sha256 != expected_sha256
         || expected_sha512.is_some_and(|expected| expected != hashed.sha512)
     {

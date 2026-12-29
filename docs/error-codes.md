@@ -58,6 +58,7 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `file_unavailable` | `permanent` |
 | `filesystem_read_only` | `permanent` |
 | `filesystem_unreadable` | `permanent` |
+| `git_lfs_pointer` | `permanent` |
 | `grant_blocked` | `permanent` |
 | `grant_dropped` | `needs_owner` |
 | `grant_not_recorded` | `needs_owner` |
@@ -126,6 +127,7 @@ CI verifies completeness with `cargo xtask check-errors`. Exit codes remain `0` 
 | `invalid_snapshot` | `permanent` |
 | `invalid_source` | `permanent` |
 | `invalid_source_metadata` | `permanent` |
+| `invalid_survival_input` | `permanent` |
 | `invalid_tool_link_note` | `permanent` |
 | `invalid_tool_name` | `permanent` |
 | `invalid_trust_anchor` | `permanent` |

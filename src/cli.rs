@@ -1197,6 +1197,8 @@ pub enum PreviewCommand {
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
         limit: u32,
     },
+    /// Compare local recipes and simulate losing each named storage domain offline.
+    Survival(crate::survival::Inputs),
     /// Read a local recipe and report offline readiness.
     Readiness {
         /// Versioned runtime recipe JSON. See examples/recipe.json.
@@ -2628,6 +2630,10 @@ fn execute_preview(cmd: PreviewCommand, _quiet: bool, view: View) -> Result<Comm
             show(&view, &report, true, |report| {
                 crate::present::render_discovery(report, view.color, view.columns)
             })
+        }
+        PreviewCommand::Survival(inputs) => {
+            let report = crate::survival::inspect(inputs)?;
+            show(&view, &report, true, crate::survival::render)
         }
         PreviewCommand::Readiness {
             recipe,

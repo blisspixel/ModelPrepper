@@ -8,6 +8,8 @@ These changes require newer source files than the published preview. The discove
 
 | Task | Available in source | Evidence still needed |
 | --- | --- | --- |
+| Check local survival | [Compare recipes](survival.md), point out shared runtime dependencies and [size verified replica gaps](replica-budget.md). | Verify physical independence and run a disconnected restore drill on the target. |
+| Check news coverage | [Review publication dates](news-check.md) and spot quiet or unavailable feeds. | Check original publisher evidence before treating a story as a change in access. |
 | Inspect catalog state without upgrading | The [presence widget](../plugins/omarchy-presence/README.md) uses `status --inspect-only` for polling and inspection. | Exercise the panel and shell lifecycle with owner approval in [#19](https://github.com/blisspixel/ModelPrepper/issues/19). |
 | Estimate replica costs from a client | [MCP](interfaces.md#mcp) exposes `vault_replica_budget` with an optional byte allowance. Clients can also use [stateless discovery](agent-skills.md#choose-the-request-format). | Validate host integration in [#151](https://github.com/blisspixel/ModelPrepper/issues/151). A budget grants no permission to copy or retire files. |
 | Preserve an existing install on replacement errors | Both installers and the built-in CLI updater check the staged version before publishing and attempt license recovery on executable replacement failure. | Qualify upgrades and recovery on clean systems in [#112](https://github.com/blisspixel/ModelPrepper/issues/112). |

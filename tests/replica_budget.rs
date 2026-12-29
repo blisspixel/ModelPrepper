@@ -125,16 +125,28 @@ fn counts_first_copies_separately_from_copy_health_without_mounts() {
     assert_eq!(result["known_payload_bytes"], 24);
     assert_eq!(result["fits_payload"], true);
     assert_eq!(result["shortfall_bytes"], 0);
+    let replacements = &result["verified_replica_budget"];
+    assert_eq!(replacements["required_payload_bytes"], 36);
+    assert_eq!(replacements["shortfall_bytes"], 12);
+    assert_eq!(replacements["fits_payload"], false);
     let entries = &result["entries"];
     assert_eq!(entries[0]["plan_id"], "a".repeat(64));
     assert_eq!(entries[0]["protected"], true);
     assert_eq!(entries[0]["needs_first_replica"], true);
     assert_eq!(entries[0]["original_status"], "verified");
+    assert_eq!(entries[0]["latest_verified_replica_at"], Value::Null);
+    assert_eq!(entries[0]["latest_verified_replica_volume"], Value::Null);
     assert_eq!(entries[1]["verified_replicas"], 1);
     assert_eq!(entries[1]["unverified_replicas"], 1);
+    assert_eq!(entries[1]["latest_verified_replica_volume"], "backup");
+    assert_eq!(
+        entries[1]["latest_verified_replica_at"],
+        "1970-01-01T00:00:01Z"
+    );
     assert_eq!(entries[2]["damaged_replicas"], 1);
     assert_eq!(entries[2]["needs_first_replica"], false);
     assert_eq!(entries[2]["verified_replicas"], 0);
+    assert_eq!(entries[2]["latest_verified_replica_volume"], Value::Null);
     assert_eq!(entries[3]["original_status"], "damaged");
     assert!(!result.to_string().contains("private reason"));
     let short = report(&dir, Some(23));
@@ -144,8 +156,80 @@ fn counts_first_copies_separately_from_copy_health_without_mounts() {
     assert!(text.status.success());
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.contains("short") && text.contains("protected") && text.contains("damaged"));
+    assert!(text.contains("Latest verified replica  backup  1970-01-01T00:00:01Z"));
     assert_eq!(before, fs::read(path).unwrap());
     assert!(!dir.path().join("models").exists());
+}
+
+#[test]
+fn verified_coverage_handles_unknown_sizes_ties_and_later_damage() {
+    let dir = configured();
+    let db = init(&dir);
+    original(&db, "a", json!([]));
+    for volume in ["spare", "backup"] {
+        db.execute(
+            "INSERT INTO replicas SELECT plan_id,?1,relative_dir,manifest FROM custody",
+            [volume],
+        )
+        .unwrap();
+    }
+    let result = report(&dir, Some(0));
+    assert_eq!(result["fits_payload"], true);
+    assert_eq!(result["verified_replica_budget"]["unmeasured_originals"], 1);
+    for key in ["required_payload_bytes", "fits_payload", "shortfall_bytes"] {
+        assert_eq!(
+            result["verified_replica_budget"].get(key),
+            Some(&Value::Null)
+        );
+    }
+    db.execute(
+        "INSERT INTO verification_history (copy_kind,plan_id,volume_label,last_verified_at,status)
+        SELECT 'replica',plan_id,volume_label,60,'verified' FROM replicas",
+        [],
+    )
+    .unwrap();
+    let result = report(&dir, Some(0));
+    assert_eq!(result["verified_replica_budget"]["fits_payload"], true);
+    assert_eq!(
+        result["entries"][0]["latest_verified_replica_volume"],
+        "backup"
+    );
+    db.execute(
+        "UPDATE verification_history SET last_verified_at=120 WHERE volume_label='spare'",
+        [],
+    )
+    .unwrap();
+    let result = report(&dir, None);
+    assert_eq!(
+        result["entries"][0]["latest_verified_replica_volume"],
+        "spare"
+    );
+    assert_eq!(
+        result["entries"][0]["latest_verified_replica_at"],
+        "1970-01-01T00:02:00Z"
+    );
+    db.execute(
+        "UPDATE verification_history SET status='damaged' WHERE volume_label='spare'",
+        [],
+    )
+    .unwrap();
+    let result = report(&dir, None);
+    assert_eq!(
+        result["entries"][0]["latest_verified_replica_volume"],
+        "backup"
+    );
+    assert_eq!(
+        result["entries"][0]["latest_verified_replica_at"],
+        "1970-01-01T00:01:00Z"
+    );
+}
+
+#[test]
+fn two_spellings_of_one_volume_identity_cannot_establish_two_volumes() {
+    let dir = configured();
+    let db = init(&dir);
+    db.execute("UPDATE volumes SET id = (SELECT replace(id, '-', '') FROM volumes WHERE label='primary') WHERE label='backup'", []).unwrap();
+    reject(&dir, "invalid_catalog");
 }
 
 #[test]
@@ -191,6 +275,13 @@ fn refuses_overflow_and_impossible_replica_placement() {
     let db = init(&dir);
     original(&db, "a", json!([{"size_bytes":u64::MAX}]));
     original(&db, "b", json!([{"size_bytes":1}]));
+    reject(&dir, "size_overflow");
+    // Both first copies now exist. Full replacements still overflow.
+    db.execute(
+        "INSERT INTO replicas SELECT plan_id,'backup',relative_dir,manifest FROM custody",
+        [],
+    )
+    .unwrap();
     reject(&dir, "size_overflow");
     db.execute(
         "INSERT INTO replicas SELECT plan_id,volume_label,relative_dir,manifest FROM custody",

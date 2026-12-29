@@ -44,6 +44,37 @@ impl NewsSourceKind {
     }
 }
 
+/// Publication age relative to the inbox reference day, independent of retrieval.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NewsFreshness {
+    Unknown,
+    Future,
+    Stale,
+    Recent,
+}
+
+impl NewsFreshness {
+    fn classify(date: Option<&str>, ref_days: i64, stale_after_days: u32) -> Self {
+        match date.and_then(parse_ymd_days) {
+            None => Self::Unknown,
+            Some(days) if days > ref_days => Self::Future,
+            Some(days) if ref_days - days > i64::from(stale_after_days) => Self::Stale,
+            Some(_) => Self::Recent,
+        }
+    }
+
+    // A future or undated copy must never displace a usable publication date.
+    fn priority(self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::Future => 1,
+            Self::Stale => 2,
+            Self::Recent => 3,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct FeedOutcome {
     pub label: String,
@@ -52,6 +83,7 @@ pub struct FeedOutcome {
     pub retrieval_outcome: &'static str,
     pub item_count: usize,
     pub stale: bool,
+    pub freshness: NewsFreshness,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -62,6 +94,9 @@ pub struct NewsCitation {
     pub source_kind: NewsSourceKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub published_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified_date: Option<String>,
+    pub freshness: NewsFreshness,
     pub link: String,
 }
 
@@ -79,6 +114,7 @@ pub struct NewsInboxItem {
     pub citations: Vec<NewsCitation>,
     pub repeated_count: usize,
     pub stale: bool,
+    pub freshness: NewsFreshness,
     pub deceptive_link: bool,
     pub link_warnings: Vec<&'static str>,
     pub contradictory: bool,
@@ -107,6 +143,9 @@ pub struct NewsInboxReport {
     pub contradictory_stories: usize,
     pub deceptive_link_count: usize,
     pub stale_item_count: usize,
+    pub unknown_date_item_count: usize,
+    pub future_date_item_count: usize,
+    pub feeds_without_recent_items: usize,
     pub unavailable_feed_count: usize,
     pub network_contact: bool,
     pub background_polling: bool,
@@ -136,6 +175,7 @@ struct ParsedItem {
     summary: Option<String>,
     link: String,
     published_date: Option<String>,
+    modified_date: Option<String>,
 }
 
 /// Read local feed files (with strict 1 MiB cap per file) and evaluate them into a
@@ -240,6 +280,7 @@ pub fn evaluate_feeds(
                 retrieval_outcome: outcome_kind,
                 item_count: 0,
                 stale: false,
+                freshness: NewsFreshness::Unknown,
                 detail,
             });
             continue;
@@ -253,6 +294,7 @@ pub fn evaluate_feeds(
                 retrieval_outcome: "oversized",
                 item_count: 0,
                 stale: false,
+                freshness: NewsFreshness::Unknown,
                 detail: Some(format!("exceeds {MAX_FEED_BYTES} byte limit")),
             });
             continue;
@@ -268,6 +310,7 @@ pub fn evaluate_feeds(
                     retrieval_outcome: "malformed",
                     item_count: 0,
                     stale: false,
+                    freshness: NewsFreshness::Unknown,
                     detail: Some(reason),
                 });
                 continue;
@@ -275,14 +318,17 @@ pub fn evaluate_feeds(
         };
 
         let source_name = parsed.title.clone().unwrap_or_else(|| label.clone());
-        let mut newest_days: Option<i64> = None;
+        let mut feed_freshness = NewsFreshness::Unknown;
 
         for raw_item in &parsed.items {
-            let item_days = raw_item.published_date.as_deref().and_then(parse_ymd_days);
-            if let Some(d) = item_days {
-                newest_days = Some(newest_days.map_or(d, |cur| cur.max(d)));
+            let freshness = NewsFreshness::classify(
+                raw_item.published_date.as_deref(),
+                ref_days,
+                stale_after_days,
+            );
+            if freshness.priority() > feed_freshness.priority() {
+                feed_freshness = freshness;
             }
-            let item_stale = item_days.is_some_and(|d| ref_days - d > i64::from(stale_after_days));
             let link_warnings = analyze_link(&raw_item.link);
             let deceptive_link = !link_warnings.is_empty();
             let dedup_key = story_dedup_key(&raw_item.title, &raw_item.link, deceptive_link);
@@ -291,17 +337,21 @@ pub fn evaluate_feeds(
                 source: source_name.clone(),
                 source_kind: parsed.source_kind,
                 published_date: raw_item.published_date.clone(),
+                modified_date: raw_item.modified_date.clone(),
+                freshness,
                 link: raw_item.link.clone(),
             };
 
             if let Some(existing) = dedup.get_mut(&dedup_key) {
                 existing.repeated_count += 1;
                 existing.citations.push(citation);
-                if !item_stale {
-                    existing.stale = false;
-                    if raw_item.published_date.is_some() {
-                        existing.published_date = raw_item.published_date.clone();
-                    }
+                // Canonical YYYY-MM-DD strings sort chronologically within each class.
+                if (freshness.priority(), &raw_item.published_date)
+                    > (existing.freshness.priority(), &existing.published_date)
+                {
+                    existing.freshness = freshness;
+                    existing.stale = freshness == NewsFreshness::Stale;
+                    existing.published_date = raw_item.published_date.clone();
                 }
                 if (existing.stance == "claims_removal_or_restriction"
                     && stance == "claims_available_or_active")
@@ -332,7 +382,8 @@ pub fn evaluate_feeds(
                         source_kind: parsed.source_kind,
                         citations: vec![citation],
                         repeated_count: 1,
-                        stale: item_stale,
+                        stale: freshness == NewsFreshness::Stale,
+                        freshness,
                         deceptive_link,
                         link_warnings,
                         contradictory: false,
@@ -342,14 +393,14 @@ pub fn evaluate_feeds(
             }
         }
 
-        let feed_stale = newest_days.is_some_and(|d| ref_days - d > i64::from(stale_after_days));
         feed_outcomes.push(FeedOutcome {
             label,
             source_title: parsed.title,
             source_kind: parsed.source_kind,
             retrieval_outcome: "ok",
             item_count: parsed.items.len(),
-            stale: feed_stale,
+            stale: feed_freshness == NewsFreshness::Stale,
+            freshness: feed_freshness,
             detail: None,
         });
     }
@@ -425,13 +476,16 @@ pub fn evaluate_feeds(
     let contradictory_stories = items.iter().filter(|i| i.contradictory).count();
     let deceptive_link_count = items.iter().filter(|i| i.deceptive_link).count();
     let stale_item_count = items.iter().filter(|i| i.stale).count();
+    let feeds_without_recent_items = feed_outcomes
+        .iter()
+        .filter(|feed| feed.freshness != NewsFreshness::Recent)
+        .count();
 
     Ok(NewsInboxReport {
         schema_version: 1,
         reference_date: reference_date.to_owned(),
         stale_after_days,
         feeds: feed_outcomes,
-        items,
         contradictions,
         publisher_announcement_count,
         release_files_count,
@@ -440,6 +494,16 @@ pub fn evaluate_feeds(
         contradictory_stories,
         deceptive_link_count,
         stale_item_count,
+        unknown_date_item_count: items
+            .iter()
+            .filter(|i| i.freshness == NewsFreshness::Unknown)
+            .count(),
+        future_date_item_count: items
+            .iter()
+            .filter(|i| i.freshness == NewsFreshness::Future)
+            .count(),
+        feeds_without_recent_items,
+        items,
         unavailable_feed_count,
         network_contact: false,
         background_polling: false,
@@ -522,16 +586,17 @@ fn parse_json_feed(text: &str) -> std::result::Result<ParsedFeed, String> {
             .and_then(serde_json::Value::as_str)
             .map(|s| sanitize_text(s, 512))
             .unwrap_or_default();
-        let published_date = map
-            .get("date_published")
-            .or_else(|| map.get("date_modified"))
-            .and_then(serde_json::Value::as_str)
-            .and_then(extract_ymd);
+        let date = |key: &str| {
+            map.get(key)
+                .and_then(serde_json::Value::as_str)
+                .and_then(extract_ymd)
+        };
         items.push(ParsedItem {
             title: item_title,
             summary,
             link,
-            published_date,
+            published_date: date("date_published"),
+            modified_date: date("date_modified"),
         });
     }
     Ok(ParsedFeed {
@@ -586,13 +651,13 @@ fn parse_xml_feed(text: &str) -> std::result::Result<ParsedFeed, String> {
             .unwrap_or_default();
         let published_date = extract_tag_text(block, "pubDate")
             .or_else(|| extract_tag_text(block, "published"))
-            .or_else(|| extract_tag_text(block, "updated"))
             .and_then(|s| extract_ymd(&s));
         items.push(ParsedItem {
             title,
             summary,
             link,
             published_date,
+            modified_date: extract_tag_text(block, "updated").and_then(|s| extract_ymd(&s)),
         });
     }
 
@@ -1078,6 +1143,99 @@ fn current_utc_date() -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn date_gaps_are_visible_even_if_no_story_is_stale() {
+        let digest = json!({
+            "version": "https://jsonfeed.org/version/1.1",
+            "items": [
+                {"title": "Edited only", "date_modified": "2026-12-15"},
+                {"title": "Impossible", "date_published": "2026-02-29"},
+                {"title": "Scheduled", "date_published": "2026-12-16"}
+            ]
+        })
+        .to_string();
+        let inputs = [
+            FeedInput { label: "digest".into(), bytes: Some(digest.as_bytes()), unavailable_reason: None },
+            FeedInput {
+                label: "updates".into(),
+                bytes: Some(b"<feed><entry><title>Revised only</title><updated>2026-12-15T00:00:00Z</updated></entry></feed>"),
+                unavailable_reason: None,
+            },
+            FeedInput { label: "empty".into(), bytes: Some(b"<rss><channel></channel></rss>"), unavailable_reason: None },
+            FeedInput { label: "missing".into(), bytes: None, unavailable_reason: None },
+            FeedInput {
+                label: "recent".into(),
+                bytes: Some(b"<rss><channel><item><title>Threshold</title><pubDate>Sun, 15 Nov 2026 00:00:00 GMT</pubDate></item></channel></rss>"),
+                unavailable_reason: None,
+            },
+        ];
+        let report = evaluate_feeds(&inputs, "2026-12-15", 30).unwrap();
+        assert_eq!(report.stale_item_count, 0);
+        assert_eq!(report.unknown_date_item_count, 3);
+        assert_eq!(report.future_date_item_count, 1);
+        assert_eq!(report.feeds_without_recent_items, 4);
+        assert_eq!(report.unavailable_feed_count, 1);
+        assert_eq!(report.feeds[0].freshness, NewsFreshness::Future);
+        assert_eq!(report.feeds[1].freshness, NewsFreshness::Unknown);
+        assert_eq!(report.feeds[4].freshness, NewsFreshness::Recent);
+        for index in [0, 3] {
+            assert!(report.items[index].published_date.is_none());
+            assert_eq!(
+                report.items[index].citations[0].modified_date.as_deref(),
+                Some("2026-12-15")
+            );
+        }
+        assert!(!report.publisher_removal_established);
+        assert!(!report.transfer_authorized);
+    }
+
+    #[test]
+    fn duplicate_dates_use_latest_nonfuture_publication_in_either_order() {
+        for (latest, expected) in [
+            ("2026-11-14", NewsFreshness::Stale),
+            ("2026-12-15", NewsFreshness::Recent),
+        ] {
+            let mut dates = [Some("2026-10-01"), Some(latest), None, Some("2099-01-01")];
+            for _ in 0..2 {
+                let feed = json!({
+                    "version": "https://jsonfeed.org/version/1.1",
+                    "items": dates.map(|date| json!({
+                        "title": "Repeated", "url": "https://example.org/story",
+                        "date_published": date
+                    }))
+                })
+                .to_string();
+                let input = FeedInput {
+                    label: "news".into(),
+                    bytes: Some(feed.as_bytes()),
+                    unavailable_reason: None,
+                };
+                let report = evaluate_feeds(&[input], "2026-12-15", 30).unwrap();
+                assert_eq!(report.items.len(), 1);
+                let item = &report.items[0];
+                assert_eq!(item.published_date.as_deref(), Some(latest));
+                assert_eq!(item.freshness, expected);
+                assert_eq!(item.stale, expected == NewsFreshness::Stale);
+                assert_eq!(report.feeds[0].freshness, expected);
+                assert_eq!(report.feeds[0].stale, item.stale);
+                assert_eq!(report.feeds_without_recent_items, usize::from(item.stale));
+                assert_eq!(report.future_date_item_count, 0);
+                assert_eq!(report.unknown_date_item_count, 0);
+                assert!(
+                    item.citations
+                        .iter()
+                        .any(|c| c.freshness == NewsFreshness::Future)
+                );
+                assert!(
+                    item.citations
+                        .iter()
+                        .any(|c| c.freshness == NewsFreshness::Unknown)
+                );
+                dates.reverse();
+            }
+        }
+    }
 
     #[test]
     fn evaluates_contradictions_duplicates_stale_deceptive_and_unavailable_feeds() {

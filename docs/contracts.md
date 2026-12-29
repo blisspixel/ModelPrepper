@@ -173,6 +173,8 @@ Exactly one directory must be complete. None, several, or one failing any check 
 
 Use a portable name of up to 96 ASCII characters starting with a letter or digit. Only letters, digits, hyphens, underscores and dots are accepted. Reserved filenames and consecutive or trailing dots are invalid. Choose a folder outside managed paths with 1 to 1024 regular files, portable relative paths, no links, no dot entries, no Windows hidden entries and no root bundle manifest. Review the whole list. The check cannot identify private data inside ordinary files.
 
+`keep-tools` and `restore-tools` refuse files containing only a recognized Git LFS v1 pointer of at most 1024 bytes (`git_lfs_pointer`). This includes earlier kits whose recorded hashes match the pointer. Ordinary custody verification still compares the exact bytes on disk. Obtain the referenced payload from a trusted source, check its identity and preview a fresh kit. These commands never follow the pointer or inspect the contents of compressed archives.
+
 The receipt contains `saved`, `preview`, `files`, `source`, `destination`, `size_bytes`, `plan_id`, `repo_id`, `provenance` and `transfer_authorized`. A saved set uses a local label under `local-tools/` and a 40-hex content label derived from the sorted manifest. It counts toward storage and saved originals. Verify or rebuild it like other local baselines. No original executable permissions or empty directories are promised. The confirmation does not authenticate a publisher or authorize a transfer.
 
 ### Restoring a tool set
@@ -364,6 +366,8 @@ For an upstream-verified local adoption with a catalog-only manifest, `replica` 
 `verify-sealed` names the recorded provenance, including local adoption. The optional `--target-free` is a user-supplied payload allowance. Only a full match yields `verified_payload_bytes`. `storage_fit` compares that total with `target_free_bytes` and returns `fits`, `too_large` or `unknown`. Without a supplied allowance, on overflow, on an offline disk or after a failed hash the comparison stays unknown. Fit never changes the custody verdict. Memory fit stays unknown. A checked GGUF path yields `readiness_profile: unsupported_gguf`. Other paths are `not_checked`. `offline_task` stays `untested` because this operation reads no runtime receipt.
 
 `readiness` rejects a declared GGUF path under the safetensors profile. Extension checks do not parse weights. It reports the declared runtime name, version and relative `retained_runtime_path` for retained artifacts only. A missing runtime makes prior task evidence stale. A prior record describes only the matching recipe and target.
+
+Retained model and runtime files that pass the size check but contain only a recognized Git LFS pointer receive a `git_lfs_pointer` diagnostic. Even if the recipe recorded the pointer's digest, its bytes do not count toward verified payload or satisfy a required dependency. A file whose length differs from the recipe still reports `size_mismatch` first.
 
 `status --json` includes the full `plan_id` for custody and replica rows. `verify-sealed --volume <label>` checks the recorded location for that plan. For a replica, the catalog location, portable bundle identity and file manifest must agree with custody before hashing. Output identifies the volume, its marker state and the copy kind. The default checks the custody copy. A matched result requires the original volume marker at the end of the hash. Reimporting an identical baseline onto a second volume records its verified location as a replica.
 

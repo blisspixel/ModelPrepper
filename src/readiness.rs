@@ -1317,6 +1317,9 @@ fn file_diagnostics(
             "missing" => "Check --path or restore this file from a trusted copy.",
             "unsafe_link" => "Use a regular file under a directory without links.",
             "not_a_file" => "Point the recipe at a regular file.",
+            "git_lfs_pointer" => {
+                "Replace the Git LFS pointer with the actual file and check its identity."
+            }
             "size_mismatch" | "hash_mismatch" => {
                 "Check the pinned version and restore a known good copy."
             }
@@ -1704,14 +1707,19 @@ fn inspect_retained(
         finding.reason = "unverified";
         return Ok(finding);
     }
-    let hashed = match hash_exact(
+    let hashed = match crate::integrity::hash_retained_payload(
         File::open(verify::local_path(root, &file.path))
             .map_err(|error| Error::new("input_read_failed", format!("{}: {error}", file.path)))?,
         declared,
-        crate::inventory::HashAlgorithm::Sha256,
-        |_| {},
+        &file.path,
     ) {
         Ok(hashed) => hashed,
+        Err(error) if error.code == "git_lfs_pointer" => {
+            *hashed_files += 1;
+            finding.damaged = true;
+            finding.reason = "git_lfs_pointer";
+            return Ok(finding);
+        }
         Err(error) if error.code == "size_mismatch" => {
             finding.damaged = true;
             finding.reason = "size_mismatch";
@@ -2461,6 +2469,53 @@ mod tests {
         let mut recipe = recipe(files, &["text-generation"]);
         retained_runtime(&mut recipe);
         (temp, dir, recipe)
+    }
+
+    #[test]
+    fn git_lfs_pointer_with_matching_digest_cannot_support_a_prior_pass() {
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 1048576\n",
+            "b".repeat(64)
+        );
+        let size = Some(pointer.len() as u64);
+        let digest = Some(sha(pointer.as_bytes()));
+        for runtime in [true, false] {
+            let (_tmp, dir, mut recipe) = prepared_runtime();
+            let path = if runtime {
+                let artifact = &mut recipe.runtime.artifact;
+                artifact.size_bytes = size;
+                artifact.sha256 = digest.clone();
+                &artifact.locator
+            } else {
+                let weight = recipe
+                    .model
+                    .files
+                    .iter_mut()
+                    .find(|f| f.role == Role::Weight)
+                    .unwrap();
+                weight.size_bytes = size;
+                weight.sha256 = digest.clone();
+                &weight.path
+            };
+            fs::write(dir.join(path), &pointer).unwrap();
+            recipe.recorded_drill = Some(matching_drill(&recipe, DrillResult::TaskPassed));
+            for full_hash in [false, true] {
+                let result = super::preflight(&recipe, &dir, None, full_hash, None).unwrap();
+                assert_eq!(result.offline_readiness, "stale");
+                assert_eq!(result.diagnostics[0].reason, "git_lfs_pointer");
+                assert_eq!(
+                    result.diagnostics[0].scope,
+                    if runtime { "runtime" } else { "model" }
+                );
+                assert!(result.verified_bytes < pointer.len() as u64);
+                assert!(!result.executed && !result.network_contact && !result.vault_mutated);
+                if runtime {
+                    assert_eq!(result.runtime_retention, "damaged");
+                } else {
+                    assert_eq!(result.capabilities[0].closure, "missing");
+                }
+            }
+        }
     }
 
     #[test]

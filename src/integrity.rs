@@ -125,6 +125,67 @@ pub fn hash_exact(
     })
 }
 
+const LFS_POINTER_LIMIT: u64 = 1024;
+
+/// A source archive may contain Git LFS references instead of payloads.
+/// Inspect only small files and hash the very same bytes without reopening.
+/// Generic custody verification still accepts arbitrary original bytes.
+pub(crate) fn hash_retained_payload(
+    reader: impl Read,
+    size: u64,
+    path: &str,
+) -> Result<StreamedHash> {
+    if size > LFS_POINTER_LIMIT {
+        return hash_exact(reader, size, HashAlgorithm::Sha256, |_| {});
+    }
+    let mut bytes = Vec::with_capacity(size as usize + 1);
+    reader
+        .take(size + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::new("read_failed", "could not read file bytes"))?;
+    let hashed = hash_exact(bytes.as_slice(), size, HashAlgorithm::Sha256, |_| {})?;
+    if git_lfs_pointer(&bytes) {
+        return Err(Error::new(
+            "git_lfs_pointer",
+            format!(
+                "{path} is a Git LFS pointer. Obtain the actual file from a trusted source and check its identity."
+            ),
+        ));
+    }
+    Ok(hashed)
+}
+
+fn git_lfs_pointer(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let mut lines = text.lines();
+    if !matches!(
+        lines.next(),
+        Some(
+            "version https://git-lfs.github.com/spec/v1"
+                | "version https://hawser.github.com/spec/v1"
+        )
+    ) {
+        return false;
+    }
+    let mut body = lines.skip_while(|line| line.starts_with("ext-"));
+    let Some(oid) = body
+        .next()
+        .and_then(|line| line.strip_prefix("oid sha256:"))
+    else {
+        return false;
+    };
+    let Some(size) = body.next().and_then(|line| line.strip_prefix("size ")) else {
+        return false;
+    };
+    oid.len() == 64
+        && oid.bytes().all(|c| c.is_ascii_hexdigit())
+        && !size.is_empty()
+        && size.bytes().all(|c| c.is_ascii_digit())
+        && body.next().is_none()
+}
+
 /// Run a pure read/hash step over `items` using at most `max_workers` scoped
 /// threads, preserving exact input order and returning the first error in order.
 pub(crate) fn map_bounded<T, R, E>(
@@ -169,6 +230,47 @@ where
 mod tests {
     use super::*;
     use crate::inventory::{Role, UpstreamHash};
+
+    #[test]
+    fn git_lfs_pointer_requires_a_complete_small_reference() {
+        let oid = "a".repeat(64);
+        let pointer =
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 4541234\n");
+        let check = |bytes: &[u8]| hash_retained_payload(bytes, bytes.len() as u64, "file");
+        for text in [
+            pointer.clone(),
+            pointer.trim_end().to_owned(),
+            pointer.replace('\n', "\r\n"),
+            pointer.replace("oid sha256:", "ext-0-foo sha256:test\noid sha256:"),
+        ] {
+            assert_eq!(
+                check(text.as_bytes()).err().unwrap().code,
+                "git_lfs_pointer"
+            );
+        }
+        for text in [
+            format!("Example:\n{pointer}"),
+            format!("{pointer}More notes\n"),
+            pointer.replace(&oid, "123"),
+            pointer.replace("4541234", "none"),
+            pointer.replace(
+                "oid sha256:",
+                &format!("ext-0-foo {}\noid sha256:", "x".repeat(1024)),
+            ),
+        ] {
+            assert_eq!(
+                check(text.as_bytes()).unwrap().sha256,
+                crate::plan::digest(text.as_bytes())
+            );
+        }
+        assert!(check(&[0xff; 16]).is_ok());
+        for expected in [pointer.len() - 1, pointer.len() + 1] {
+            let err = hash_retained_payload(pointer.as_bytes(), expected as u64, "file")
+                .err()
+                .unwrap();
+            assert_eq!(err.code, "size_mismatch");
+        }
+    }
 
     #[test]
     fn map_bounded_preserves_order_and_first_error() {
