@@ -112,7 +112,11 @@ modelprepper update
 modelprepper update --version v0.28.0 --yes
 ```
 
-`update --check` reports the current version, the latest stable release version, and the release notes URL without downloading an archive. `update` prompts for confirmation (or requires `--yes` when non-interactive), downloads `SHA256SUMS` (and `SHA512SUMS` when published) plus the platform archive, verifies the exact SHA-256 and SHA-512 digests, checks archive entries and `--version`, and replaces the executable only after all checks pass. Any failure or cancellation leaves the current binary untouched.
+`update --check` reports the current version, the latest stable release version, and the release notes URL without downloading an archive. `update` prompts for confirmation (or requires `--yes` when non-interactive), downloads `SHA256SUMS` (and `SHA512SUMS` when published) plus the platform archive, verifies the exact SHA-256 and SHA-512 digests, checks archive entries and `--version`, and replaces the executable only after all checks pass. Cancellation and verification failures leave the current binary untouched.
+
+Source builds after v0.28.0 also reject nonregular update destinations. The CLI stages both files and publishes the executable last. If replacement fails, it tries to restore the old license or remove the newly added license. On Windows it also attempts to restore a displaced executable. If restoration fails, keep the reported `.modelprepper-recovery-*` file and recover the previous file from it before retrying. After a successful Windows update, cleanup only targets old executable names with the generated version 4 UUID format and skips the current executable. This is ordinary error recovery. A crash or loss of power can still interrupt publication.
+
+The built-in updater checks release checksums. It does not authenticate the build workflow. For that additional check, use the [explicit installer provenance option](#verify-release-provenance-before-extraction) with an independently reviewed source commit.
 
 The desktop window does not run this command. [Check for a desktop update](desktop.md#check-for-a-desktop-update) saves a verified archive and leaves the running program in place.
 

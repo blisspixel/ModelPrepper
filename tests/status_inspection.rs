@@ -30,17 +30,49 @@ fn status(dir: &TempDir, json: bool) -> Output {
 }
 
 fn expect_error(dir: &TempDir, code: &str) {
-    let out = status(dir, true);
+    assert_code(status(dir, true), code);
+}
+
+fn assert_code(out: Output, code: &str) {
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
     let error: Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(error["error"]["code"], code, "{error}");
 }
 
+fn inspect_report(dir: &TempDir, name: &str, extra: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+        .current_dir(dir.path().canonicalize().unwrap())
+        .args([name, "--config", CONFIG, "--inspect-only", "--json"])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+const REPORTS: [&str; 4] = ["brief", "cluster", "settings", "alerts"];
+
+#[test]
+fn inspection_refuses_setting_changes_before_writing() {
+    let (dir, cfg) = fixture();
+    let path = dir.path().join(CONFIG);
+    let before = fs::read(&path).unwrap();
+    for args in [&["set", "quota", "400GB"][..], &["preset", "prepared"]] {
+        assert_code(inspect_report(&dir, "settings", args), "invalid_usage");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!cfg.catalog_path.exists());
+    }
+    let out = inspect_report(&dir, "add", &["publisher/model", "--review"]);
+    assert_code(out, "invalid_usage");
+    assert!(!cfg.catalog_path.exists());
+}
+
 #[test]
 fn inspection_never_creates_or_migrates_the_catalog() {
     let (dir, cfg) = fixture();
     expect_error(&dir, "vault_not_initialized");
+    for name in REPORTS {
+        assert_code(inspect_report(&dir, name, &[]), "vault_not_initialized");
+    }
     assert!(!cfg.catalog_path.exists());
     vault::initialize(&cfg).unwrap();
     let path = cfg.catalog_path.join("catalog.sqlite3");
@@ -49,6 +81,13 @@ fn inspection_never_creates_or_migrates_the_catalog() {
     drop(db);
     let before = fs::read(&path).unwrap();
     expect_error(&dir, "catalog_upgrade_required");
+    assert_code(
+        inspect_report(&dir, "add", &["publisher/model"]),
+        "catalog_upgrade_required",
+    );
+    for name in REPORTS {
+        assert_code(inspect_report(&dir, name, &[]), "catalog_upgrade_required");
+    }
     assert!(!status(&dir, false).status.success());
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(
@@ -89,6 +128,18 @@ fn inspection_leaves_interrupted_volume_registration_for_a_writable_open() {
 
     let before = fs::read(&path).unwrap();
     expect_error(&dir, "volume_configuration_changed");
+    assert_code(
+        inspect_report(&dir, "add", &["publisher/model"]),
+        "volume_configuration_changed",
+    );
+    for name in REPORTS {
+        let out = inspect_report(&dir, name, &[]);
+        if matches!(name, "alerts" | "brief") {
+            assert_code(out, "volume_configuration_changed");
+        } else {
+            assert!(out.status.success(), "{name}: {out:?}");
+        }
+    }
     assert!(!status(&dir, false).status.success());
     assert_eq!(fs::read(&path).unwrap(), before);
 
@@ -112,6 +163,15 @@ fn inspection_preserves_status_shape_and_catalog_bytes_and_respects_writer() {
     let path = cfg.catalog_path.join("catalog.sqlite3");
     let before = fs::read(&path).unwrap();
     let config = fs::read(dir.path().join(CONFIG)).unwrap();
+    for name in REPORTS {
+        let out = inspect_report(&dir, name, &[]);
+        assert!(out.status.success(), "{name}: {out:?}");
+        assert!(
+            serde_json::from_slice::<Value>(&out.stdout)
+                .unwrap()
+                .is_object()
+        );
+    }
     let out = status(&dir, true);
     assert!(out.status.success(), "{out:?}");
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -126,6 +186,9 @@ fn inspection_preserves_status_shape_and_catalog_bytes_and_respects_writer() {
         .unwrap();
     lock.try_lock().unwrap();
     expect_error(&dir, "writer_busy");
+    for name in REPORTS {
+        assert_code(inspect_report(&dir, name, &[]), "writer_busy");
+    }
     drop(lock);
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(fs::read(dir.path().join(CONFIG)).unwrap(), config);

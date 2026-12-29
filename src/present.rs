@@ -1468,7 +1468,7 @@ pub fn render_setup(
     for note in [
         "Transfers need approval and extra disk space.",
         "No downloads or scheduled checks.",
-        "Check licenses and local rules before sharing.",
+        "Check licenses, export controls and local law.",
     ] {
         lines.extend(
             wrap_words(note, width)
@@ -4560,6 +4560,7 @@ mod tests {
             Some("modelprepper setup --budget 2MB --yes")
         );
         assert!(text.contains("Transfers need approval and extra disk space."));
+        assert!(text.contains("Check licenses, export controls and local law."));
     }
 
     #[test]

@@ -55,6 +55,12 @@ CI rejects unmatched or unnecessary duplicate-version exceptions in both workspa
 
 Loopback tests cover proxy selection, refusal of a CONNECT request and redirect privacy. Live proxy routing still needs separate qualification.
 
+## Desktop and client checks
+
+Native CI launches and closes the desktop window with a disposable config path on Linux, Windows and macOS. The keyboard tests exercise narrow windows at 125%, 150% and 200% scaling. Hardware scaling, screen readers and fresh installations still need separate testing.
+
+The [plugin tests](../tests/agent_plugin.rs) compare manifest identities and versions, check both skill names and run the documented offline summary commands on a temporary vault. Host discovery and permissions depend on the client.
+
 ## Linux desktop accessibility
 
 The desktop is a separate workspace. Run the Rust checks above from `desktop/` as well as from the repository root. Run `cargo deny --locked check` there to apply the [desktop policy](../desktop/deny.toml). To inspect the Linux accessibility dependency path, run `cargo tree --locked -i zbus` from `desktop/`.

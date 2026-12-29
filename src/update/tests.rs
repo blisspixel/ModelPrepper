@@ -174,7 +174,7 @@ fn verified_update_installs_binary_and_license_and_cleans_stale_backups() {
     fs::write(&installed, b"old-binary").unwrap();
     #[cfg(windows)]
     let stale = {
-        let path = install_dir.join(".modelprepper-old-stale.exe");
+        let path = install_dir.join(format!(".modelprepper-old-{}.exe", Uuid::new_v4()));
         fs::write(&path, b"stale").unwrap();
         path
     };
@@ -234,6 +234,106 @@ fn verified_update_installs_binary_and_license_and_cleans_stale_backups() {
     );
     #[cfg(windows)]
     assert!(!stale.exists());
+}
+
+#[test]
+fn update_rejects_nonregular_destinations_before_publishing_either_file() {
+    let (_dir, root) = canonical_tempdir();
+    let install = root.join("bin");
+    fs::create_dir(&install).unwrap();
+    let executable = install.join("modelprepper");
+    let license = install.join("modelprepper.LICENSE");
+    let new_bin = root.join("new");
+    let new_license = root.join("license");
+    fs::write(&new_bin, b"new executable").unwrap();
+    fs::write(&new_license, b"new license").unwrap();
+
+    for (invalid, retained) in [(&license, &executable), (&executable, &license)] {
+        fs::create_dir(invalid).unwrap();
+        fs::write(retained, b"previous").unwrap();
+        let error = install_verified_files(&new_bin, &new_license, &executable).unwrap_err();
+        assert_eq!(error.code, "update_io_failed");
+        assert!(invalid.is_dir());
+        assert_eq!(fs::read(retained).unwrap(), b"previous");
+        assert_eq!(fs::read_dir(&install).unwrap().count(), 2);
+        fs::remove_file(retained).unwrap();
+        fs::remove_dir(invalid).unwrap();
+    }
+    assert!(validate_install_destination(&license).is_err());
+}
+
+#[test]
+fn failed_publication_restores_previous_license_or_absence_and_allows_retry() {
+    let (_dir, root) = canonical_tempdir();
+    let staged = root.join("staged");
+    let license = root.join("modelprepper.LICENSE");
+    for previous in [false, true] {
+        if previous {
+            fs::write(&license, b"previous").unwrap();
+        }
+        fs::write(&staged, b"new").unwrap();
+        let error = publish_with_rollback(&staged, &license, || {
+            assert_eq!(fs::read(&license).unwrap(), b"new");
+            Err(io::Error::other("executable replacement failed"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "executable replacement failed");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), usize::from(previous));
+        if previous {
+            assert_eq!(fs::read(&license).unwrap(), b"previous");
+        } else {
+            assert!(!license.exists());
+        }
+    }
+    // A failure during the initial rename must also recover the old file.
+    assert!(publish_with_rollback(&staged, &license, || panic!("not published")).is_err());
+    assert_eq!(fs::read(&license).unwrap(), b"previous");
+    fs::write(&staged, b"retry").unwrap();
+    publish_with_rollback(&staged, &license, || Ok(())).unwrap();
+    assert_eq!(fs::read(&license).unwrap(), b"retry");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+}
+
+#[test]
+fn failed_restore_preserves_and_names_the_manual_recovery_file() {
+    let (_dir, root) = canonical_tempdir();
+    let staged = root.join("staged");
+    let installed = root.join("modelprepper.exe");
+    fs::write(&installed, b"previous").unwrap();
+    fs::write(&staged, b"replacement").unwrap();
+    let error = publish_with_rollback(&staged, &installed, || {
+        fs::remove_file(&installed).unwrap();
+        fs::create_dir(&installed).unwrap();
+        Err(io::Error::other("cannot finish"))
+    })
+    .unwrap_err();
+    cleanup_stale_backups(&root, &installed);
+    let backup = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_file())
+        .unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), b"previous");
+    assert!(error.to_string().contains(&backup.display().to_string()));
+    assert!(installed.is_dir());
+}
+
+#[test]
+fn cleanup_only_removes_generated_old_images_and_skips_the_destination() {
+    let (_dir, root) = canonical_tempdir();
+    let generated = || root.join(format!(".modelprepper-old-{}.exe", Uuid::new_v4()));
+    let old = generated();
+    let current = generated();
+    let personal = root.join(".modelprepper-old-personal.exe");
+    let other = root.join(".modelprepper-old-00000000-0000-0000-0000-000000000000.exe");
+    for file in [&old, &current, &personal, &other] {
+        fs::write(file, b"saved").unwrap();
+    }
+    cleanup_stale_backups(&root, &current);
+    assert!(!old.exists());
+    for file in [&current, &personal, &other] {
+        assert_eq!(fs::read(file).unwrap(), b"saved");
+    }
 }
 
 #[test]

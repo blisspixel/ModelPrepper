@@ -1409,12 +1409,28 @@ fn validate_install_destination(destination: &Path) -> Result<()> {
             Err(error) => return Err(Error::new("update_io_failed", error.to_string())),
         }
     }
-    for path in [destination, &install_dir.join("modelprepper.LICENSE")] {
+    let license = install_dir.join("modelprepper.LICENSE");
+    if destination
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("modelprepper.LICENSE"))
+    {
+        return Err(Error::new(
+            "update_io_failed",
+            "executable and license must have distinct paths",
+        ));
+    }
+    for path in [destination, &license] {
         match fs::symlink_metadata(path) {
             Ok(meta) if crate::vault::is_link_or_reparse(&meta) => {
                 return Err(Error::new(
                     "symlink_rejected",
                     "existing executable or license cannot be a symlink or reparse point",
+                ));
+            }
+            Ok(meta) if !meta.is_file() => {
+                return Err(Error::new(
+                    "update_io_failed",
+                    "existing executable and license must be regular files",
                 ));
             }
             Ok(_) => {}
@@ -1437,9 +1453,6 @@ fn install_verified_files(
             "executable path has no parent directory",
         )
     })?;
-    #[cfg(windows)]
-    cleanup_stale_backups(install_dir);
-
     let license_tmp = install_dir.join(format!(".modelprepper-license-{}", Uuid::new_v4()));
     if let Err(error) = copy_synced(extracted_license, &license_tmp) {
         let _ = fs::remove_file(&license_tmp);
@@ -1456,45 +1469,79 @@ fn install_verified_files(
         return Err(error);
     }
 
-    #[cfg(windows)]
-    {
-        if destination.exists() {
-            let backup = install_dir.join(format!(".modelprepper-old-{}.exe", Uuid::new_v4()));
-            fs::rename(destination, &backup).map_err(|error| {
-                let _ = fs::remove_file(&candidate);
-                let _ = fs::remove_file(&license_tmp);
-                Error::new("update_io_failed", error.to_string())
-            })?;
-            if let Err(error) = fs::rename(&candidate, destination) {
-                let _ = fs::rename(&backup, destination);
-                let _ = fs::remove_file(&candidate);
-                let _ = fs::remove_file(&license_tmp);
-                return Err(Error::new("update_io_failed", error.to_string()));
-            }
-            let _ = fs::remove_file(&backup);
-        } else if let Err(error) = fs::rename(&candidate, destination) {
-            let _ = fs::remove_file(&candidate);
-            let _ = fs::remove_file(&license_tmp);
-            return Err(Error::new("update_io_failed", error.to_string()));
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        if let Err(error) = fs::rename(&candidate, destination) {
-            let _ = fs::remove_file(&candidate);
-            let _ = fs::remove_file(&license_tmp);
-            return Err(Error::new("update_io_failed", error.to_string()));
-        }
-    }
-
     let license_dest = install_dir.join("modelprepper.LICENSE");
-    if let Err(error) = fs::rename(&license_tmp, &license_dest) {
+    // Publish the executable last so a license error leaves it untouched.
+    let publication = publish_with_rollback(&license_tmp, &license_dest, || {
+        #[cfg(windows)]
+        {
+            // The running executable must be moved aside before replacement.
+            publish_with_rollback(&candidate, destination, || Ok(()))
+        }
+        #[cfg(not(windows))]
+        fs::rename(&candidate, destination)
+    });
+    if let Err(error) = publication {
+        let _ = fs::remove_file(&candidate);
         let _ = fs::remove_file(&license_tmp);
         return Err(Error::new("update_io_failed", error.to_string()));
     }
+    #[cfg(windows)]
+    cleanup_stale_backups(install_dir, destination);
     #[cfg(unix)]
     if let Ok(dir) = File::open(install_dir) {
         let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+fn publish_with_rollback(
+    staged: &Path,
+    destination: &Path,
+    finish: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    // A failed restore must survive subsequent runs of cleanup_stale_backups.
+    let backup = destination.with_file_name(format!(".modelprepper-recovery-{}", Uuid::new_v4()));
+    let previous = match fs::rename(destination, &backup) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    let published = fs::rename(staged, destination);
+    let installed = published.is_ok();
+    if let Err(error) = published.and_then(|()| finish()) {
+        if previous {
+            fs::rename(&backup, destination).map_err(|restore| {
+                io::Error::other(format!(
+                    "{error}. Could not restore {} ({restore}). Recover the previous file from {}",
+                    destination.display(),
+                    backup.display()
+                ))
+            })?;
+        } else if installed {
+            fs::remove_file(destination).map_err(|remove| {
+                io::Error::other(format!(
+                    "{error}. Could not remove the new file {} ({remove})",
+                    destination.display()
+                ))
+            })?;
+        }
+        return Err(error);
+    }
+    if previous {
+        let removed = fs::remove_file(&backup);
+        // Windows can keep the running image locked until the process exits.
+        #[cfg(windows)]
+        if removed.is_err()
+            && destination
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            let stale =
+                destination.with_file_name(format!(".modelprepper-old-{}.exe", Uuid::new_v4()));
+            let _ = fs::rename(backup, stale);
+        }
+        #[cfg(not(windows))]
+        let _ = removed;
     }
     Ok(())
 }
@@ -1514,8 +1561,8 @@ fn copy_synced(source: &Path, destination: &Path) -> Result<()> {
         .map_err(|error| Error::new("update_io_failed", error.to_string()))
 }
 
-#[cfg(windows)]
-fn cleanup_stale_backups(install_dir: &Path) {
+#[cfg(any(windows, test))]
+fn cleanup_stale_backups(install_dir: &Path, destination: &Path) {
     let Ok(entries) = fs::read_dir(install_dir) else {
         return;
     };
@@ -1524,7 +1571,24 @@ fn cleanup_stale_backups(install_dir: &Path) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if name.starts_with(".modelprepper-old-") && name.ends_with(".exe") {
+        if destination
+            .file_name()
+            .is_some_and(|file| file.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        let Some(id) = name
+            .strip_prefix(".modelprepper-old-")
+            .and_then(|part| part.strip_suffix(".exe"))
+        else {
+            continue;
+        };
+        if let Ok(uuid) = Uuid::parse_str(id)
+            && uuid.get_version_num() == 4
+            && uuid.get_variant() == uuid::Variant::RFC4122
+            && uuid.to_string() == id
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
             let _ = fs::remove_file(entry.path());
         }
     }
