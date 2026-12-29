@@ -1,8 +1,8 @@
 preview  no files written
-  models  /tmp/modelprepper-demo-0aJywc/vault/models
-  catalog  /tmp/modelprepper-demo-0aJywc/vault/catalog
-  downloads  /tmp/modelprepper-demo-0aJywc/vault/modelprepper-stage
-  config  /tmp/modelprepper-demo-0aJywc/config.toml
+  models  /tmp/modelprepper-demo-DJifo9/vault/models
+  catalog  /tmp/modelprepper-demo-DJifo9/vault/catalog
+  downloads  /tmp/modelprepper-demo-DJifo9/vault/modelprepper-stage
+  config  /tmp/modelprepper-demo-DJifo9/config.toml
   disk free  31.5 GB (29.4 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
@@ -10,7 +10,7 @@ preview  no files written
   weekly limit (direct)  5.0 TB (4.5 TiB)
   Transfers need approval and extra disk space.
   No downloads or scheduled checks.
-  Check licenses and local rules before sharing.
+  Check licenses, export controls and local law.
 Repeat modelprepper setup with the same --root, --config and --reserve options.
 Use these flags
 --budget 1GB --yes
