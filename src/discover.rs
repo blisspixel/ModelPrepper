@@ -13,6 +13,7 @@ pub struct DiscoveryReport {
     pub role: Option<String>,
     pub status: Option<String>,
     pub source_id: Option<String>,
+    pub reviewed_at: Option<String>,
     pub matches: Vec<DiscoveryMatch>,
     pub next_after: Option<String>,
     /// Catalog order is not a rank.
@@ -24,19 +25,21 @@ pub struct DiscoveryReport {
     pub workspace_bytes: Option<u64>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Clone, serde::Deserialize)]
 pub struct DiscoveryMatch {
     pub id: String,
     pub roles: Vec<String>,
     /// Recorded catalog status. It is not a qualification result.
+    #[serde(rename(deserialize = "modelprepper_status"))]
     pub status: String,
+    pub references: Vec<String>,
 }
 
-#[derive(Debug)]
-struct Source {
-    id: String,
-    roles: Vec<String>,
-    status: String,
+#[derive(Debug, serde::Deserialize)]
+struct Catalog {
+    schema_version: u32,
+    reviewed_at: String,
+    sources: Vec<DiscoveryMatch>,
 }
 
 #[derive(Debug)]
@@ -64,7 +67,11 @@ pub fn search(text: &str, after: Option<&str>, limit: u32) -> Result<DiscoveryRe
         return Ok(empty(false, None));
     }
     let constraints = constraints(&table)?;
-    let sources = catalog()?;
+    let Catalog {
+        reviewed_at,
+        sources,
+        ..
+    } = catalog()?;
     if let Some(role) = &constraints.role
         && !sources
             .iter()
@@ -106,7 +113,7 @@ pub fn search(text: &str, after: Option<&str>, limit: u32) -> Result<DiscoveryRe
             }
         },
     };
-    let filtered: Vec<&Source> = sources
+    let filtered: Vec<&DiscoveryMatch> = sources
         .iter()
         .enumerate()
         .filter(|(index, source)| {
@@ -127,15 +134,7 @@ pub fn search(text: &str, after: Option<&str>, limit: u32) -> Result<DiscoveryRe
         .map(|(_, source)| source)
         .collect();
     let more = filtered.len() > limit as usize;
-    let page: Vec<DiscoveryMatch> = filtered
-        .into_iter()
-        .take(limit as usize)
-        .map(|source| DiscoveryMatch {
-            id: source.id.clone(),
-            roles: source.roles.clone(),
-            status: source.status.clone(),
-        })
-        .collect();
+    let page: Vec<DiscoveryMatch> = filtered.into_iter().take(limit as usize).cloned().collect();
     let next_after = more
         .then(|| page.last().map(|item| item.id.clone()))
         .flatten();
@@ -146,6 +145,7 @@ pub fn search(text: &str, after: Option<&str>, limit: u32) -> Result<DiscoveryRe
         role: constraints.role,
         status: constraints.status,
         source_id: constraints.source_id,
+        reviewed_at: Some(reviewed_at),
         matches: page,
         next_after,
         ranked: false,
@@ -170,6 +170,7 @@ fn empty(supported: bool, constraints: Option<Constraints>) -> DiscoveryReport {
         role: constraints.role,
         status: constraints.status,
         source_id: constraints.source_id,
+        reviewed_at: None,
         matches: Vec::new(),
         next_after: None,
         ranked: false,
@@ -228,65 +229,11 @@ fn optional_text(table: &toml::Table, key: &str) -> Result<Option<String>> {
     }
 }
 
-fn catalog() -> Result<Vec<Source>> {
-    let value: serde_json::Value = serde_json::from_str(CATALOG)
-        .map_err(|_| Error::new("invalid_discovery", "reviewed source catalog is unreadable"))?;
-    if value
-        .get("schema_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(1)
-    {
-        return Err(Error::new(
-            "invalid_discovery",
-            "reviewed source catalog is unreadable",
-        ));
-    }
-    let Some(items) = value.get("sources").and_then(serde_json::Value::as_array) else {
-        return Err(Error::new(
-            "invalid_discovery",
-            "reviewed source catalog is unreadable",
-        ));
-    };
-    let mut sources = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(id) = item.get("id").and_then(serde_json::Value::as_str) else {
-            return Err(Error::new(
-                "invalid_discovery",
-                "reviewed source catalog is unreadable",
-            ));
-        };
-        let Some(roles) = item.get("roles").and_then(serde_json::Value::as_array) else {
-            return Err(Error::new(
-                "invalid_discovery",
-                "reviewed source catalog is unreadable",
-            ));
-        };
-        let Some(status) = item
-            .get("modelprepper_status")
-            .and_then(serde_json::Value::as_str)
-        else {
-            return Err(Error::new(
-                "invalid_discovery",
-                "reviewed source catalog is unreadable",
-            ));
-        };
-        let mut parsed_roles = Vec::with_capacity(roles.len());
-        for role in roles {
-            let Some(role) = role.as_str() else {
-                return Err(Error::new(
-                    "invalid_discovery",
-                    "reviewed source catalog is unreadable",
-                ));
-            };
-            parsed_roles.push(role.to_string());
-        }
-        sources.push(Source {
-            id: id.to_string(),
-            roles: parsed_roles,
-            status: status.to_string(),
-        });
-    }
-    Ok(sources)
+fn catalog() -> Result<Catalog> {
+    serde_json::from_str::<Catalog>(CATALOG)
+        .ok()
+        .filter(|catalog| catalog.schema_version == 1)
+        .ok_or_else(|| Error::new("invalid_discovery", "reviewed source catalog is unreadable"))
 }
 
 #[cfg(test)]

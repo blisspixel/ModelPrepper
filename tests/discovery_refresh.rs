@@ -393,3 +393,34 @@ fn monitored_preview_is_offline_and_rejects_inconsistent_input_before_network() 
     );
     assert!(!dir.path().join("next").exists());
 }
+
+#[test]
+fn empty_baseline_is_visible_before_contacting_a_publisher() {
+    let dir = fixture();
+    let mut empty = scan("org", "created");
+    empty["candidates"] = json!([]);
+    save(&dir, "org-created.json", &empty);
+    save(&dir, "org-modified.json", &scan("org", "modified"));
+    let preview = report(&dir, PREVIEW);
+    assert_eq!(preview["empty_files"], json!(["org-created.json"]));
+    assert_eq!(preview["scans"][0]["previous_rows"], 0);
+    assert_eq!(preview["scans"][1]["previous_rows"], 1);
+    let args = [
+        "discovery-refresh",
+        "--baseline",
+        "saved",
+        "--fail-on-empty",
+    ];
+    let out = run(&dir, &args, false);
+    assert!(!out.status.success());
+    let flagged: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(flagged["network_contact"], false);
+    assert_eq!(flagged["empty_files"], preview["empty_files"]);
+    assert!(
+        String::from_utf8(run(&dir, &args, true).stdout)
+            .unwrap()
+            .contains("capitalization")
+    );
+    save(&dir, "org-created.json", &scan("org", "created"));
+    assert_eq!(report(&dir, &args)["empty_files"], json!([]));
+}

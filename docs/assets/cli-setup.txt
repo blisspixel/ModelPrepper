@@ -1,8 +1,8 @@
 preview  no files written
-  models  /tmp/modelprepper-demo-AxLpBd/vault/models
-  catalog  /tmp/modelprepper-demo-AxLpBd/vault/catalog
-  downloads  /tmp/modelprepper-demo-AxLpBd/vault/modelprepper-stage
-  config  /tmp/modelprepper-demo-AxLpBd/config.toml
+  models  /tmp/modelprepper-demo-XBvb9t/vault/models
+  catalog  /tmp/modelprepper-demo-XBvb9t/vault/catalog
+  downloads  /tmp/modelprepper-demo-XBvb9t/vault/modelprepper-stage
+  config  /tmp/modelprepper-demo-XBvb9t/config.toml
   disk free  31.3 GB (29.2 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)

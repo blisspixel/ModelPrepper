@@ -52,6 +52,8 @@ pub struct ToolLinksReport {
     pub verified_requested: bool,
     pub all_verified: Option<bool>,
     pub links: Vec<PlanToolLink>,
+    pub unlinked_models: Vec<super::PreservedCopy>,
+    pub unlinked_tool_sets: Vec<super::PreservedCopy>,
     pub network_contact: bool,
     pub executed: bool,
     pub transfer_authorized: bool,
@@ -343,6 +345,16 @@ pub fn tool_links(
             note,
         });
     }
+    // Only the requested plan can be a gap in a filtered report. A linked
+    // counterpart may have other associations outside this view.
+    let linked: std::collections::BTreeSet<_> = stored
+        .iter()
+        .flat_map(|pair| [pair.model.plan_id.as_str(), pair.tools.plan_id.as_str()])
+        .collect();
+    let (unlinked_tool_sets, unlinked_models) = super::preserved_copies(&catalog, plan_filter)?
+        .into_iter()
+        .filter(|copy| !linked.contains(copy.plan_id.as_str()))
+        .partition(|copy| copy.repo_id.starts_with("local-tools/"));
     // Release the catalog writer lock before hashing files on disk.
     drop(catalog);
 
@@ -390,6 +402,8 @@ pub fn tool_links(
         verified_requested: verify,
         all_verified: (verify && !links.is_empty()).then_some(all_ok),
         links,
+        unlinked_models,
+        unlinked_tool_sets,
         network_contact: false,
         executed: false,
         transfer_authorized: false,

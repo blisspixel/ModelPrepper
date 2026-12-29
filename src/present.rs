@@ -2554,13 +2554,34 @@ pub fn render_tool_link_change(change: &crate::vault::ToolLinkChange) -> String 
 }
 
 pub fn render_tool_links(report: &crate::vault::ToolLinksReport) -> String {
-    if report.links.is_empty() {
-        return "No linked model plans and tool sets. Use modelprepper link-tools to associate a preserved model with a kept tool set.".into();
-    }
     let mut lines = vec![format!(
         "Linked model plans and tool sets ({})",
         report.links.len()
     )];
+    for (label, copies) in [
+        ("Models without linked tools", &report.unlinked_models),
+        (
+            "Tool sets without linked models",
+            &report.unlinked_tool_sets,
+        ),
+    ] {
+        if !copies.is_empty() {
+            lines.push(format!("{label} ({})", copies.len()));
+            for copy in copies {
+                lines.push(format!(
+                    "  {}  {}",
+                    sanitize_terminal(&copy.repo_id),
+                    sanitize_terminal(&copy.plan_id)
+                ));
+            }
+        }
+    }
+    if report.links.is_empty()
+        || !report.unlinked_models.is_empty()
+        || !report.unlinked_tool_sets.is_empty()
+    {
+        lines.push("Use modelprepper link-tools to associate a preserved model with a kept tool set. Unlinked plans are not hashed.".into());
+    }
     for link in &report.links {
         lines.push(format!(
             "\n  Model  {} ({})  saved: yes  verified: {}  replicas: {}",
@@ -2587,7 +2608,7 @@ pub fn render_tool_links(report: &crate::vault::ToolLinksReport) -> String {
         }
         lines.push(format!("  Tested {}", link.tested));
     }
-    if !report.verified_requested {
+    if !report.verified_requested && !report.links.is_empty() {
         lines.push("\nPass --verify to hash linked model and tool files on disk.".into());
     }
     lines.push(
@@ -3321,6 +3342,9 @@ pub fn render_discovery(
     };
     let mut lines = vec![verdict(color, columns, YELLOW, word, "  offline")];
     if report.supported {
+        if let Some(date) = &report.reviewed_at {
+            lines.push(field(columns, "reviewed", date));
+        }
         if let Some(role) = &report.role {
             lines.push(field(columns, "constraint", &format!("role {role}")));
         }
@@ -3345,6 +3369,9 @@ pub fn render_discovery(
                     item.status
                 ),
             ));
+            for url in &item.references {
+                lines.push(format!("  {}", sanitize_terminal(url)));
+            }
         }
     }
     lines.push(next_line(

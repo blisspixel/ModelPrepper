@@ -23,6 +23,7 @@ pub(crate) struct Report {
     max_pages_total: u32,
     scans: Vec<Scan>,
     pub(crate) partial_scans: usize,
+    pub(crate) empty_files: Vec<String>,
     monitor_enabled: bool,
     pub(crate) monitor_event_count: Option<usize>,
     pub(crate) monitor_restriction_count: Option<usize>,
@@ -49,6 +50,7 @@ struct Scan {
     max_pages: u32,
     previous_at_utc: String,
     previous_partial: bool,
+    previous_rows: usize,
     status: &'static str,
     error_code: Option<&'static str>,
     retry_after_seconds: Option<u64>,
@@ -94,6 +96,7 @@ pub(crate) fn prepare(directory: &Path, output: Option<&Path>) -> Result<Plan> {
             max_pages: old.query.max_pages,
             previous_at_utc: old.retrieved_at_utc.clone(),
             previous_partial: old.partial,
+            previous_rows: old.candidates.len(),
             status: "planned",
             error_code: None,
             retry_after_seconds: None,
@@ -113,6 +116,11 @@ pub(crate) fn prepare(directory: &Path, output: Option<&Path>) -> Result<Plan> {
             publisher_host: "huggingface.co",
             scan_count: scans.len(),
             max_pages_total: scans.iter().map(|s| s.max_pages).sum(),
+            empty_files: scans
+                .iter()
+                .filter(|s| s.previous_rows == 0)
+                .map(|s| s.file_name.clone())
+                .collect(),
             scans,
             partial_scans: 0,
             monitor_enabled: false,
@@ -171,6 +179,7 @@ impl Plan {
         )?;
         batch::create_output(&changes)?;
         report.mode = "check";
+        report.empty_files.clear();
         report.output_created = true;
         report.guidance = "Keep earlier evidence. Partial scans cover only a bounded window. Missing rows never establish removal.";
         for (item, old) in report.scans.iter_mut().zip(self.previous) {
@@ -200,6 +209,9 @@ impl Plan {
             save_snapshot(&scans.join(&item.file_name), &current)?;
             save_json(&changes.join(&item.file_name), &diff)?;
             report.observed_rows += current.candidates.len();
+            if current.candidates.is_empty() {
+                report.empty_files.push(item.file_name.clone());
+            }
             item.status = if current.partial {
                 report.partial_scans += 1;
                 "partial"
@@ -250,6 +262,9 @@ pub(crate) fn render(report: &Report) -> String {
             "  {}  {}  {} per page, up to {} pages",
             scan.file_name, scan.status, scan.limit, scan.max_pages
         );
+        if scan.previous_rows == 0 {
+            row.push_str("  empty baseline");
+        }
         if scan.previous_partial {
             row.push_str("  previous scan partial");
         }
@@ -276,6 +291,9 @@ pub(crate) fn render(report: &Report) -> String {
     }
     if let Some(count) = report.monitor_restriction_count {
         lines.push(format!("New restrictions on {count} repositories"));
+    }
+    if !report.empty_files.is_empty() {
+        lines.push("Empty scans returned no listings. Check the publisher name and capitalization before relying on this window.".into());
     }
     lines.push(report.guidance.into());
     lines.join("\n")

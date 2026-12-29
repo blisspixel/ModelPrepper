@@ -63,6 +63,51 @@ pub const GUIDES: &[Guide] = &[
         ],
     },
     Guide {
+        id: "documents",
+        title: "Search local documents and check citations",
+        files: &[
+            "Save a document reader, page renderer, OCR engine and language data for your scans. Keep private documents and derived indexes outside the tool folder.",
+            "Keep the embedding model and tokenizer, any reranker and the index software. Record page mapping, chunk boundaries, query and document settings, and how to rebuild from scratch.",
+            "Include a harmless two-page scan with a different code on each page and a plain text answer key outside the index.",
+        ],
+        test: "Disconnect and rebuild an empty index from the scan. Ask for the second code, open the cited page and compare it with the answer. Check that an unrelated query produces no invented citation.",
+        fallback: "If embeddings fail, search locally extracted text by keyword and verify the page by eye. Keep the original pages available when OCR fails.",
+        sources: &[
+            "https://tesseract-ocr.github.io/tessdoc/Data-Files.html",
+            "https://www.sbert.net/examples/sentence_transformer/applications/semantic-search/README.html",
+        ],
+    },
+    Guide {
+        id: "transcribe",
+        title: "Transcribe a recording offline",
+        files: &[
+            "Keep a CPU build of whisper.cpp, its libraries and a compatible model for the language you need. Include any separate voice activity detector model your settings require.",
+            "Save FFmpeg with a decoder for your recorder's format. For whisper-cli, test conversion to mono 16 kHz, 16-bit PCM WAV.",
+            "Keep a short nonprivate recording in the original format, a converted copy and an expected transcript with a date and several numbers.",
+        ],
+        test: "Disconnect and start with empty caches. Convert the original recording, transcribe with an explicit local model and compare dates and numbers with the reference. Record elapsed time and memory use.",
+        fallback: "Try the saved WAV to isolate decoder failures. On a slow CPU, test a smaller model in the same language and check critical words against the audio.",
+        sources: &[
+            "https://github.com/ggml-org/whisper.cpp",
+            "https://ffmpeg.org/ffmpeg.html",
+        ],
+    },
+    Guide {
+        id: "vision",
+        title: "Check that a model can see an image",
+        files: &[
+            "Save a vision-capable runtime and image decoder. For a split llama.cpp model, record the exact GGUF and matching multimodal projector files, their digests and local launch paths.",
+            "For Transformers, keep the processor configuration, tokenizer and multimodal chat template with the pinned checkpoint. Record image size limits and preprocessing settings.",
+            "Include two small local images with the same shapes in opposite positions. Use neutral filenames and keep the answers separate.",
+        ],
+        test: "Disconnect and start a new chat for each image. Ask which shape is on the left with the same prompt. Check both answers against the images. Repeat without an image to catch guesses.",
+        fallback: "If text works but images fail, check the projector, processor and decoder first. Record the failure and retry with a smaller image. Note the resolution that worked.",
+        sources: &[
+            "https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md",
+            "https://huggingface.co/docs/transformers/chat_templating_multimodal",
+        ],
+    },
+    Guide {
         id: "modify",
         title: "Modify weights or convert a model",
         files: &[
@@ -110,7 +155,7 @@ pub fn report(topic: Option<&str>) -> crate::Result<GuideReport> {
         Some(id) => std::slice::from_ref(GUIDES.iter().find(|g| g.id == id).ok_or_else(|| {
             crate::Error::new(
                 "unknown_tool_guide",
-                "Choose run, agent, coding, modify or recover.",
+                "Choose run, agent, coding, documents, transcribe, vision, modify or recover.",
             )
         })?),
     };

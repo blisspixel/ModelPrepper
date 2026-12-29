@@ -1847,12 +1847,30 @@ fn tool_guides_work_without_a_vault_and_tool_restore_requires_its_own_preview() 
     };
     let all = json(&["tool-guide", "--json"]);
     assert_eq!(all["network_contact"], false);
-    assert_eq!(all["guides"].as_array().unwrap().len(), 5);
-    for topic in ["run", "agent", "coding", "modify", "recover"] {
+    let topics = [
+        "run",
+        "agent",
+        "coding",
+        "documents",
+        "transcribe",
+        "vision",
+        "modify",
+        "recover",
+    ];
+    assert_eq!(all["guides"].as_array().unwrap().len(), topics.len());
+    for topic in topics {
         let only = json(&["tool-guide", topic]);
         assert_eq!(only["guides"].as_array().unwrap().len(), 1);
         let guide = &only["guides"][0];
         assert_eq!(guide["id"], topic);
+        assert!(all["guides"].as_array().unwrap().contains(guide));
+        assert!(
+            guide["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|url| url.as_str().unwrap().starts_with("https://"))
+        );
         let rendered = text(&["tool-guide", topic]);
         for key in ["test", "fallback"] {
             assert!(rendered.contains(guide[key].as_str().unwrap()));
@@ -1964,6 +1982,18 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
     ]);
     let tool_id = kept["plan_id"].as_str().unwrap();
 
+    let gaps = json(&["tool-links", "--config", cfg, "--verify"]);
+    assert_eq!(gaps["unlinked_models"][0]["plan_id"], model_id);
+    assert_eq!(gaps["unlinked_tool_sets"][0]["plan_id"], tool_id);
+    assert!(gaps["all_verified"].is_null());
+    for (id, present, absent) in [
+        (model_id, "unlinked_models", "unlinked_tool_sets"),
+        (tool_id, "unlinked_tool_sets", "unlinked_models"),
+    ] {
+        let filtered = json(&["tool-links", "--config", cfg, "--plan", id]);
+        assert_eq!(filtered[present][0]["plan_id"], id);
+        assert_eq!(filtered[absent], serde_json::json!([]));
+    }
     let linked = json(&[
         "link-tools",
         "--config",
@@ -1992,6 +2022,8 @@ fn link_tools_and_tool_links_separate_saved_verified_and_tested_in_cli() {
     assert_eq!(verified["links"][0]["model"]["verification"], "verified");
     assert_eq!(verified["links"][0]["tools"]["verification"], "verified");
     assert_eq!(verified["links"][0]["tested"], "untested");
+    assert_eq!(verified["unlinked_models"], serde_json::json!([]));
+    assert_eq!(verified["unlinked_tool_sets"], serde_json::json!([]));
 
     // Tamper with the saved tool file and confirm --verify exits nonzero.
     let tool_rev = verified["links"][0]["tools"]["resolved_revision"]

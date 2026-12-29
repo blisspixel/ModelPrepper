@@ -402,6 +402,9 @@ pub enum ReviewCommand {
         /// Exit unsuccessfully on partial coverage, keeping the completed run.
         #[arg(long, requires_all = ["monitor", "check"])]
         fail_on_partial: bool,
+        /// Exit unsuccessfully on a zero-row scan in the latest run or preview.
+        #[arg(long)]
+        fail_on_empty: bool,
         /// Use this configuration for network routing when checking.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -432,6 +435,9 @@ pub enum ReviewCommand {
         /// Return a nonzero status when the latest run contains partial scans.
         #[arg(long)]
         fail_on_partial: bool,
+        /// Exit unsuccessfully on a zero-row scan in the latest run or preview.
+        #[arg(long)]
+        fail_on_empty: bool,
     },
     /// Match chronological publisher scans to recorded reviews and custody offline.
     DiscoveryInbox {
@@ -724,7 +730,7 @@ pub enum LocalCopiesCommand {
     },
     /// Read offline checklists for running, using or modifying local models.
     ToolGuide {
-        /// Choose run, agent, coding, modify or recover. Omit for all five.
+        /// Choose run, agent, coding, documents, transcribe, vision, modify or recover. Omit for all topics.
         topic: Option<String>,
     },
     /// Preview a verified tool set. Confirm to restore it to a new folder.
@@ -772,11 +778,11 @@ pub enum LocalCopiesCommand {
         #[arg(long)]
         remove: bool,
     },
-    /// List linked model plans and tool sets, optionally verifying files on disk.
+    /// List links and unlinked plans. Optionally verify linked files on disk.
     ToolLinks {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
-        /// Optional preserved model plan id to filter links.
+        /// Optional model or tool plan id to filter links and unlinked entries.
         #[arg(long)]
         plan: Option<String>,
         /// Hash each linked model and tool set on disk. Does not execute files.
@@ -1623,6 +1629,7 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             fail_on_change,
             fail_on_restriction,
             fail_on_partial,
+            fail_on_empty,
         } => {
             use crate::hub_discovery::refresh;
             let plan = refresh::prepare(&baseline, output.as_deref())?.with_monitor(monitor)?;
@@ -1638,6 +1645,7 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
                 && !(fail_on_change && report.monitor_event_count.is_some_and(|n| n > 0)
                     || fail_on_restriction
                         && report.monitor_restriction_count.is_some_and(|n| n > 0)
+                    || fail_on_empty && !report.empty_files.is_empty()
                     || fail_on_partial && report.partial_scans > 0);
             show(&view, &report, ok, refresh::render)
         }
@@ -1653,6 +1661,7 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             fail_on_restriction,
             fail_on_change,
             fail_on_partial,
+            fail_on_empty,
         } => {
             use crate::hub_discovery::history::monitor;
             let mut report = monitor::build(&directories)?;
@@ -1662,6 +1671,7 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             let ok = !(fail_on_change && report.event_count > 0
                 || fail_on_recorded_change && report.recorded_event_count.is_some_and(|n| n > 0)
                 || fail_on_restriction && report.restriction_count > 0
+                || fail_on_empty && !report.latest_empty_files.is_empty()
                 || fail_on_partial && report.latest_partial_scans > 0);
             show(&view, &report, ok, monitor::render)
         }

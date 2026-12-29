@@ -297,7 +297,7 @@ pub(crate) fn preview(
     }
     Ok(Lineup {
         schema_version: 1,
-        list_date: "2026-12-17",
+        list_date: "2026-12-29",
         target_memory_bytes: target,
         remaining_quota_bytes: quota,
         remaining_week_bytes: remaining,

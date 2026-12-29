@@ -297,6 +297,11 @@ fn render_retention_tab(ret: &RetentionPreviewReport, lines: &mut Vec<String>) {
 
 fn render_tools_tab(links: &ToolLinksReport, lines: &mut Vec<String>) {
     lines.push(format!(
+        "Unlinked models: {}  Unlinked tool sets: {}",
+        links.unlinked_models.len(),
+        links.unlinked_tool_sets.len()
+    ));
+    lines.push(format!(
         "Linked model/tool sets: {} (catalog-only; run `tool-links --verify` to hash disk)",
         links.links.len()
     ));

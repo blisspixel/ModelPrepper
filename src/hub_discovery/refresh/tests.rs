@@ -267,3 +267,27 @@ fn monitored_restriction_uses_the_observation_already_fetched() {
     assert_eq!(monitor["events"][0]["restrictions_added"], json!(["gated"]));
     assert_eq!(monitor["recorded_event_count"], Value::Null);
 }
+
+#[test]
+fn checked_empty_files_describe_new_responses_only() {
+    let (_dir, input, out) = setup(&[("org", "created", 1), ("org", "modified", 1)]);
+    let path = input.join("org-created.json");
+    let mut empty = read(&path);
+    empty["candidates"] = json!([]);
+    fs::write(path, empty.to_string()).unwrap();
+    let plan = prepare(&input, Some(&out))
+        .unwrap()
+        .with_monitor(true)
+        .unwrap();
+    let (report, _) = run(
+        plan,
+        &out,
+        vec![page("org/one", ""), response(200, "", b"[]")],
+    );
+    assert!(report.ok);
+    assert_eq!(report.empty_files, ["org-modified.json"]);
+    assert_eq!(
+        read(&out.join("monitor.json"))["latest_empty_files"],
+        json!(report.empty_files)
+    );
+}
