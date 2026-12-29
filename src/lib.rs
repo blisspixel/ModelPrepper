@@ -33,6 +33,7 @@ pub mod runtime_release;
 pub mod schedule;
 mod scout;
 pub mod settings;
+mod survival;
 pub mod tool_guide;
 pub mod transfer;
 pub mod tui;

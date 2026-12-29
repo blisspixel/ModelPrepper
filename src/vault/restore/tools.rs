@@ -154,7 +154,7 @@ pub(super) fn restore_with(
         progress(done, total);
         Ok(())
     };
-    let size_bytes = sweep_published_with(&source, &bundle.files, &mut tick)?;
+    let size_bytes = sweep_published_with(&source, &bundle.files, FilePurpose::Tool, &mut tick)?;
     let preview = digest(
         &serde_json::to_vec(&(
             "modelprepper.restore-tools.v1",
@@ -225,7 +225,7 @@ pub(super) fn restore_with(
             if !names.iter().eq(files.iter().map(|file| &file.path)) {
                 return Err(changed());
             }
-            sweep_published_with(&destination, &bundle.files, &mut tick)?;
+            sweep_published_with(&destination, &bundle.files, FilePurpose::Tool, &mut tick)?;
             check_output()?;
             seal::reservation_fits(fs4::available_space(&destination).map_err(io)?, 0, reserve)
         };

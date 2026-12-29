@@ -1,4 +1,4 @@
-//! Size the first additional copy of each original without a recorded replica.
+//! Size first copies and full replacements for gaps in verified replica coverage.
 use super::{db, identities, open_catalog};
 use crate::{Config, Error, Result, collection::measured_total, present::human_pair, validation};
 use serde::Serialize;
@@ -12,12 +12,10 @@ pub(crate) struct Report {
     recorded_originals: usize,
     originals_without_backup: usize,
     originals_without_verified_replica: usize,
-    unmeasured_originals: usize,
-    known_payload_bytes: u64,
-    required_payload_bytes: Option<u64>,
+    #[serde(flatten)]
+    first_copy_budget: Estimate,
+    verified_replica_budget: Estimate,
     available_bytes: Option<u64>,
-    fits_payload: Option<bool>,
-    shortfall_bytes: Option<u64>,
     entries: Vec<Entry>,
     network_contact: bool,
     vault_mutated: bool,
@@ -29,6 +27,63 @@ pub(crate) struct Report {
 }
 
 #[derive(Serialize)]
+struct Estimate {
+    unmeasured_originals: usize,
+    known_payload_bytes: u64,
+    required_payload_bytes: Option<u64>,
+    fits_payload: Option<bool>,
+    shortfall_bytes: Option<u64>,
+}
+
+impl Estimate {
+    fn from_entries<'a>(
+        entries: impl Iterator<Item = &'a Entry>,
+        available_bytes: Option<u64>,
+    ) -> Result<Self> {
+        let mut known_payload_bytes = 0u64;
+        let mut unmeasured_originals = 0;
+        for entry in entries {
+            if let Some(bytes) = entry.payload_bytes {
+                known_payload_bytes = known_payload_bytes.checked_add(bytes).ok_or_else(|| {
+                    Error::new(
+                        "size_overflow",
+                        "replica payload total exceeds u64 capacity",
+                    )
+                })?;
+            } else {
+                unmeasured_originals += 1;
+            }
+        }
+        let required_payload_bytes = (unmeasured_originals == 0).then_some(known_payload_bytes);
+        let budget = required_payload_bytes.zip(available_bytes);
+        Ok(Self {
+            unmeasured_originals,
+            known_payload_bytes,
+            required_payload_bytes,
+            fits_payload: budget.map(|(required, available)| required <= available),
+            shortfall_bytes: budget.map(|(required, available)| required.saturating_sub(available)),
+        })
+    }
+
+    fn describe(&self, available_bytes: Option<u64>) -> String {
+        let mut description = format!(
+            "{} measured, {} unmeasured originals",
+            human_pair(self.known_payload_bytes),
+            self.unmeasured_originals
+        );
+        if available_bytes.is_some() {
+            let verdict = match self.shortfall_bytes {
+                Some(0) => "payload fits".into(),
+                Some(bytes) => format!("{} short", human_pair(bytes)),
+                None => "fit unknown".into(),
+            };
+            description.push_str(&format!(", {verdict}"));
+        }
+        description
+    }
+}
+
+#[derive(Serialize)]
 struct Entry {
     plan_id: String,
     repo_id: String,
@@ -37,6 +92,8 @@ struct Entry {
     original_status: String,
     replica_count: u32,
     verified_replicas: u32,
+    latest_verified_replica_volume: Option<String>,
+    latest_verified_replica_at: Option<String>,
     damaged_replicas: u32,
     unverified_replicas: u32,
     needs_first_replica: bool,
@@ -65,27 +122,43 @@ pub(crate) fn build(config: &Config, available_bytes: Option<u64>) -> Result<Rep
     let mut config = config.clone();
     config.inspect_only = true;
     let catalog = open_catalog(&config, false)?;
-    identities(&catalog, &config)?;
+    // The catalog constrains unique text IDs, but different spellings of
+    // the same UUID cannot establish distinct volume identities.
+    let mut ids = std::collections::HashSet::new();
+    for (volume, _) in identities(&catalog, &config)?.volumes {
+        if !ids.insert(uuid::Uuid::parse_str(&volume.volume_id).map_err(|_| invalid())?) {
+            return Err(invalid());
+        }
+    }
     // Join history only to actual copies on the same volume. Stale history
     // for a different copy cannot provide evidence of a backup.
     let mut query = catalog.db.prepare(
-        "WITH counts AS (
-            SELECT r.plan_id, COUNT(*) AS copies,
-                COUNT(*) FILTER (WHERE h.status = 'verified') AS verified,
-                COUNT(*) FILTER (WHERE h.status = 'damaged') AS damaged,
-                COUNT(*) FILTER (WHERE v.label IS NULL OR r.volume_label = c.volume_label) AS invalid
+        "WITH placements AS (
+            SELECT r.plan_id, r.volume_label, h.status, h.last_verified_at,
+                v.label IS NULL OR r.volume_label = c.volume_label AS invalid,
+                ROW_NUMBER() OVER (PARTITION BY r.plan_id ORDER BY
+                    CASE WHEN h.status = 'verified' THEN h.last_verified_at END DESC,
+                    r.volume_label) AS position
             FROM replicas r JOIN custody c ON c.plan_id = r.plan_id
             LEFT JOIN volumes v ON v.label = r.volume_label
             LEFT JOIN verification_history h ON h.copy_kind = 'replica'
                 AND h.plan_id = r.plan_id AND h.volume_label = r.volume_label
-            GROUP BY r.plan_id
+        ), counts AS (
+            SELECT plan_id, COUNT(*) AS copies,
+                COUNT(*) FILTER (WHERE status = 'verified') AS verified,
+                COUNT(*) FILTER (WHERE status = 'damaged') AS damaged,
+                COUNT(*) FILTER (WHERE invalid) AS invalid,
+                MAX(volume_label) FILTER (WHERE status = 'verified' AND position = 1) AS latest_volume,
+                MAX(last_verified_at) FILTER (WHERE status = 'verified') AS latest_at
+            FROM placements GROUP BY plan_id
         )
         SELECT CASE WHEN octet_length(c.plan_id) = 64 THEN c.plan_id END,
             CASE WHEN octet_length(c.repo_id) <= 256 THEN c.repo_id END,
             v.label, EXISTS(SELECT 1 FROM protected_plans WHERE plan_id = c.plan_id),
             COALESCE(h.status, 'unverified'), COALESCE(n.copies, 0),
             COALESCE(n.verified, 0), COALESCE(n.damaged, 0), COALESCE(n.invalid, 0),
-            CASE WHEN octet_length(c.manifest) <= ?1 THEN c.manifest END
+            CASE WHEN octet_length(c.manifest) <= ?1 THEN c.manifest END,
+            n.latest_volume, n.latest_at
         FROM custody c
         LEFT JOIN volumes v ON v.label = c.volume_label
         LEFT JOIN counts n ON n.plan_id = c.plan_id
@@ -95,9 +168,6 @@ pub(crate) fn build(config: &Config, available_bytes: Option<u64>) -> Result<Rep
     ).map_err(db)?;
     let mut rows = query.query([MAX_MANIFEST_BYTES]).map_err(db)?;
     let mut entries = Vec::new();
-    let mut known_payload_bytes = 0u64;
-    let mut originals_without_backup = 0;
-    let mut unmeasured_originals = 0;
     while let Some(row) = rows.next().map_err(db)? {
         if entries.len() >= MAX_ORIGINALS {
             return Err(Error::new(
@@ -117,20 +187,6 @@ pub(crate) fn build(config: &Config, available_bytes: Option<u64>) -> Result<Rep
         let verified_replicas = row.get::<_, u32>(6).map_err(db)?;
         let damaged_replicas = row.get::<_, u32>(7).map_err(db)?;
         let payload_bytes = row.get_ref(9).map_err(db)?.as_str().ok().and_then(measure);
-        let needs_first_replica = replica_count == 0;
-        if needs_first_replica {
-            originals_without_backup += 1;
-            if let Some(bytes) = payload_bytes {
-                known_payload_bytes = known_payload_bytes.checked_add(bytes).ok_or_else(|| {
-                    Error::new(
-                        "size_overflow",
-                        "replica payload total exceeds u64 capacity",
-                    )
-                })?;
-            } else {
-                unmeasured_originals += 1;
-            }
-        }
         entries.push(Entry {
             plan_id,
             repo_id,
@@ -139,28 +195,27 @@ pub(crate) fn build(config: &Config, available_bytes: Option<u64>) -> Result<Rep
             original_status: row.get(4).map_err(db)?,
             replica_count,
             verified_replicas,
+            latest_verified_replica_volume: row.get(10).map_err(db)?,
+            latest_verified_replica_at: row
+                .get::<_, Option<i64>>(11)
+                .map_err(db)?
+                .map(super::upstream::utc),
             damaged_replicas,
             unverified_replicas: replica_count - verified_replicas - damaged_replicas,
-            needs_first_replica,
+            needs_first_replica: replica_count == 0,
             payload_bytes,
         });
     }
-    let required_payload_bytes = (unmeasured_originals == 0).then_some(known_payload_bytes);
-    let budget = required_payload_bytes.zip(available_bytes);
+    let missing = entries.iter().filter(|e| e.needs_first_replica);
+    let without_verified = entries.iter().filter(|e| e.verified_replicas == 0);
     Ok(Report {
         schema_version: 1,
         recorded_originals: entries.len(),
-        originals_without_backup,
-        originals_without_verified_replica: entries
-            .iter()
-            .filter(|e| e.verified_replicas == 0)
-            .count(),
-        unmeasured_originals,
-        known_payload_bytes,
-        required_payload_bytes,
+        originals_without_backup: missing.clone().count(),
+        originals_without_verified_replica: without_verified.clone().count(),
+        first_copy_budget: Estimate::from_entries(missing, available_bytes)?,
+        verified_replica_budget: Estimate::from_entries(without_verified, available_bytes)?,
         available_bytes,
-        fits_payload: budget.map(|(required, available)| required <= available),
-        shortfall_bytes: budget.map(|(required, available)| required.saturating_sub(available)),
         entries,
         network_contact: false,
         vault_mutated: false,
@@ -181,21 +236,18 @@ pub(crate) fn render(report: &Report) -> String {
             report.originals_without_verified_replica
         ),
         format!(
-            "First replicas  {} measured, {} unmeasured originals",
-            human_pair(report.known_payload_bytes),
-            report.unmeasured_originals
+            "First replicas  {}",
+            report.first_copy_budget.describe(report.available_bytes)
+        ),
+        format!(
+            "One full copy per original lacking a verified replica  {}",
+            report
+                .verified_replica_budget
+                .describe(report.available_bytes)
         ),
     ];
     if let Some(available) = report.available_bytes {
-        let verdict = match report.shortfall_bytes {
-            Some(0) => "payload fits".into(),
-            Some(bytes) => format!("{} short", human_pair(bytes)),
-            None => "fit unknown".into(),
-        };
-        lines.push(format!(
-            "Usable payload budget  {}  {verdict}",
-            human_pair(available)
-        ));
+        lines.push(format!("Usable payload budget  {}", human_pair(available)));
     }
     for row in &report.entries {
         let size = row
@@ -214,6 +266,12 @@ pub(crate) fn render(report: &Report) -> String {
             row.damaged_replicas,
             row.unverified_replicas
         ));
+        if let (Some(volume), Some(time)) = (
+            &row.latest_verified_replica_volume,
+            &row.latest_verified_replica_at,
+        ) {
+            lines.push(format!("  Latest verified replica  {volume}  {time}"));
+        }
     }
     lines.push(report.guidance.into());
     lines.join("\n")

@@ -2371,6 +2371,52 @@ fn tool_sources_need_a_portable_name_a_dedicated_folder_and_room_on_disk() {
 }
 
 #[test]
+fn git_lfs_pointer_rejected_for_new_and_legacy_tool_kits() {
+    let (_dir, config, stage) = setup();
+    let source = stage.with_file_name("tools");
+    let parent = stage.with_file_name("exports");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&parent).unwrap();
+    let runner = source.join("runner");
+    fs::write(&runner, b"payload").unwrap();
+    let preview = keep_tools(&config, &source, "runtime", None).unwrap();
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 7\n",
+        digest(b"payload")
+    );
+    fs::write(&runner, &pointer).unwrap();
+    for token in [None, Some(preview.preview.as_str())] {
+        failure(
+            keep_tools(&config, &source, "runtime", token),
+            "git_lfs_pointer",
+        );
+    }
+    assert_eq!(count(&config, "SELECT COUNT(*) FROM custody"), 0);
+    assert!(!preview.destination.exists());
+
+    // Recreate an older v1 kit whose stored bytes are indeed just the pointer.
+    let files = [
+        serde_json::json!({"path":"runner","sha256":digest(pointer.as_bytes()),"size_bytes":pointer.len()}),
+    ];
+    let revision = digest(&serde_json::to_vec(&("modelprepper.tools.v1", files)).unwrap());
+    let saved = import_baseline(
+        &config,
+        &source,
+        "local-tools/runtime",
+        &revision[..40],
+        "primary",
+    )
+    .unwrap();
+    assert!(verify_sealed(&config, &saved.plan_id).unwrap().matched);
+    failure(
+        restore_tools(&config, &saved.plan_id, &parent, None),
+        "git_lfs_pointer",
+    );
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(&runner).unwrap(), pointer);
+}
+
+#[test]
 fn too_many_tool_files_are_refused_before_publishing() {
     let (_dir, config, stage) = setup();
     let source = stage.with_file_name("tools");

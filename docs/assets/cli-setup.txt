@@ -1,8 +1,8 @@
 preview  no files written
-  models  /tmp/modelprepper-demo-DJifo9/vault/models
-  catalog  /tmp/modelprepper-demo-DJifo9/vault/catalog
-  downloads  /tmp/modelprepper-demo-DJifo9/vault/modelprepper-stage
-  config  /tmp/modelprepper-demo-DJifo9/config.toml
+  models  /tmp/modelprepper-demo-NwMVpl/vault/models
+  catalog  /tmp/modelprepper-demo-NwMVpl/vault/catalog
+  downloads  /tmp/modelprepper-demo-NwMVpl/vault/modelprepper-stage
+  config  /tmp/modelprepper-demo-NwMVpl/config.toml
   disk free  31.5 GB (29.4 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)

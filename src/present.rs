@@ -2312,6 +2312,12 @@ pub fn render_news_inbox(report: &crate::news::NewsInboxReport) -> String {
             report.deceptive_link_count,
             report.stale_item_count
         ),
+        format!(
+            "  Dates           {} undated, {} future, {} feed(s) without recent items",
+            report.unknown_date_item_count,
+            report.future_date_item_count,
+            report.feeds_without_recent_items
+        ),
     ];
     if !report.contradictions.is_empty() {
         lines.push(format!(
@@ -2334,6 +2340,9 @@ pub fn render_news_inbox(report: &crate::news::NewsInboxReport) -> String {
         }
         if item.deceptive_link {
             tags.push("deceptive-link");
+        }
+        if matches!(item.freshness, crate::news::NewsFreshness::Future) {
+            tags.push("future");
         }
         if item.stale {
             tags.push("stale");
