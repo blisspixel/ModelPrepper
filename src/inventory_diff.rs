@@ -26,6 +26,7 @@ pub(crate) struct Comparison {
     layout_changed: bool,
     tokenizer_directory_changed: bool,
     unchanged: usize,
+    unclassified_safetensors_to_review: Vec<String>,
     changes: Vec<Change>,
     shared_weights: Vec<SharedWeight>,
     shared_weight_bytes: u64,
@@ -110,6 +111,7 @@ struct Side {
     license_paths: Vec<String>,
     weight_paths: usize,
     weights_without_sha256: usize,
+    unclassified_safetensors_paths: usize,
 }
 
 #[derive(Serialize)]
@@ -202,6 +204,10 @@ fn index(inventory: Inventory, sizes: &mut BTreeMap<String, u64>) -> Result<(Sid
         license_paths: inventory.license.paths,
         weight_paths,
         weights_without_sha256,
+        unclassified_safetensors_paths: files
+            .values()
+            .filter(|f| f.unclassified_safetensors())
+            .count(),
     };
     Ok((side, files))
 }
@@ -289,6 +295,7 @@ pub(crate) fn compare(previous: &Path, current: &Path, select: &[String]) -> Res
     }
     let paths: std::collections::BTreeSet<_> = left.keys().chain(right.keys()).cloned().collect();
     let mut changes = Vec::new();
+    let mut unclassified_safetensors_to_review = Vec::new();
     let mut unchanged = 0;
     let terms_files_changed = terms_files_changed(&left, &right);
     for path in paths {
@@ -298,6 +305,13 @@ pub(crate) fn compare(previous: &Path, current: &Path, select: &[String]) -> Res
             unchanged += 1;
             continue;
         };
+        if old
+            .iter()
+            .chain(&new)
+            .any(SourceFile::unclassified_safetensors)
+        {
+            unclassified_safetensors_to_review.push(path.clone());
+        }
         changes.push(Change {
             path,
             status,
@@ -306,6 +320,7 @@ pub(crate) fn compare(previous: &Path, current: &Path, select: &[String]) -> Res
         });
     }
     Ok(Comparison {
+        unclassified_safetensors_to_review,
         selected_gguf,
         schema_version: 1,
         same_repo_name: previous.repo_id == current.repo_id,
@@ -369,6 +384,15 @@ pub(crate) fn render(report: &Comparison) -> String {
             "    {} weight paths, {} without SHA-256",
             side.weight_paths, side.weights_without_sha256
         ));
+        if side.unclassified_safetensors_paths > 0 {
+            lines.push(format!(
+                "    {} unclassified Safetensors paths outside the weight count",
+                side.unclassified_safetensors_paths
+            ));
+        }
+    }
+    if !report.unclassified_safetensors_to_review.is_empty() {
+        lines.push(format!("Unclassified Safetensors to review  {}  Check the paths below before relying on weight counts.",report.unclassified_safetensors_to_review.len()));
     }
     if report.same_repo_name {
         if report.hub_repo_id_changed == Some(true) || report.hub_created_at_changed == Some(true) {

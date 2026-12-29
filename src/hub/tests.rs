@@ -1411,3 +1411,25 @@ fn metadata_captures_hub_identity_and_refuses_sha256_object_format() {
         Some("2024-03-12T10:20:30.000Z")
     );
 }
+
+#[test]
+fn nested_safetensors_are_visible_without_automatic_selection() {
+    let (mut meta, config) = document();
+    meta["siblings"]
+        .as_array_mut()
+        .unwrap()
+        .push(sibling("experts/model.safetensors", b"extra"));
+    let resolved = inspect(&meta, vec![licenses::MIT.as_bytes().to_vec(), config]).unwrap();
+    assert!(
+        crate::present::render_resolution(&resolved, false, 120)
+            .contains("1 unclassified Safetensors")
+    );
+    let policy = crate::Config::default_for("catalog".into(), "models".into());
+    let preview = crate::build_plan(&policy, &resolved.inventory, u64::MAX).unwrap();
+    assert!(
+        !preview
+            .selected_files
+            .iter()
+            .any(|f| f.path == "experts/model.safetensors")
+    );
+}

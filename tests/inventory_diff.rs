@@ -633,3 +633,40 @@ fn inventory_size_and_path_limits_apply_before_comparison() {
         rejected(run(&link, &path, false), "symlink_rejected");
     }
 }
+
+#[test]
+fn nested_tensor_hints_cover_both_sides_without_promoting_weight_claims() {
+    let mut old = inventory(vec![
+        file("experts/a.safetensors", "other", 7, Some(&"1".repeat(64))),
+        file("experts/b.SAFETENSORS", "other", 8, None),
+        file("experts/c.safetensors", "other", 9, Some(&"2".repeat(64))),
+        file("model.safetensors.index.json", "other", 10, None),
+        weight("model.safetensors", "a", 4),
+    ]);
+    let mut new = old.clone();
+    new["files"][0] = file("experts/a.safetensors", "other", 7, Some(&"3".repeat(64)));
+    new["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(file("extra.safetensors", "other", 11, None));
+    old["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(file("prior.safetensors", "other", 12, None));
+    let report = compare(&old, &new);
+    for side in ["previous", "current"] {
+        assert_eq!(report[side]["unclassified_safetensors_paths"], 4);
+        assert_eq!(report[side]["weight_paths"], 1);
+    }
+    assert_eq!(
+        report["unclassified_safetensors_to_review"],
+        json!([
+            "experts/a.safetensors",
+            "experts/b.SAFETENSORS",
+            "extra.safetensors",
+            "prior.safetensors"
+        ])
+    );
+    assert_eq!(report["shared_weight_bytes"], 4);
+    assert!(text(&old, &new).contains("Unclassified Safetensors to review  4"));
+}

@@ -1784,6 +1784,19 @@ pub fn render_resolution(resolved: &crate::hub::Resolution, color: bool, columns
     if !projectors.is_empty() {
         lines.push(field(columns, "projector", &projectors));
     }
+    let unclassified = resolved
+        .inventory
+        .files
+        .iter()
+        .filter(|file| file.unclassified_safetensors())
+        .count();
+    if unclassified > 0 {
+        lines.push(field(
+            columns,
+            "review",
+            &format!("{unclassified} unclassified Safetensors files outside the weight selection"),
+        ));
+    }
     if let Some(base) = &resolved.inventory.base {
         lines.push(field(
             columns,
