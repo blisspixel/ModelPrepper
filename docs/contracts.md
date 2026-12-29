@@ -277,6 +277,8 @@ status is offline, acquires the writer lock, opens only an existing catalog, and
 
 `status --inspect-only` takes the writer lock and opens the existing catalog with SQLite read-only access. It skips pending volume registration and refuses older supported schemas with `catalog_upgrade_required`. It still needs access to the lock file and SQLite may need journal sidecars. It does not hash model files.
 
+`brief`, `alerts`, `cluster` and `settings` also accept `--inspect-only` for the same catalog opening behavior. The reports retain their own scope. Only `status`, `brief` and `alerts` among these five check configured identities. Plain `settings` can show configuration when catalog usage is unavailable. With `--inspect-only` it propagates the catalog error instead and rejects both `set` and `preset` before making any changes.
+
 An optional Omarchy bar widget in [plugins/omarchy-presence](../plugins/omarchy-presence/README.md) projects this status object. It is not part of the CLI, it is not installed with the binary, and it is not a second custody verdict. Version 0.2.0 requires `status --inspect-only` and never retries without the flag. A refresh passes `--json`. Open inspection uses the same command without `--json` and shows that output as a transcript, not as a new snapshot. A transcript does not clear a failed status or turn text into a malformed snapshot. A timed-out or capped inspection likewise leaves the snapshot and its failure in place. The projection keeps writer-busy, missing config, invalid config, malformed output, timeout, and stale data distinct, and it labels catalog rows as historical provenance. Live shell interactions remain unqualified.
 
 ## Download window and publisher alerts

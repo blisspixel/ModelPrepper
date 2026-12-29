@@ -22,6 +22,8 @@ Laws and their enforcement change. Something lawful to download, keep, modify, r
 
 ## Third-party sources and sharing
 
+Peers can see your network address when you use a separate sharing client. ModelPrepper cannot enforce proxy settings in an external client.
+
 ModelPrepper does not transfer files over peer networks or share them with anyone; see [model sources](model-sources.md#out-of-scope-torrent-transfer-and-sharing). Its documentation names some third-party projects that list copies of models. Naming a project is not an endorsement, a statement that its listings are lawful or licensed for you, or advice to use it. If you obtain files from such a source, or use any other tool to share files, that is your decision and your responsibility, including the license terms, the law where you are, and what your network connection reveals about you. ModelPrepper only checks whether the bytes match the publisher identity it recorded.
 
 ## Preservation and execution

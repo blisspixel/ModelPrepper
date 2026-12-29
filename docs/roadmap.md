@@ -10,7 +10,7 @@ These changes require newer source files than the published preview. The discove
 | --- | --- | --- |
 | Inspect catalog state without upgrading | The [presence widget](../plugins/omarchy-presence/README.md) uses `status --inspect-only` for polling and inspection. | Exercise the panel and shell lifecycle with owner approval in [#19](https://github.com/blisspixel/ModelPrepper/issues/19). |
 | Estimate replica costs from a client | [MCP](interfaces.md#mcp) exposes `vault_replica_budget` with an optional byte allowance. Clients can also use [stateless discovery](agent-skills.md#choose-the-request-format). | Validate host integration in [#151](https://github.com/blisspixel/ModelPrepper/issues/151). A budget grants no permission to copy or retire files. |
-| Preserve an existing install on replacement errors | Both installers check the staged version before publishing and attempt license recovery on executable replacement failure. | Qualify upgrades and recovery on clean systems in [#112](https://github.com/blisspixel/ModelPrepper/issues/112). |
+| Preserve an existing install on replacement errors | Both installers and the built-in CLI updater check the staged version before publishing and attempt license recovery on executable replacement failure. | Qualify upgrades and recovery on clean systems in [#112](https://github.com/blisspixel/ModelPrepper/issues/112). |
 | Keep Linux desktop accessibility available | The [AT-SPI bridge](desktop.md#run-from-a-checkout) uses patched D-Bus dependencies. CI queries the running app for setup controls. | Test with a screen reader. Revisit the compatibility crate when [AccessKit publishes its updated adapter](https://github.com/AccessKit/accesskit/issues/927), tracked in [#177](https://github.com/blisspixel/ModelPrepper/issues/177). |
 | Verify a CLI release before extraction | The [installer's optional online source check](installation.md#verify-release-provenance-before-extraction) verifies the archive against the release workflow, tag and independently reviewed commit. | Exercise clean installs and rollback on each target. Keep trusted checksums for disconnected installs. |
 | Notice a new or edited repository | [Chronological snapshots](contracts.md#compare-discovery-snapshots) compare commits and access flags. [Refresh](contracts.md#refresh-publisher-scans) previews up to 64 named author scans offline. Only `--check` repeats the queries online. | Retain the baseline and each subsequent run for comparison. |
@@ -31,11 +31,21 @@ These changes require newer source files than the published preview. The discove
 
 ## What's next and why
 
-1. **Keep the dependency gates green** ([#148](https://github.com/blisspixel/ModelPrepper/issues/148), [#177](https://github.com/blisspixel/ModelPrepper/issues/177)). Check the CLI and desktop dependency graphs separately. Resolve security advisories before merging and recheck native accessibility after changing the desktop stack. The March 12, 2027 deadline applies to duplicate dependency reviews.
-2. **Prove installation and recovery on real systems** ([#107](https://github.com/blisspixel/ModelPrepper/issues/107), [#112](https://github.com/blisspixel/ModelPrepper/issues/112), [#29](https://github.com/blisspixel/ModelPrepper/issues/29), [#80](https://github.com/blisspixel/ModelPrepper/issues/80), [#137](https://github.com/blisspixel/ModelPrepper/issues/137)). Verify clean Windows x64 and macOS Apple silicon installs, rollback and proxy refusal. Test power loss, physical disconnection and reboot with the data disk absent. Measure workspace use and restore a working task from independent media on each supported OS. Keep `workspace_bytes` null until measured.
-3. **Qualify desktop and first use** ([#150](https://github.com/blisspixel/ModelPrepper/issues/150), [#224](https://github.com/blisspixel/ModelPrepper/issues/224), [#136](https://github.com/blisspixel/ModelPrepper/issues/136)). Test keyboard navigation, narrow layouts, 200% scaling, screen readers and the ten-minute planning drill across platforms. Check hardware estimates when VRAM is unknown. Leaving preview requires owner approval.
-4. **Qualify recovery before removal** ([#134](https://github.com/blisspixel/ModelPrepper/issues/134), [#140](https://github.com/blisspixel/ModelPrepper/issues/140)). Exercise a live donor or mirror recovery against an independently retained review. Demonstrate rejection of wrong or incomplete bytes. Keep retention dry-run only until cross-platform independent-media recovery and reversible removal are proven and the owner approves.
-5. **Check optional interfaces and signatures** ([#151](https://github.com/blisspixel/ModelPrepper/issues/151), [#19](https://github.com/blisspixel/ModelPrepper/issues/19), [#260](https://github.com/blisspixel/ModelPrepper/issues/260)). Test read-only MCP in additional hosts, verify the presence chip in an authorized live desktop session and complete owner review of long-term signature renewal. These tracks remain independent of stable release qualification.
+Choose work by the outcome it changes. The delivery waves below record sequencing for release qualification. Development can proceed independently wherever the relevant safety checks hold.
+
+| Work that can proceed now | What still needs evidence |
+| --- | --- |
+| Improve discovery, source recovery and retention previews ([#134](https://github.com/blisspixel/ModelPrepper/issues/134), [#140](https://github.com/blisspixel/ModelPrepper/issues/140)) | Compare candidates against retained evidence. Keep removal disabled until independent recovery, a live upstream recheck, reversible removal and owner approval are in place. |
+| Improve onboarding and desktop usability ([#136](https://github.com/blisspixel/ModelPrepper/issues/136), [#224](https://github.com/blisspixel/ModelPrepper/issues/224)) | Check keyboard navigation, screen readers, narrow windows, scaling and clean installs on Linux, Windows and macOS. Desktop 1.0 tracks these once, including the remaining manual checks from the [original design](https://github.com/blisspixel/ModelPrepper/issues/150). |
+| Improve updates, storage and recovery ([#112](https://github.com/blisspixel/ModelPrepper/issues/112), [#107](https://github.com/blisspixel/ModelPrepper/issues/107), [#80](https://github.com/blisspixel/ModelPrepper/issues/80)) | Verify updater provenance, test power loss and absent disks, and measure workspace use before setting a bound. Exercise independent media on each target. |
+| Test optional integrations ([#151](https://github.com/blisspixel/ModelPrepper/issues/151), [#19](https://github.com/blisspixel/ModelPrepper/issues/19)) | Check host permissions and shell interactions in authorized sessions. These integrations are optional for CLI releases. |
+| Review dependency exceptions ([#148](https://github.com/blisspixel/ModelPrepper/issues/148), [#177](https://github.com/blisspixel/ModelPrepper/issues/177)) | Recheck the two dependency graphs by March 12, 2027. Remove exceptions as upstream versions converge. |
+
+### Completed work and its limits
+
+- [Readiness and recipes](https://github.com/blisspixel/ModelPrepper/issues/29) have a [documented cross-host Linux task and missing-runtime drill](validation-drills.md). The result applies to that task and runtime.
+- [Network privacy](https://github.com/blisspixel/ModelPrepper/issues/137) covers the native client's [proxy selection and refusal behavior](contracts.md), [local traces](storage.md#local-traces-disk-encryption-and-wiping) and [operator responsibilities](notice.md). A configured route cannot prove anonymity. Recheck privacy before adding any external sharing client.
+- [Versioned owner signatures](https://github.com/blisspixel/ModelPrepper/issues/260) support [renewal and independent trust anchors](post-quantum-signing.md). An [offline recovery test](../tests/signing_recovery.rs) uses disposable keys. Each owner decides whether and when to rotate real keys.
 
 ## Delivered in v0.27.0
 
@@ -129,7 +139,7 @@ The [offline tool guides](offline-tools.md) cover model use, local agents, codin
 
 ## Current delivery order
 
-The implementation work in waves 70 through 76 is recorded for regression testing. Use the remaining qualification steps and waves 77 through 81 to plan new work. Run offline fixtures and native CI for each change. Record the exact binary and platform for each manual drill.
+Waves 70 through 76 record earlier implementation and regression work. Use the remaining qualification steps and waves 77 through 81 to plan new work. Run offline fixtures and native CI for each change. Record the exact binary and platform for each manual drill.
 
 | Wave | Scope and dependencies | Exit evidence |
 | --- | --- | --- |

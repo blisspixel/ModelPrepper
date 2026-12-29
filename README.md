@@ -45,7 +45,7 @@ Already have the files? [Verify an existing folder](docs/getting-started.md#veri
 
 > The knowledge of millions of writers, scientists, and programmers is now compressed into open AI models, and it can be gated, licensed away, or deleted quietly. ModelPrepper is a library for the age of AI: find, verify, and keep the models that carry human knowledge, on disks you own.
 
-Access to code, weights, and documentation can disappear without notice. ModelPrepper prioritizes durability, inspectability, and offline recovery on hardware you own. Read [why ModelPrepper exists](docs/why.md) and [responsibilities and limits](docs/notice.md) before relying on an archive.
+Open code and weights support free expression. Keeping your own copy helps preserve access. A change in publisher access does not establish why a model disappeared. You are responsible for what you download, keep, run and share, including licenses, export controls and local law. Read [why ModelPrepper exists](docs/why.md) and [responsibilities and limits](docs/notice.md).
 
 ## Capabilities
 

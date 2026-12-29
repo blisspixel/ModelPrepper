@@ -10,6 +10,8 @@ These tables describe current source builds. The v0.28.0 prerelease supports bas
 
 ### Setup and vault inspection
 
+For a report that refuses migrations and skips registration, use `--inspect-only` with `brief`, `status`, `cluster`, `alerts` or `settings` on a current source build. For example, `modelprepper brief --inspect-only --json` reports counts without model names. The flag rejects `settings set` and `settings preset`.
+
 | Command | Behavior | Source network |
 | --- | --- | --- |
 | `setup` | Preview or create a validated config, catalog, and empty primary disk (`--yes` required to write). Never approves downloads or starts timers. | No |

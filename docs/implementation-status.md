@@ -10,6 +10,8 @@ The [native desktop app](desktop.md) has separate portable archives and builds f
 
 [Agent skills](agent-skills.md) provide instructions for local CLI reports and public news research in an external host, and `modelprepper mcp` provides an optional read-only stdio MCP server over the same local reports. The CLI also supports a foreground [Ollama explanation](getting-started.md#optional-ollama-explanation). Background polling and automatic agent actions remain out of scope.
 
+For offline reporting without migration or registration, pass `--inspect-only` to `brief`, `status`, `alerts`, `cluster` or `settings`. This requires a current catalog and a CLI built after v0.28.0. See [catalog behavior](contracts.md).
+
 ## Executable features
 
 The [desktop guide](desktop.md) and [workflow comparison](workflows.md) describe current interface coverage. Desktop Library, CLI status and JSON share one catalog overview. The desktop also supports local filtering, recorded source events, native path pickers and confirmed edits to storage limits, reserve, weekly cap, download hours and frequency.

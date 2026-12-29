@@ -213,6 +213,9 @@ pub enum SetupCommand {
     },
     /// Summarize local disk conditions, reviews and alerts without model names or paths.
     Brief {
+        /// Open the catalog read-only and refuse migrations.
+        #[arg(long)]
+        inspect_only: bool,
         /// Vault configuration file.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
@@ -228,6 +231,9 @@ pub enum SetupCommand {
     },
     /// Summarize offline capability stacks and dependency gaps across preserved models.
     Cluster {
+        /// Open the catalog read-only and refuse migrations.
+        #[arg(long)]
+        inspect_only: bool,
         /// Vault configuration file.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
@@ -249,6 +255,9 @@ pub enum SetupCommand {
     },
     /// List unresolved publisher access changes from the local catalog.
     Alerts {
+        /// Open the catalog read-only and refuse migrations.
+        #[arg(long)]
+        inspect_only: bool,
         /// Vault configuration file.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
@@ -258,6 +267,9 @@ pub enum SetupCommand {
     },
     /// See every setting, or change one: settings set quota 400GB.
     Settings {
+        /// Require a readable current catalog and refuse setting changes.
+        #[arg(long)]
+        inspect_only: bool,
         /// Vault configuration file. Defaults to the standard location; see `settings`.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
@@ -1391,6 +1403,12 @@ fn located_config(path: &Path) -> Result<Config> {
     crate::vault::locate(&Config::parse(&read_text(path)?)?, path)
 }
 
+fn report_config(path: &Path, inspect_only: bool) -> Result<Config> {
+    let mut config = located_config(path)?;
+    config.inspect_only = inspect_only;
+    Ok(config)
+}
+
 #[derive(Debug, Subcommand)]
 #[command(term_width = 80)]
 pub enum ConfigCommand {
@@ -1857,15 +1875,28 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
                 crate::present::render_catalog_restore(report, view.color, view.columns)
             })
         }
-        SetupCommand::Settings { config, action } => match action {
+        SetupCommand::Settings {
+            config,
+            action,
+            inspect_only,
+        } => match action {
             None => {
-                let located = located_config(&config)?;
-                let stored = crate::vault::stored_bytes(&located).ok();
+                let located = report_config(&config, inspect_only)?;
+                let usage = crate::vault::stored_bytes(&located);
+                let stored = if inspect_only {
+                    Some(usage?)
+                } else {
+                    usage.ok()
+                };
                 let settings = crate::settings::view(&config, &located, stored);
                 show(&view, &settings, true, |settings| {
                     crate::present::render_settings(settings, view.color, view.columns)
                 })
             }
+            Some(_) if inspect_only => Err(Error::new(
+                "invalid_usage",
+                "settings --inspect-only cannot change settings",
+            )),
             Some(SettingsAction::Set { name, value }) => {
                 let change = crate::settings::set(&config, &name, &value)?;
                 show(&view, &change, true, |change| {
@@ -1879,8 +1910,11 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
                 })
             }
         },
-        SetupCommand::Brief { config } => {
-            let report = crate::vault::brief(&located_config(&config)?)?;
+        SetupCommand::Brief {
+            config,
+            inspect_only,
+        } => {
+            let report = crate::vault::brief(&report_config(&config, inspect_only)?)?;
             show(&view, &report, true, |r| {
                 crate::present::render_brief(r, view.color, view.columns)
             })
@@ -1893,8 +1927,11 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
             let report = replica_budget::build(&located_config(&config)?, available_bytes)?;
             show(&view, &report, true, replica_budget::render)
         }
-        SetupCommand::Cluster { config } => {
-            let report = crate::vault::cluster(&located_config(&config)?)?;
+        SetupCommand::Cluster {
+            config,
+            inspect_only,
+        } => {
+            let report = crate::vault::cluster(&report_config(&config, inspect_only)?)?;
             show(&view, &report, true, |r| {
                 crate::present::render_cluster(r, view.columns)
             })
@@ -1917,8 +1954,9 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
         SetupCommand::Alerts {
             config,
             fail_on_open,
+            inspect_only,
         } => {
-            let report = crate::vault::alerts(&located_config(&config)?)?;
+            let report = crate::vault::alerts(&report_config(&config, inspect_only)?)?;
             show(
                 &view,
                 &report,
@@ -1930,9 +1968,7 @@ fn execute_setup(cmd: SetupCommand, _quiet: bool, view: View) -> Result<CommandO
             config,
             inspect_only,
         } => {
-            let mut loaded = Config::parse(&read_text(&config)?)?;
-            loaded.inspect_only = inspect_only;
-            let located = crate::vault::locate(&loaded, &config)?;
+            let located = report_config(&config, inspect_only)?;
             let status = crate::vault::overview(&located)?;
             show(&view, &status, true, |status| {
                 crate::present::render_overview(status, view.color, view.columns)
