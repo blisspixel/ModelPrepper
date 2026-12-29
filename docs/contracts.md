@@ -153,7 +153,7 @@ resolve accepts a repository id or official hub URL and a bounded revision. It r
 
 The complete pinned inventory remains in the output, including excluded alternatives. Root publisher safetensors, conventional configuration/tokenizer files, templates, README, licenses, and notices receive explicit roles. Root and nested `.gguf` files whose filename contains `mmproj` are projectors; other `.gguf` files are weights (split GGUF sets are grouped by directory plus prefix). Other nested paths stay `other`. A repository whose weights are GGUF files and not safetensors is labeled `gguf-v1` instead of `unsupported`, so it can be reviewed. That label does not select GGUF into the safetensors profile, and `include_gguf` stays rejected. `resolve` copies `cardData.base_model`, a string or the first array element, into `inventory.base.repo_id` when it is an official repository id. The base revision and license stay unset, and resolve does not fetch the base. Nested non-GGUF weight variants, adapters, repository code, and pickle weights are not selected by the safetensors profile.
 
-Publisher terms beside the license get role `policy`. The names are explicit: a root file whose lowercase name is `usage_policy`, `usage-policy`, `use_policy`, `use-policy`, `acceptable_use_policy`, or `acceptable-use-policy`, bare or with `.md` or `.txt`. Any other name, or the same name in a subdirectory, stays `other`. A `policy` file is required, so every profile selects it, and `selected-gguf-v1` carries it with a successful selection like a license. A file that claims role `policy` in a local inventory is admitted only at the root under one of these names. Terms are fetched after license and notice evidence, verified against their upstream identity, and kept as text with SHA-256 in `evidence`, inside the same 16-file and 2 MiB limits. A terms file that cannot be captured never fails resolution: it stays selected with its upstream identity, its text is not kept, and it is listed in `terms_not_captured` with reason `file_too_large`, `evidence_file_limit`, `evidence_byte_limit`, or `not_utf8`. A file whose bytes do not match the upstream identity still fails resolution. It is never matched against a license template and is never a license path: the license verdict reads only license and notice files, so `matched` stays `matched`. A sealed bundle lists these files in `rights.policy_paths`. `resolve` and `proposals show` print them on a `terms` line, apart from the license verdict.
+Publisher terms beside the license get role `policy`. Recognition is limited to root files named `legal`, `terms`, `terms_of_use`, `terms_of_service`, `usage_policy`, `use_policy`, `acceptable_use` or `acceptable_use_policy`. The hyphenated spellings of each multiword name also qualify. Matching ignores ASCII case and accepts a bare name, `.md` or `.txt`. Nested or unrelated files do not qualify as policy. Re-resolve old pins to check for newly recognized names. Previously saved inventories retain their original roles. A `policy` file is required, so every profile selects it, and `selected-gguf-v1` carries it with a successful selection like a license. A file that claims role `policy` in a local inventory is admitted only at the root under one of these names. Terms are fetched after license and notice evidence, verified against their upstream identity, and kept as text with SHA-256 in `evidence`, inside the same 16-file and 2 MiB limits. A terms file that cannot be captured never fails resolution: it stays selected with its upstream identity, its text is not kept, and it is listed in `terms_not_captured` with reason `file_too_large`, `evidence_file_limit`, `evidence_byte_limit`, or `not_utf8`. A file whose bytes do not match the upstream identity still fails resolution. It is never matched against a license template and is never a license path: the license verdict reads only license and notice files, so `matched` stays `matched`. A sealed bundle lists these files in `rights.policy_paths`. `resolve` and `proposals show` print them on a `terms` line, apart from the license verdict.
 
 When the root tokenizer needs repository code, a complete code-free tokenizer directory can stand in for it. The root needs code when its `tokenizer_config.json` has `auto_map` or `trust_remote_code: true`, or when it has no `tokenizer.json`, `tokenizer.model`, or `spiece.model` and has `tiktoken.model` or a `*.tiktoken` file. A directory is complete when all of these hold:
 
@@ -471,9 +471,9 @@ modelprepper discovery-refresh --baseline baseline --monitor --check --output ru
 
 An enabled monitor compares the frozen baseline with the newly fetched observations in memory. It makes no additional publisher requests. A completed run writes `monitor.json` beside `refresh.json` before removing the incomplete marker. The monitor uses the same rules as [discovery-monitor](#discovery-monitor) with two directories. Use three or more directories offline to recognize returns. The monitor's own `network_contact` is false because it only combines observations. The refresh records its publisher contact separately.
 
-The refresh report gives `monitor_enabled` and `monitor_event_count`. The count is null in previews, when disabled or when the comparison did not finish. Zero means a completed comparison found no events. A monitored run rejects invalid author or page evidence, or scans for the same author without a strict time gap between runs.
+The refresh report gives `monitor_enabled`, `monitor_event_count` and `monitor_restriction_count`. Counts are null in previews, when disabled or when the comparison did not finish. Zero means a completed comparison found no events of that kind. Use `--monitor --check --fail-on-restriction` to alert on newly set access flags. A monitored run rejects invalid author or page evidence, or scans for the same author without a strict time gap between runs. The refresh uses any supplied configuration for networking only. To check catalog matches, replay the saved runs offline.
 
-Both `--fail-on-change` and `--fail-on-partial` require `--monitor --check`. The first alerts on any event. The second alerts when a new scan is partial. Either flag can make a successful refresh exit nonzero with `ok: false` on stdout. The saved `refresh.json` records whether collection completed independently of these alert options. Confirm that file has `ok: true`, the event count is present and `scans/.incomplete` is absent before using a monitored run. A nonzero exit alone cannot distinguish a change from a failed request. Keep previous evidence and investigate gaps before replacing a baseline.
+All three alert options require `--monitor --check`. Use `--fail-on-change` for any event or `--fail-on-partial` when a new scan is partial. Any alert option can make a successful refresh exit nonzero with `ok: false` on stdout. The saved `refresh.json` records whether collection completed independently of these alert options. Confirm that file has `ok: true`, the event count is present and `scans/.incomplete` is absent before using a monitored run. A nonzero exit alone cannot distinguish a change from a failed request. Keep previous evidence and investigate gaps before replacing a baseline.
 
 ### Discovery history
 
@@ -495,10 +495,11 @@ Even repeated gaps in complete scans cannot establish removal. Check access sepa
 
 ### Discovery monitor
 
-Use this offline check after a successful [refresh](#refresh-publisher-scans). Supply the same ordered directories as [discovery history](#discovery-history), with the same input limits. The command reads no vault, starts no timer and contacts no publisher.
+Use this offline check after a successful [refresh](#refresh-publisher-scans). Supply the same ordered directories as [discovery history](#discovery-history), with the same input limits. Only an explicit `--config` reads a vault. The command starts no timer and contacts no publisher.
 
 ```text
 modelprepper discovery-monitor --scan-dir baseline --scan-dir run-02/scans --scan-dir run-03/scans --fail-on-change --json
+modelprepper discovery-monitor --scan-dir baseline --scan-dir run-02/scans --config config.toml --fail-on-recorded-change --json
 ```
 
 The monitor combines created and modified windows by case-preserving repository ID. For each author, every scan in one run must precede every scan in the next run. Overlapping windows could reverse the apparent direction of a change. Each affected repository gets one event, sorted by ID. Moving between windows alone creates no event. A run number is one-based. Each event carries the latest observations in `current`, the last earlier sightings in `previous`, their `previous_seen_run` (null if none), and one or more reasons.
@@ -512,7 +513,22 @@ The monitor combines created and modified windows by case-preserving repository 
 | `access_changed` | The last two runs each agree internally about gated and private flags and at least one flag differs between runs. |
 | `conflicting_observations` | Latest windows disagree on known commits or access flags. The monitor chooses no winner. A missing commit blocks commit comparison without suppressing an access change. |
 
-By default a valid report exits successfully. With `--fail-on-change`, any event produces a nonzero status. With `--fail-on-partial`, a partial scan in the latest run produces a nonzero status. Combine both to check either condition. In both cases the schema-1 report remains on stdout. Check `event_count`, `latest_partial_scans` and `latest_partial_files` before raising an alert. Invalid inputs produce an error without a report. Even complete scans cannot establish removal, approve a transfer or verify custody.
+`reason_counts` counts events under each applicable reason. Absent keys mean zero. One event can have several reasons. `latest_author_partial` means at least one latest window for this author reached its page limit. `gaps_with_partial_coverage` counts gaps for those authors. Check the pin directly before drawing conclusions about a gap.
+
+`restrictions_added` and `restrictions_lifted` name the gated or private flags that switched on or off between consecutive runs with internally consistent access observations. A missing commit does not prevent comparison of the flags. A first sighting, a return after a gap or a conflict in access observations cannot establish a transition. `restriction_count` counts repositories with at least one newly set flag, even when another flag cleared. These are listing observations. They cannot establish whether a particular file is accessible.
+
+With `--config`, the monitor inspects an initialized current catalog using the [inbox](#discovery-inbox) lookup limits. Each event's `catalog` gives review and original counts at any revision and two exact match fields, `previous_pin_recorded` and `current_pin_recorded`. Each is true for a matching review or original, false for a known pin without a match, and null for an absent window, unknown commit or conflicting observations in that window. A review and its recorded original may refer to the same plan. `recorded_event_count` counts affected repositories once each, including those recorded at other revisions. Without a config both catalog fields and the count are unavailable. No catalog is initialized or upgraded.
+
+By default a valid report exits successfully. Choose any combination of these checks. A match on any one produces a nonzero exit and keeps the schema-1 report on stdout with `ok=false`.
+
+| Option | Trigger |
+| --- | --- |
+| `--fail-on-change` | Any event |
+| `--fail-on-partial` | A partial scan in the latest run |
+| `--fail-on-restriction` | A newly set gated or private flag |
+| `--fail-on-recorded-change` | An event for a repository in the supplied catalog at any revision. Requires `--config`. |
+
+Invalid inputs produce an error without a report. Even complete scans cannot establish removal, approve a transfer or verify custody.
 
 ### Discovery inbox
 
@@ -521,11 +537,18 @@ Combine chronological scans from one or more publishers with an initialized cata
 ```text
 modelprepper discovery-inbox --config config.toml --snapshot created.json --snapshot modified.json --since 2026-12-20 --json
 modelprepper discovery-inbox --config config.toml --scan-dir run-02/scans --pipeline-tag text-generation --pipeline-tag image-text-to-text --untagged --unrecorded --json
+modelprepper discovery-inbox --config config.toml --scan-dir run-02/scans --known-repos --reviewable --json
 ```
 
 The inbox reads saved schema-2 snapshots with the exact host `huggingface.co`. It groups by normalized repository name and full commit. An unknown revision stays separate and cannot match a plan. A repository seen at two commits gets two entries. Rows are sorted by repository and commit. Each observation refers to its one-based input in `sources`. Inspect `partial_snapshots`, `multiple_commits` and `access_flags_disagree` before treating a scan as representative. No observation proves access or removal.
 
 The date filter drops a row only if both creation and modification are known to precede the cutoff. Missing or invalid dates remain visible as null. Filtering uses the reported publisher dates, independent of retrieval time. `observed_rows` counts all input rows before filtering or grouping.
+
+Use `--known-repos` to keep repositories with a review or recorded original at any revision. Add `--reviewable` to find different pins worth investigating. A different revision could be older than the one on disk. Omit `--known-repos` to include entirely new repositories.
+
+`--reviewable` includes only known, unrecorded pins with one consistent commit and uniformly public flags across all supplied observations for the repository. The check includes rows outside the date or task filter. For a current shortlist use one run. Combining older and newer snapshots can exclude a repository that changed. Partial scans still limit coverage. This filter does not resolve files, confirm access, verify terms or authorize downloads.
+
+For each excluded group that passed the date, repository and task filters, `reviewable_exclusions` counts the first applicable reason in order. The categories are `unknown_commit`, `recorded`, `unknown_sibling` (another observation has no commit), `multiple_commits`, `conflicting_access` and `restricted_access`. Omit `--reviewable` to inspect these rows directly.
 
 Use up to 16 `--pipeline-tag` values to select exact, case-sensitive publisher task labels. Tags are 1 to 64 ASCII letters, digits, dots, underscores or hyphens and must start with a letter or digit. Missing or malformed labels appear as null. Use `--untagged` alone for those observations or combine it with tags to include either. With no task filter, all tasks remain visible. A task label is a publisher claim and cannot establish runtime support.
 
@@ -546,16 +569,32 @@ When a discovery result changes, save the output of `resolve --repo OWNER/MODEL 
 ```text
 modelprepper compare-inventories --previous earlier.json --current later.json
 modelprepper compare-inventories --previous original.json --current variant.json --json
+modelprepper compare-inventories --previous saved.json --current latest.json --select q4/model-00001-of-00002.gguf --fail-on-selected-change --json
 ```
 
 This offline command accepts complete schema-1 inventories and schema-1 `resolved_inventory` reports. Each input must be a regular file of at most 16 MiB with at most 10,000 file entries and 16 license paths each for the source and its base. A symlink or reparse point at the file itself is refused. The order is yours to choose. Both commits and normalized repository names appear in the report.
 
+- `unclassified_safetensors_paths` on each side counts files ending in `.safetensors` (ASCII case-insensitive) with role `other`, including nested paths. The text view of `resolve` warns when this count is nonzero. The comparison lists `unclassified_safetensors_to_review` for paths in `changes` with that classification on either side, including uncertain identities. Check those paths before concluding that a change affects only documentation. A filename hint does not change a role, add a shared weight or select a file.
 - `same_repo_name` compares names only. Check `hub_repo_id_changed` and `hub_created_at_changed` for signs of replacement. Either field is null if the corresponding claim is missing on either side.
 - `changes` lists exact paths in lexical order. `added` and `absent` refer only to these lists. A different size or different hashes under the same algorithm mean `changed`. Equal sizes with missing or incomparable hashes mean `unknown`. Matching size and hash with different role or required flag means `metadata_changed`. Other matches count as `unchanged`. Conflicting sizes for one digest are rejected.
 - `license_evidence_changed` compares the declared license ID, reported status and evidence paths. `terms_files_changed` covers license, notice and policy path, role or content changes. It is null when a comparison is inconclusive and no definite terms change is known. Check both fields, the declared base and the actual terms. Evidence prose is neither displayed nor verified.
 - `shared_weights` groups all paths labeled `weight` by SHA-256 across both inventories, including renamed files. `shared_weight_bytes` counts each shared digest once. Git blob IDs can be compared at matching paths but never enter this sum. Projectors, files labeled `other` and all supporting roles stay separate. Inspect the whole file list for unusual layouts and alternative quantizations.
 
 The comparison trusts no local custody or access claim. It opens no catalog, writes no files, and cannot establish runtime compatibility, approve a transfer or recover lost bytes. `workspace_bytes` remains null.
+
+#### Check the GGUF variant you kept
+
+Use the inventory for the revision you actually saved as `--previous`. The preceding scan might already be several revisions ahead. Supply up to 64 distinct exact GGUF weight or projector paths from that inventory with repeated `--select`. The planner's split rules expand one member to every shard in its directory and group. Missing previous members, duplicate requests, unknown paths and non-GGUF selections fail the command. Supply any separate projector explicitly.
+
+The optional `selected_gguf` section lists the expanded paths and `previous_bytes`, counting each path once. The rest of the comparison still covers every file. Read `same_paths_and_payloads` as follows.
+
+| Value | Evidence for the selected paths |
+| --- | --- |
+| true | Each path has the same role, length and reported SHA-256 on both sides. |
+| false | At least one path is absent, has a different role or length, or has differing hashes under the same algorithm. See `changed_paths`. |
+| null | No definite difference was found, but at least one comparison lacks matching SHA-256 evidence. Equal Git object IDs alone are insufficient. See `unknown_paths`. |
+
+`--fail-on-selected-change` requires `--select` and exits nonzero for false or null with the full report and `ok=false`. Inspect unknown paths even if another path definitely changed. This comparison follows the earlier paths. A rename counts as an absence. Use [locate-weights](#locate-weights-across-saved-inventories) to investigate renamed files. Other changes such as a new license, a required flag, extra files or a changed repository identity remain visible in the full report and do not by themselves trigger this option. Verify retained bytes and review the latest terms separately.
 
 ### Locate weights across saved inventories
 

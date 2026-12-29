@@ -42,6 +42,10 @@ fn resolution(input: &Value) -> Value {
 }
 
 fn run(previous: &Path, current: &Path, text: bool) -> Output {
+    run_select(previous, current, text, &[], false)
+}
+
+fn run_select(previous: &Path, current: &Path, text: bool, paths: &[&str], alert: bool) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_modelprepper"));
     cmd.current_dir(previous.parent().unwrap())
         .arg("compare-inventories")
@@ -50,6 +54,12 @@ fn run(previous: &Path, current: &Path, text: bool) -> Output {
         .arg("--current")
         .arg(current)
         .env("MODELPREPPER_TEXT", "1");
+    for path in paths {
+        cmd.arg("--select").arg(path);
+    }
+    if alert {
+        cmd.arg("--fail-on-selected-change");
+    }
     if !text {
         cmd.arg("--json");
     }
@@ -57,6 +67,16 @@ fn run(previous: &Path, current: &Path, text: bool) -> Output {
 }
 
 fn invoke(previous: &Value, current: &Value, text: bool) -> Output {
+    invoke_select(previous, current, text, &[], false)
+}
+
+fn invoke_select(
+    previous: &Value,
+    current: &Value,
+    text: bool,
+    paths: &[&str],
+    alert: bool,
+) -> Output {
     let dir = TempDir::new().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let old = root.join("previous.json");
@@ -65,7 +85,7 @@ fn invoke(previous: &Value, current: &Value, text: bool) -> Output {
     let after = current.to_string();
     fs::write(&old, &before).unwrap();
     fs::write(&new, &after).unwrap();
-    let output = run(&old, &new, text);
+    let output = run_select(&old, &new, text, paths, alert);
     assert_eq!(fs::read_to_string(old).unwrap(), before);
     assert_eq!(fs::read_to_string(new).unwrap(), after);
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);
@@ -73,7 +93,11 @@ fn invoke(previous: &Value, current: &Value, text: bool) -> Output {
 }
 
 fn compare(previous: &Value, current: &Value) -> Value {
-    let output = invoke(previous, current, false);
+    compare_select(previous, current, &[])
+}
+
+fn compare_select(previous: &Value, current: &Value, paths: &[&str]) -> Value {
+    let output = invoke_select(previous, current, false, paths, false);
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty());
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -87,6 +111,23 @@ fn compare(previous: &Value, current: &Value) -> Value {
         assert_eq!(report[key], false, "{key}");
     }
     assert_eq!(report.get("workspace_bytes"), Some(&Value::Null));
+    if !paths.is_empty() {
+        let alert = invoke_select(previous, current, false, paths, true);
+        assert_eq!(
+            alert.status.success(),
+            report["selected_gguf"]["same_paths_and_payloads"] == true
+        );
+        assert!(alert.stderr.is_empty());
+        let mut expected = report.clone();
+        assert!(expected.get("ok").is_none());
+        if !alert.status.success() {
+            expected["ok"] = json!(false);
+        }
+        assert_eq!(
+            serde_json::from_slice::<Value>(&alert.stdout).unwrap(),
+            expected
+        );
+    }
     report
 }
 
@@ -101,6 +142,147 @@ fn rejected(output: Output, code: &str) {
     assert!(output.stdout.is_empty());
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["error"]["code"], code, "{error}");
+}
+
+fn gguf(files: Vec<Value>) -> Value {
+    let mut input = inventory(files);
+    input["layout"] = "gguf-v1".into();
+    input
+}
+
+#[test]
+fn selected_split_expands_in_its_directory_and_preserves_the_full_comparison() {
+    let first = "q/model-00001-of-00002.gguf";
+    let second = "q/model-00002-of-00002.gguf";
+    let old = gguf(vec![
+        weight(second, "b", 8),
+        weight("model-00001-of-00002.gguf", "c", 10),
+        weight(first, "a", 7),
+        weight("extra.gguf", "d", 5),
+    ]);
+    let mut new = old.clone();
+    new["files"][0]["required"] = false.into();
+    new["files"][1] = weight("model-00001-of-00002.gguf", "e", 10);
+    new["source"]["gated"] = true.into();
+    new["license"]["license_id"] = "apache-2.0".into();
+    new["source"]["resolved_revision"] = "f".repeat(40).into();
+    let old = resolution(&old);
+    let plain = compare(&old, &new);
+    assert!(plain.get("selected_gguf").is_none());
+    let report = compare_select(&old, &new, &[second, "extra.gguf"]);
+    assert_eq!(
+        report["selected_gguf"],
+        json!({
+            "paths":["extra.gguf",first,second],"previous_bytes":20,
+            "same_paths_and_payloads":true,"changed_paths":[],"unknown_paths":[]
+        })
+    );
+    for key in [
+        "changes",
+        "previous",
+        "current",
+        "shared_weights",
+        "shared_weight_bytes",
+    ] {
+        assert_eq!(report[key], plain[key], "{key}");
+    }
+    assert_eq!(report["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(report["access_flags_changed"], true);
+    assert_eq!(report["license_evidence_changed"], true);
+    assert_eq!(compare_select(&old, &new, &["extra.gguf", first]), report);
+
+    // The missing member was never named explicitly.
+    new["files"].as_array_mut().unwrap().remove(2);
+    let missing = compare_select(&old, &new, &[second]);
+    assert_eq!(missing["selected_gguf"]["changed_paths"], json!([first]));
+    assert_eq!(missing["selected_gguf"]["same_paths_and_payloads"], false);
+}
+
+#[test]
+fn selected_gguf_needs_sha256_and_known_changes_outweigh_unknowns() {
+    let old = gguf(vec![
+        file("git.gguf", "weight", 10, Some(&"1".repeat(40))),
+        weight("role.gguf", "a", 10),
+        weight("changed.gguf", "b", 10),
+        weight("size.gguf", "c", 10),
+        weight("unknown.gguf", "d", 10),
+    ]);
+    let mut new = old.clone();
+    new["files"][1]["role"] = "projector".into();
+    new["files"][2] = weight("changed.gguf", "e", 10);
+    new["files"][3] = file("size.gguf", "weight", 11, None);
+    new["files"][4]["upstream_hash"] = Value::Null;
+    let unknown = compare_select(&old, &new, &["unknown.gguf", "git.gguf"]);
+    assert_eq!(
+        unknown["selected_gguf"],
+        json!({
+            "paths":["git.gguf","unknown.gguf"],"previous_bytes":20,
+            "same_paths_and_payloads":null,"changed_paths":[],"unknown_paths":["git.gguf","unknown.gguf"]
+        })
+    );
+    let all = compare_select(
+        &old,
+        &new,
+        &["role.gguf", "size.gguf", "changed.gguf", "git.gguf"],
+    );
+    assert_eq!(
+        all["selected_gguf"],
+        json!({
+            "paths":["changed.gguf","git.gguf","role.gguf","size.gguf"],"previous_bytes":40,
+            "same_paths_and_payloads":false,"changed_paths":["changed.gguf","role.gguf","size.gguf"],
+            "unknown_paths":["git.gguf"]
+        })
+    );
+}
+
+#[test]
+fn selected_gguf_accepts_projectors_and_requires_exact_complete_previous_paths() {
+    let old = gguf(vec![
+        weight("tiny.gguf", "a", 10),
+        weight("partial-00001-of-00002.gguf", "b", 7),
+        file("mmproj.gguf", "projector", 9, Some(&"c".repeat(64))),
+        weight("model.safetensors", "d", 11),
+    ]);
+    let mut new = old.clone();
+    new["files"].as_array_mut().unwrap().extend([
+        weight("new.gguf", "f", 10),
+        weight("partial-00002-of-00002.gguf", "e", 8),
+    ]);
+    let result = compare_select(&old, &new, &["tiny.gguf", "mmproj.gguf"]);
+    assert_eq!(
+        result["selected_gguf"],
+        json!({
+            "paths":["mmproj.gguf","tiny.gguf"],"previous_bytes":19,
+            "same_paths_and_payloads":true,"changed_paths":[],"unknown_paths":[]
+        })
+    );
+    let no_paths = invoke_select(&old, &new, false, &[], true);
+    assert!(!no_paths.status.success());
+    assert!(no_paths.stdout.is_empty());
+    for invalid in [
+        "new.gguf",
+        "Tiny.gguf",
+        "partial-00001-of-00002.gguf",
+        "model.safetensors",
+    ] {
+        let out = invoke_select(&old, &new, false, &["mmproj.gguf", invalid], false);
+        rejected(out, "invalid_selection");
+    }
+}
+
+#[test]
+fn selected_gguf_bounds_requests_and_counts_each_selected_path() {
+    let names: Vec<_> = (0..65).map(|i| format!("variant-{i}.gguf")).collect();
+    let many = gguf(names.iter().map(|name| weight(name, "a", 10)).collect());
+    let paths: Vec<_> = names.iter().map(String::as_str).collect();
+    let limit = compare_select(&many, &many, &paths[..64]);
+    assert_eq!(
+        limit["selected_gguf"]["paths"].as_array().unwrap().len(),
+        64
+    );
+    assert_eq!(limit["selected_gguf"]["previous_bytes"], 640);
+    let excess = invoke_select(&many, &many, false, &paths, false);
+    rejected(excess, "invalid_selection");
 }
 
 #[test]
@@ -450,4 +632,41 @@ fn inventory_size_and_path_limits_apply_before_comparison() {
         std::os::unix::fs::symlink(&path, &link).unwrap();
         rejected(run(&link, &path, false), "symlink_rejected");
     }
+}
+
+#[test]
+fn nested_tensor_hints_cover_both_sides_without_promoting_weight_claims() {
+    let mut old = inventory(vec![
+        file("experts/a.safetensors", "other", 7, Some(&"1".repeat(64))),
+        file("experts/b.SAFETENSORS", "other", 8, None),
+        file("experts/c.safetensors", "other", 9, Some(&"2".repeat(64))),
+        file("model.safetensors.index.json", "other", 10, None),
+        weight("model.safetensors", "a", 4),
+    ]);
+    let mut new = old.clone();
+    new["files"][0] = file("experts/a.safetensors", "other", 7, Some(&"3".repeat(64)));
+    new["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(file("extra.safetensors", "other", 11, None));
+    old["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(file("prior.safetensors", "other", 12, None));
+    let report = compare(&old, &new);
+    for side in ["previous", "current"] {
+        assert_eq!(report[side]["unclassified_safetensors_paths"], 4);
+        assert_eq!(report[side]["weight_paths"], 1);
+    }
+    assert_eq!(
+        report["unclassified_safetensors_to_review"],
+        json!([
+            "experts/a.safetensors",
+            "experts/b.SAFETENSORS",
+            "extra.safetensors",
+            "prior.safetensors"
+        ])
+    );
+    assert_eq!(report["shared_weight_bytes"], 4);
+    assert!(text(&old, &new).contains("Unclassified Safetensors to review  4"));
 }

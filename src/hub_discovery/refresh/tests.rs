@@ -246,3 +246,24 @@ fn invalid_monitor_input_fails_preflight_and_off_author_response_cannot_finish()
     assert!(!out.join("monitor.json").exists());
     assert!(prepare(&out.join("scans"), None).is_err());
 }
+
+#[test]
+fn monitored_restriction_uses_the_observation_already_fetched() {
+    let (_dir, input, out) = setup(&[("org", "created", 1)]);
+    let plan = prepare(&input, None).unwrap().with_monitor(true).unwrap();
+    let page = response(
+        200,
+        "",
+        br#"[{"id":"org/one","private":false,"gated":"manual"}]"#,
+    );
+    let (report, requests) = run(plan, &out, vec![page]);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(report.monitor_restriction_count, Some(1));
+    assert_eq!(
+        read(&out.join("refresh.json"))["monitor_restriction_count"],
+        1
+    );
+    let monitor = read(&out.join("monitor.json"));
+    assert_eq!(monitor["events"][0]["restrictions_added"], json!(["gated"]));
+    assert_eq!(monitor["recorded_event_count"], Value::Null);
+}

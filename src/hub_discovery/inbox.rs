@@ -18,6 +18,8 @@ pub(crate) struct Filters {
     pub(crate) pipeline_tags: Vec<String>,
     pub(crate) untagged: bool,
     pub(crate) unrecorded: bool,
+    pub(crate) reviewable: bool,
+    pub(crate) known_repos: bool,
 }
 
 pub(super) fn valid_tag(tag: &str) -> bool {
@@ -29,10 +31,7 @@ pub(super) fn valid_tag(tag: &str) -> bool {
 }
 
 impl Filters {
-    fn matches(&self, entry: &Entry) -> bool {
-        if self.unrecorded && !entry.matches.is_empty() {
-            return false;
-        }
+    fn matches_task(&self, entry: &Entry) -> bool {
         (self.pipeline_tags.is_empty() && !self.untagged)
             || entry
                 .observations
@@ -41,6 +40,47 @@ impl Filters {
                     Some(tag) => self.pipeline_tags.contains(tag),
                     None => self.untagged,
                 })
+    }
+}
+
+// Retain evidence from all input rows, even those outside the date and task filters.
+#[derive(Default)]
+struct RepositoryEvidence {
+    commits: BTreeSet<String>,
+    unknown_commit: bool,
+    access: BTreeSet<(bool, bool)>,
+}
+
+#[derive(Default, Serialize)]
+struct ReviewableExclusions {
+    unknown_commit: usize,
+    recorded: usize,
+    unknown_sibling: usize,
+    multiple_commits: usize,
+    conflicting_access: usize,
+    restricted_access: usize,
+}
+
+impl ReviewableExclusions {
+    // Count only the first applicable reason for a task-matched group.
+    fn retain(&mut self, entry: &Entry, evidence: &RepositoryEvidence) -> bool {
+        let reason = if entry.commit.is_none() {
+            &mut self.unknown_commit
+        } else if !entry.matches.is_empty() {
+            &mut self.recorded
+        } else if evidence.unknown_commit {
+            &mut self.unknown_sibling
+        } else if evidence.commits.len() > 1 {
+            &mut self.multiple_commits
+        } else if evidence.access.len() > 1 {
+            &mut self.conflicting_access
+        } else if !evidence.access.contains(&(false, false)) {
+            &mut self.restricted_access
+        } else {
+            return true;
+        };
+        *reason += 1;
+        false
     }
 }
 
@@ -55,6 +95,8 @@ pub(crate) struct Inbox {
     filtered_rows: usize,
     filters: Filters,
     excluded_entries: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reviewable_exclusions: Option<ReviewableExclusions>,
     entries_with_reviews: usize,
     entries_with_custody: usize,
     entries_with_upstream_provenance: usize,
@@ -178,6 +220,7 @@ pub(crate) fn build(
         date::validate_since(day)?;
     }
     let mut observed = BTreeMap::<String, Revisions>::new();
+    let mut evidence = BTreeMap::<String, RepositoryEvidence>::new();
     let mut sources = Vec::new();
     let mut observed_rows = 0;
     let mut filtered_rows = 0;
@@ -210,6 +253,15 @@ pub(crate) fn build(
             observed_rows: scan.candidates.len(),
         });
         for row in scan.candidates {
+            if filters.reviewable {
+                let repo = evidence.entry(row.repo_id.clone()).or_default();
+                repo.access.insert((row.gated, row.private));
+                if let Some(commit) = &row.commit {
+                    repo.commits.insert(commit.clone());
+                } else {
+                    repo.unknown_commit = true;
+                }
+            }
             if let (Some(day), Some(created), Some(modified)) = (
                 since.as_deref(),
                 row.created_at.as_deref(),
@@ -242,11 +294,24 @@ pub(crate) fn build(
     // Filter after grouping so a matching observation cannot hide a conflicting one.
     let mut entries = entries(observed, records);
     let before = entries.len();
-    entries.retain(|entry| filters.matches(entry));
+    let mut reviewable_exclusions = filters.reviewable.then(ReviewableExclusions::default);
+    entries.retain(|entry| {
+        if filters.known_repos && entry.matches.is_empty() && entry.other_revisions.is_empty() {
+            return false;
+        }
+        if !filters.matches_task(entry) {
+            return false;
+        }
+        if let Some(exclusions) = &mut reviewable_exclusions {
+            return exclusions.retain(entry, &evidence[&entry.repo_id]);
+        }
+        !filters.unrecorded || entry.matches.is_empty()
+    });
     Ok(Inbox {
         schema_version: 1,
         filters,
         excluded_entries: before - entries.len(),
+        reviewable_exclusions,
         since,
         snapshot_count: sources.len(),
         partial_snapshots: sources.iter().filter(|s| s.partial).count(),
@@ -293,6 +358,17 @@ pub(crate) fn render(report: &Inbox) -> String {
             "{} grouped entries excluded by filters",
             report.excluded_entries
         ));
+    }
+    if report.filters.known_repos {
+        lines.push("Only repositories with a catalog review or original at any revision.".into());
+    }
+    if let Some(counts) = &report.reviewable_exclusions {
+        lines.push(format!(
+            "Reviewable filter  {} unknown commits, {} already recorded, {} with another unknown revision, {} with multiple commits, {} with conflicting access flags, {} restricted",
+            counts.unknown_commit, counts.recorded, counts.unknown_sibling, counts.multiple_commits,
+            counts.conflicting_access, counts.restricted_access
+        ));
+        lines.push("All supplied scans checked for conflicts. Review leads only. Confirm access and terms with the publisher.".into());
     }
     if report.partial_snapshots > 0 {
         lines.push(format!(

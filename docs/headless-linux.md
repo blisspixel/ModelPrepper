@@ -124,6 +124,15 @@ modelprepper discovery-inbox --config config.toml --scan-dir scans/week-02/scans
 
 Only the second command contacts the publisher. Check its [completion and alert fields](contracts.md#monitor-a-refresh-in-one-pass) before running the two offline commands. Keep the dated scans, complete resolution reports and access observations together. The monitor can be replayed even when the vault is unavailable.
 
+For a narrower report, run these commands after a successful refresh. The monitor returns a nonzero status for any change on a repository with a catalog record. The inbox selects unrecorded pins on those familiar repositories with consistent public flags. Both checks use the existing catalog offline.
+
+```text
+modelprepper discovery-monitor --scan-dir scans/week-01 --scan-dir scans/week-02/scans --config config.toml --fail-on-recorded-change --json
+modelprepper discovery-inbox --config config.toml --scan-dir scans/week-02/scans --known-repos --reviewable --json
+```
+
+For new restrictions across all scanned publishers, use `--fail-on-restriction` alone on the monitor. A first sighting of an already gated model does not trigger that alert.
+
 | Event | What to do |
 | --- | --- |
 | First sighting or return | Check for a usable commit, a previous review and the intended file selection. A task label alone cannot establish suitability. |

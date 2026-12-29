@@ -83,6 +83,17 @@ pub struct SourceFile {
     pub required: bool,
 }
 
+impl SourceFile {
+    /// A filename hint for reviewers. Never promote it to a supported model file.
+    pub(crate) fn unclassified_safetensors(&self) -> bool {
+        self.role == Role::Other
+            && self
+                .path
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("safetensors"))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamHash {

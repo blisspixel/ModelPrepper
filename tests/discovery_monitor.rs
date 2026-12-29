@@ -130,6 +130,12 @@ fn latest_transition_merges_windows_and_does_not_repeat_gaps() {
     for flag in [false, true] {
         let result = report(&dir, 3, flag);
         assert_eq!(result["partial_scans"], 2);
+        assert_eq!(result["gaps_with_partial_coverage"], 1);
+        assert_eq!(result["events"][1]["latest_author_partial"], true);
+        assert_eq!(
+            result["reason_counts"],
+            json!({"gap":1,"returned":1,"first_seen":1,"access_changed":1,"commit_changed":1})
+        );
         assert_eq!(result["latest_partial_scans"], 1);
         assert_events(
             &result,
@@ -312,4 +318,59 @@ fn overlapping_windows_cannot_turn_an_older_sighting_into_an_update() {
         let error: Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(error["error"]["code"], "invalid_discovery_snapshot");
     }
+}
+
+#[test]
+fn restriction_alerts_require_consecutive_consistent_access_flags() {
+    let dir = TempDir::new().unwrap();
+    let public = row("model", None);
+    let mut gated = public.clone();
+    gated["gated"] = true.into();
+    let mut both = gated.clone();
+    both["private"] = true.into();
+    for (before, after, added, lifted) in [
+        (
+            public.clone(),
+            both.clone(),
+            vec!["gated", "private"],
+            vec![],
+        ),
+        (both.clone(), gated.clone(), vec![], vec!["private"]),
+        (gated.clone(), public.clone(), vec![], vec!["gated"]),
+    ] {
+        save(&dir, 1, &scan(1, "created", vec![before]));
+        save(&dir, 2, &scan(2, "created", vec![after]));
+        let output = Command::new(env!("CARGO_BIN_EXE_modelprepper"))
+            .current_dir(dir.path().canonicalize().unwrap())
+            .args([
+                "discovery-monitor",
+                "--scan-dir",
+                "1",
+                "--scan-dir",
+                "2",
+                "--fail-on-restriction",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), added.is_empty());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["restriction_count"], usize::from(!added.is_empty()));
+        assert_eq!(report["events"][0]["restrictions_added"], json!(added));
+        assert_eq!(report["events"][0]["restrictions_lifted"], json!(lifted));
+    }
+    save(&dir, 1, &scan(1, "created", vec![public.clone()]));
+    save(&dir, 2, &scan(2, "created", vec![gated.clone()]));
+    save(&dir, 1, &scan(1, "modified", vec![]));
+    save(&dir, 2, &scan(2, "modified", vec![public]));
+    let conflict = report(&dir, 2, false);
+    assert_eq!(conflict["restriction_count"], 0);
+    assert_events(&conflict, &[("model", &["conflicting_observations"])]);
+    save(&dir, 2, &scan(2, "created", vec![]));
+    save(&dir, 2, &scan(2, "modified", vec![]));
+    save(&dir, 3, &scan(3, "created", vec![gated]));
+    save(&dir, 3, &scan(3, "modified", vec![]));
+    let back = report(&dir, 3, false);
+    assert_eq!(back["restriction_count"], 0);
+    assert_events(&back, &[("model", &["returned"])]);
 }

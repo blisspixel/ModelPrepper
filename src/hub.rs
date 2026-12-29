@@ -652,7 +652,15 @@ fn classify(path: &str) -> Role {
 
 /// Publisher terms that ship beside a license. The list is explicit: a root file
 /// whose lowercase name is one of these stems, bare or with `.md` or `.txt`.
-const POLICY_STEMS: [&str; 6] = [
+const POLICY_STEMS: &[&str] = &[
+    "legal",
+    "terms",
+    "terms_of_use",
+    "terms-of-use",
+    "terms_of_service",
+    "terms-of-service",
+    "acceptable_use",
+    "acceptable-use",
     "usage_policy",
     "usage-policy",
     "use_policy",

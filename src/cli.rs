@@ -396,6 +396,9 @@ pub enum ReviewCommand {
         /// Exit unsuccessfully on monitored events, keeping the completed run.
         #[arg(long, requires_all = ["monitor", "check"])]
         fail_on_change: bool,
+        /// Exit unsuccessfully on a new gated or private flag between agreeing windows.
+        #[arg(long, requires_all = ["monitor", "check"])]
+        fail_on_restriction: bool,
         /// Exit unsuccessfully on partial coverage, keeping the completed run.
         #[arg(long, requires_all = ["monitor", "check"])]
         fail_on_partial: bool,
@@ -417,6 +420,15 @@ pub enum ReviewCommand {
         /// Return a nonzero status when events are present.
         #[arg(long)]
         fail_on_change: bool,
+        /// Inspect this catalog for recorded reviews and originals for affected repositories.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Return a nonzero status for any event on a recorded repository.
+        #[arg(long, requires = "config")]
+        fail_on_recorded_change: bool,
+        /// Return a nonzero status on a new gated or private flag between agreeing windows.
+        #[arg(long)]
+        fail_on_restriction: bool,
         /// Return a nonzero status when the latest run contains partial scans.
         #[arg(long)]
         fail_on_partial: bool,
@@ -448,6 +460,12 @@ pub enum ReviewCommand {
         /// Exclude exact pins with any catalog review or recorded original.
         #[arg(long)]
         unrecorded: bool,
+        /// Only unrecorded pins with consistent commits and public access flags.
+        #[arg(long)]
+        reviewable: bool,
+        /// Limit results to repositories with a review or original at any revision.
+        #[arg(long)]
+        known_repos: bool,
     },
     /// Compare two complete pinned inventories or saved resolve reports offline.
     CompareInventories {
@@ -457,6 +475,12 @@ pub enum ReviewCommand {
         /// Later inventory or alternative variant.
         #[arg(long)]
         current: PathBuf,
+        /// Exact GGUF path in the previous inventory. Repeat up to 64 times. Includes split siblings.
+        #[arg(long)]
+        select: Vec<String>,
+        /// Exit unsuccessfully if selected paths differ or lack matching SHA-256 evidence.
+        #[arg(long, requires = "select")]
+        fail_on_selected_change: bool,
     },
     /// Check candidate weight and projector identities against saved access reports offline.
     RecoveryEvidence {
@@ -1597,6 +1621,7 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             config,
             monitor,
             fail_on_change,
+            fail_on_restriction,
             fail_on_partial,
         } => {
             use crate::hub_discovery::refresh;
@@ -1611,6 +1636,8 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             };
             let ok = report.ok
                 && !(fail_on_change && report.monitor_event_count.is_some_and(|n| n > 0)
+                    || fail_on_restriction
+                        && report.monitor_restriction_count.is_some_and(|n| n > 0)
                     || fail_on_partial && report.partial_scans > 0);
             show(&view, &report, ok, refresh::render)
         }
@@ -1621,12 +1648,20 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
         }
         ReviewCommand::DiscoveryMonitor {
             directories,
+            config,
+            fail_on_recorded_change,
+            fail_on_restriction,
             fail_on_change,
             fail_on_partial,
         } => {
             use crate::hub_discovery::history::monitor;
-            let report = monitor::build(&directories)?;
+            let mut report = monitor::build(&directories)?;
+            if let Some(path) = config {
+                report.match_catalog(&report_config(&path, true)?)?;
+            }
             let ok = !(fail_on_change && report.event_count > 0
+                || fail_on_recorded_change && report.recorded_event_count.is_some_and(|n| n > 0)
+                || fail_on_restriction && report.restriction_count > 0
                 || fail_on_partial && report.latest_partial_scans > 0);
             show(&view, &report, ok, monitor::render)
         }
@@ -1638,6 +1673,8 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             pipeline_tags,
             untagged,
             unrecorded,
+            reviewable,
+            known_repos,
         } => {
             let mut cfg = Config::parse(&read_text(&config)?)?;
             cfg.inspect_only = true;
@@ -1650,13 +1687,25 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
                     pipeline_tags,
                     untagged,
                     unrecorded,
+                    reviewable,
+                    known_repos,
                 },
             )?;
             show(&view, &report, true, crate::hub_discovery::inbox::render)
         }
-        ReviewCommand::CompareInventories { previous, current } => {
-            let report = crate::inventory_diff::compare(&previous, &current)?;
-            show(&view, &report, true, crate::inventory_diff::render)
+        ReviewCommand::CompareInventories {
+            previous,
+            current,
+            select,
+            fail_on_selected_change,
+        } => {
+            let report = crate::inventory_diff::compare(&previous, &current, &select)?;
+            show(
+                &view,
+                &report,
+                !fail_on_selected_change || report.selection_matches(),
+                crate::inventory_diff::render,
+            )
         }
         ReviewCommand::RecoveryEvidence {
             reference,
