@@ -534,6 +534,29 @@ struct ResolvedSelection {
     blockers: Vec<Blocker>,
 }
 
+/// Expand the earlier pin only. Missing members on the later side are evidence.
+pub(crate) fn comparison_files(
+    inventory: &Inventory,
+    requested: &[String],
+) -> Result<Vec<SourceFile>> {
+    if requested.len() > 64 {
+        return Err(Error::new(
+            "invalid_selection",
+            "compare up to 64 exact GGUF paths",
+        ));
+    }
+    crate::validation::unique_paths(requested.iter().map(String::as_str))?;
+    let mut selected = resolve_gguf_selection(inventory, requested);
+    if !selected.blockers.is_empty() || selected.files.is_empty() {
+        return Err(Error::new(
+            "invalid_selection",
+            "select GGUF weights or projectors from complete sets in the previous inventory",
+        ));
+    }
+    selected.files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(selected.files)
+}
+
 fn resolve_gguf_selection(inventory: &Inventory, requested: &[String]) -> ResolvedSelection {
     if requested.is_empty() {
         let blocker = if gguf_candidates(inventory).len() > 1 {

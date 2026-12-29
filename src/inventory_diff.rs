@@ -29,12 +29,74 @@ pub(crate) struct Comparison {
     changes: Vec<Change>,
     shared_weights: Vec<SharedWeight>,
     shared_weight_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_gguf: Option<SelectedGguf>,
     network_contact: bool,
     vault_mutated: bool,
     license_verified: bool,
     transfer_authorized: bool,
     workspace_bytes: Option<u64>,
     guidance: &'static str,
+}
+
+impl Comparison {
+    pub(crate) fn selection_matches(&self) -> bool {
+        self.selected_gguf
+            .as_ref()
+            .is_some_and(|s| s.same_paths_and_payloads == Some(true))
+    }
+}
+
+#[derive(Serialize)]
+struct SelectedGguf {
+    paths: Vec<String>,
+    previous_bytes: u64,
+    same_paths_and_payloads: Option<bool>,
+    changed_paths: Vec<String>,
+    unknown_paths: Vec<String>,
+}
+
+fn compare_selection(files: Vec<SourceFile>, current: &Files) -> Result<SelectedGguf> {
+    let mut paths = Vec::new();
+    let mut previous_bytes = 0_u64;
+    let mut changed_paths = Vec::new();
+    let mut unknown_paths = Vec::new();
+    for old in files {
+        previous_bytes = previous_bytes
+            .checked_add(old.size_bytes)
+            .ok_or_else(|| Error::new("size_overflow", "selected GGUF byte sum exceeds u64"))?;
+        let new = current.get(&old.path);
+        if new.is_none_or(|file| file.role != old.role || file.size_bytes != old.size_bytes) {
+            changed_paths.push(old.path.clone());
+        } else {
+            // Only matching SHA-256 claims support a positive payload comparison.
+            match (
+                old.upstream_hash.as_ref(),
+                new.and_then(|f| f.upstream_hash.as_ref()),
+            ) {
+                (Some(a), Some(b)) if a.algorithm == b.algorithm && a.value != b.value => {
+                    changed_paths.push(old.path.clone())
+                }
+                (Some(a), Some(b))
+                    if a.algorithm == HashAlgorithm::Sha256
+                        && b.algorithm == HashAlgorithm::Sha256 => {}
+                _ => unknown_paths.push(old.path.clone()),
+            }
+        }
+        paths.push(old.path);
+    }
+    let same_paths_and_payloads = if !changed_paths.is_empty() {
+        Some(false)
+    } else {
+        unknown_paths.is_empty().then_some(true)
+    };
+    Ok(SelectedGguf {
+        paths,
+        previous_bytes,
+        same_paths_and_payloads,
+        changed_paths,
+        unknown_paths,
+    })
 }
 
 #[derive(Serialize)]
@@ -189,7 +251,7 @@ fn terms_files_changed(left: &Files, right: &Files) -> Option<bool> {
     changed
 }
 
-pub(crate) fn compare(previous: &Path, current: &Path) -> Result<Comparison> {
+pub(crate) fn compare(previous: &Path, current: &Path, select: &[String]) -> Result<Comparison> {
     let a = input::load(previous)?;
     let b = input::load(current)?;
     let hub_repo_id_changed = a.hub_repo_id.zip(b.hub_repo_id).map(|(x, y)| x != y);
@@ -199,8 +261,14 @@ pub(crate) fn compare(previous: &Path, current: &Path) -> Result<Comparison> {
     let layout_changed = a.layout != b.layout;
     let tokenizer_directory_changed = a.tokenizer_directory != b.tokenizer_directory;
     let mut sizes = BTreeMap::new();
+    let selection = (!select.is_empty())
+        .then(|| crate::plan::comparison_files(&a, select))
+        .transpose()?;
     let (previous, mut left) = index(a, &mut sizes)?;
     let (current, mut right) = index(b, &mut sizes)?;
+    let selected_gguf = selection
+        .map(|files| compare_selection(files, &right))
+        .transpose()?;
     let (old_weights, _) = group_paths(&left, Role::Weight);
     let (mut new_weights, _) = group_paths(&right, Role::Weight);
     let mut shared_weight_bytes = 0u64;
@@ -238,6 +306,7 @@ pub(crate) fn compare(previous: &Path, current: &Path) -> Result<Comparison> {
         });
     }
     Ok(Comparison {
+        selected_gguf,
         schema_version: 1,
         same_repo_name: previous.repo_id == current.repo_id,
         hub_repo_id_changed,
@@ -267,6 +336,26 @@ pub(crate) fn compare(previous: &Path, current: &Path) -> Result<Comparison> {
 pub(crate) fn render(report: &Comparison) -> String {
     use crate::present::{human_pair, role_word};
     let mut lines = vec!["Offline inventory comparison".into()];
+    if let Some(s) = &report.selected_gguf {
+        let label = match s.same_paths_and_payloads {
+            Some(true) => "matching SHA-256 and sizes",
+            Some(false) => "paths, roles or payloads differ",
+            None => "insufficient SHA-256 evidence",
+        };
+        lines.push(format!(
+            "Selected GGUF  {} paths  {} previously  {label}",
+            s.paths.len(),
+            human_pair(s.previous_bytes)
+        ));
+        for (state, items) in [
+            ("changed or absent", &s.changed_paths),
+            ("unknown", &s.unknown_paths),
+        ] {
+            for path in items {
+                lines.push(format!("  {state}  {path}"));
+            }
+        }
+    }
     for (label, side) in [("Previous", &report.previous), ("Current", &report.current)] {
         lines.push(format!(
             "  {label}  {}@{}",

@@ -569,6 +569,7 @@ When a discovery result changes, save the output of `resolve --repo OWNER/MODEL 
 ```text
 modelprepper compare-inventories --previous earlier.json --current later.json
 modelprepper compare-inventories --previous original.json --current variant.json --json
+modelprepper compare-inventories --previous saved.json --current latest.json --select q4/model-00001-of-00002.gguf --fail-on-selected-change --json
 ```
 
 This offline command accepts complete schema-1 inventories and schema-1 `resolved_inventory` reports. Each input must be a regular file of at most 16 MiB with at most 10,000 file entries and 16 license paths each for the source and its base. A symlink or reparse point at the file itself is refused. The order is yours to choose. Both commits and normalized repository names appear in the report.
@@ -579,6 +580,20 @@ This offline command accepts complete schema-1 inventories and schema-1 `resolve
 - `shared_weights` groups all paths labeled `weight` by SHA-256 across both inventories, including renamed files. `shared_weight_bytes` counts each shared digest once. Git blob IDs can be compared at matching paths but never enter this sum. Projectors, files labeled `other` and all supporting roles stay separate. Inspect the whole file list for unusual layouts and alternative quantizations.
 
 The comparison trusts no local custody or access claim. It opens no catalog, writes no files, and cannot establish runtime compatibility, approve a transfer or recover lost bytes. `workspace_bytes` remains null.
+
+#### Check the GGUF variant you kept
+
+Use the inventory for the revision you actually saved as `--previous`. The preceding scan might already be several revisions ahead. Supply up to 64 distinct exact GGUF weight or projector paths from that inventory with repeated `--select`. The planner's split rules expand one member to every shard in its directory and group. Missing previous members, duplicate requests, unknown paths and non-GGUF selections fail the command. Supply any separate projector explicitly.
+
+The optional `selected_gguf` section lists the expanded paths and `previous_bytes`, counting each path once. The rest of the comparison still covers every file. Read `same_paths_and_payloads` as follows.
+
+| Value | Evidence for the selected paths |
+| --- | --- |
+| true | Each path has the same role, length and reported SHA-256 on both sides. |
+| false | At least one path is absent, has a different role or length, or has differing hashes under the same algorithm. See `changed_paths`. |
+| null | No definite difference was found, but at least one comparison lacks matching SHA-256 evidence. Equal Git object IDs alone are insufficient. See `unknown_paths`. |
+
+`--fail-on-selected-change` requires `--select` and exits nonzero for false or null with the full report and `ok=false`. Inspect unknown paths even if another path definitely changed. This comparison follows the earlier paths. A rename counts as an absence. Use [locate-weights](#locate-weights-across-saved-inventories) to investigate renamed files. Other changes such as a new license, a required flag, extra files or a changed repository identity remain visible in the full report and do not by themselves trigger this option. Verify retained bytes and review the latest terms separately.
 
 ### Locate weights across saved inventories
 

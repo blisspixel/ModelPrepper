@@ -475,6 +475,12 @@ pub enum ReviewCommand {
         /// Later inventory or alternative variant.
         #[arg(long)]
         current: PathBuf,
+        /// Exact GGUF path in the previous inventory. Repeat up to 64 times. Includes split siblings.
+        #[arg(long)]
+        select: Vec<String>,
+        /// Exit unsuccessfully if selected paths differ or lack matching SHA-256 evidence.
+        #[arg(long, requires = "select")]
+        fail_on_selected_change: bool,
     },
     /// Check candidate weight and projector identities against saved access reports offline.
     RecoveryEvidence {
@@ -1687,9 +1693,19 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             )?;
             show(&view, &report, true, crate::hub_discovery::inbox::render)
         }
-        ReviewCommand::CompareInventories { previous, current } => {
-            let report = crate::inventory_diff::compare(&previous, &current)?;
-            show(&view, &report, true, crate::inventory_diff::render)
+        ReviewCommand::CompareInventories {
+            previous,
+            current,
+            select,
+            fail_on_selected_change,
+        } => {
+            let report = crate::inventory_diff::compare(&previous, &current, &select)?;
+            show(
+                &view,
+                &report,
+                !fail_on_selected_change || report.selection_matches(),
+                crate::inventory_diff::render,
+            )
         }
         ReviewCommand::RecoveryEvidence {
             reference,
