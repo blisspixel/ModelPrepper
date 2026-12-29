@@ -52,6 +52,10 @@ These targets are planning estimates. RAM, dedicated GPU memory and unified memo
 
 The pinned list in [lineup.json](../resources/lineup.json) covers chat, coding, translation, retrieval, vision, speech and reasoning. Publisher metadata can change and a model card can lack the license file or companions required by the vault. For newer leads, use `discover-hub` and compare exact files before review. No popularity signal can authorize transfer.
 
+The 2026-12-29 source lineup has 25 pinned candidates. For smaller reasoning tasks, compare Qwen3 0.6B Q8 (0.65 GB), Qwen3 4B Q4 (2.5 GB), DeepSeek R1 Distill Qwen 1.5B (3.6 GB) and gpt-oss-20b (13.8 GB). These are approximate download sizes. Check the runtime supports the exact format and prompt template. The review date describes the list, not the release dates or proof of a successful run.
+
+In a 2026-12-29 review, all four smaller reasoning options passed source checks. Qwen3 Embedding 0.6B, Whisper Small and Qwen3 VL 2B each returned `license_needs_review` and `missing_required_role`. Keep those entries as research leads. Check the exact revision and required companions before planning an offline task. A review neither downloads weights nor proves the model runs.
+
 ## Configure and adopt storage
 
 ```text

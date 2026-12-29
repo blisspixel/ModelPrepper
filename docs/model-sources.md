@@ -1,6 +1,6 @@
 # Model source catalog and adapter plan
 
-Reviewed September 30, 2026 against primary project documentation. A 7 November 2026 check of the Hub's Xet migration did not change the adapter order below. The first fetch is still ranged HTTPS on an official public Hugging Face repository. A native Xet client is not the next adapter. See [transfer-spike.md](transfer-spike.md) and the [roadmap](roadmap.md). This is a research catalog, not a claim that every API, download, license, or mirror was tested. ModelPrepper currently inspects only official public, ungated Hugging Face model repositories. None of the other entries is enabled by adding a URL to configuration.
+Reviewed December 29, 2026 against project documentation. The new publisher entries below expand the September 30 catalog. This review covered source descriptions and links. It did not test APIs, downloads, license eligibility or mirror availability. The transfer adapter still uses ranged HTTPS on official public, ungated Hugging Face repositories. See [transfer-spike.md](transfer-spike.md) and the [roadmap](roadmap.md).
 
 The companion [data-only registry](../resources/model-sources.json) is what `discover` searches. It is not a trusted network allowlist, runtime plugin registry, or authority to download. Source changes require another documented review.
 
@@ -14,6 +14,30 @@ The companion [data-only registry](../resources/model-sources.json) is what `dis
 | Discovery or evaluation source | Why a candidate was suggested; it does not establish artifact identity. |
 
 One service can play several roles. Several publisher accounts on Hugging Face are still one hosting dependency. A matching model name on two hubs does not establish matching bytes, precision, license, or required dependencies.
+
+## Find publisher leads
+
+In a source build, save these constraints as `publishers.toml` and run `modelprepper discover --file publishers.toml --json`.
+
+```toml
+schema_version = 1
+role = "publisher"
+status = "research_candidate"
+```
+
+The command searches the embedded catalog offline. Check `reviewed_at` for the catalog date and `matches[].references` for the original links. The command does not open those links. Add `id = "ibm-granite"` to narrow the result to one source. A source ID identifies a research lead. Follow its references to find a specific model and check the publisher, representation, revision and terms before starting a separate review.
+
+| Source ID | Where to look | What to keep with the weights |
+| --- | --- | --- |
+| `ai2` | [Olmo](https://allenai.org/olmo) and the [Molmo 3 release](https://allenai.org/blog/molmo3) | Record the exact model and preprocessing requirements. Molmo 3 weights and fine-tuning code arrived on different dates. |
+| `ibm-granite` | [IBM's GGUF conversion project](https://github.com/IBM/gguf) | Preserve the quantization, its source revision when known and any required vision files. The converted artifact has its own byte identity. |
+| `microsoft-bitnet` | [BitNet models and CPU inference](https://github.com/microsoft/BitNet) | Distinguish embedding models from text generators. Record the runtime, quantization and target CPU requirements. |
+| `mistral` | [Model catalog](https://docs.mistral.ai/models) and [Mistral 5 Nano card](https://docs.mistral.ai/models/model-cards/mistral-5-nano) | Identify the actual publisher in this mixed catalog. Check whether weights are offered and retain the specific release terms. |
+| `openeurollm` | [Prelude](https://www.openeurollm.eu/prelude) and [32B checkpoint branches](https://huggingface.co/openeurollm/oellm-32b) | Save the branch name and full commit. Distinguish an intermediate checkpoint from a merge of multiple checkpoints. |
+| `qwen` | [Qwen3](https://github.com/QwenLM/Qwen3) and [Qwen3.8](https://github.com/QwenLM/Qwen3.8) | Retain separate Hugging Face and ModelScope revisions. Compare file identities before counting a second location as a match. |
+| `vosk` | [Offline speech recognition](https://alphacephei.com/vosk/) and [model index](https://alphacephei.com/vosk/models) | Record the language, intended device, author and per-model license. The list includes third-party models. |
+
+These entries do not enable new transfer adapters, file profiles or runtimes. The catalog ships with each build. Repeating a query against the same build does not check publishers for new releases.
 
 ## Practical sources
 

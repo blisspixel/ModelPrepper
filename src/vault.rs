@@ -157,7 +157,7 @@ pub struct Status {
     pub source_identities: Vec<SourceIdentity>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PreservedCopy {
     pub plan_id: String,
     pub repo_id: String,
@@ -1360,7 +1360,7 @@ fn report(catalog: &Catalog, config: &Config) -> Result<Status> {
         state,
         vault_id,
         volumes: reports,
-        preserved: preserved_copies(catalog)?,
+        preserved: preserved_copies(catalog, None)?,
         replicas: replica_copies(catalog)?,
         upstream: upstream::events(catalog)?,
         unknown_upstream_history: upstream::gaps(&catalog.db)?,
@@ -1424,15 +1424,15 @@ fn replica_copies(catalog: &Catalog) -> Result<Vec<PreservedCopy>> {
     rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db)
 }
 
-fn preserved_copies(catalog: &Catalog) -> Result<Vec<PreservedCopy>> {
+fn preserved_copies(catalog: &Catalog, plan: Option<&str>) -> Result<Vec<PreservedCopy>> {
     let mut query = catalog
         .db
         .prepare(
-            "SELECT repo_id, resolved_revision, provenance, volume_label, plan_id FROM custody ORDER BY repo_id, resolved_revision, volume_label, plan_id",
+            "SELECT repo_id, resolved_revision, provenance, volume_label, plan_id FROM custody WHERE (?1 IS NULL OR plan_id = ?1) ORDER BY repo_id, resolved_revision, volume_label, plan_id",
         )
         .map_err(db)?;
     let rows = query
-        .query_map([], |row| {
+        .query_map([plan], |row| {
             Ok(PreservedCopy {
                 repo_id: row.get(0)?,
                 resolved_revision: row.get(1)?,

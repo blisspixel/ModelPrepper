@@ -376,7 +376,7 @@ const CAPABILITY_PACKS: &[PackDef] = &[
             "HuggingFaceTB/SmolLM2-135M-Instruct",
             "Qwen/Qwen2.5-0.5B-Instruct",
         ],
-        guides: &["model-use", "recovery"],
+        guides: &["run", "recover"],
     },
     PackDef {
         id: "laptop-8gb",
@@ -384,7 +384,7 @@ const CAPABILITY_PACKS: &[PackDef] = &[
         min_ram: 8_000_000_000,
         disk: 8_000_000_000,
         models: &["Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-3B-Instruct"],
-        guides: &["model-use", "coding", "recovery"],
+        guides: &["run", "coding", "recover"],
     },
     PackDef {
         id: "workstation-16gb",
@@ -396,7 +396,7 @@ const CAPABILITY_PACKS: &[PackDef] = &[
             "Qwen/Qwen2.5-0.5B-Instruct",
             "Qwen/Qwen2.5-3B-Instruct",
         ],
-        guides: &["model-use", "agents", "coding", "recovery"],
+        guides: &["run", "agent", "coding", "recover"],
     },
 ];
 
@@ -701,6 +701,13 @@ mod tests {
             Some(20_000_000_000),
         );
         assert_eq!(low.recommended_pack_id, Some("minimal-cpu"));
+        for pack in &low.packs {
+            assert!(!pack.tool_guides.is_empty());
+            for &id in &pack.tool_guides {
+                let guide = crate::tool_guide::report(Some(id)).unwrap();
+                assert_eq!(guide.guides[0].id, id);
+            }
+        }
         assert!(!low.ranked);
         assert!(!low.transfer_authorized);
         assert!(crate::present::render_capability_packs(&low, 80).contains("minimal-cpu"));

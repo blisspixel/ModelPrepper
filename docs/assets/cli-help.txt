@@ -81,8 +81,8 @@ Local copies:
                        Confirm to keep its bytes
   link-tools           Link a preserved model plan to a kept tool set, or remove
                        a link
-  tool-links           List linked model plans and tool sets, optionally
-                       verifying files on disk
+  tool-links           List links and unlinked plans. Optionally verify linked
+                       files on disk
   protect              Explicitly protect one preserved revision, or remove its
                        protection pin
   protected            List explicitly protected revisions offline

@@ -676,7 +676,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "vault_tool_links",
-            "description": "List recorded catalog links between preserved model plans and local tool archives without rehashing disk files (same report as `modelprepper tool-links --json`).",
+            "description": "List links and unlinked model plans and tool archives without rehashing disk files (same report as `modelprepper tool-links --json`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -762,7 +762,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "topic": {
                         "type": "string",
-                        "enum": ["run", "coding", "agent", "modify", "recover"],
+                        "enum": crate::tool_guide::GUIDES.iter().map(|guide| guide.id).collect::<Vec<_>>(),
                         "description": "Optional tool guide topic."
                     }
                 },
@@ -1079,6 +1079,29 @@ mod tests {
 
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 13);
+        let guide = tools
+            .iter()
+            .find(|tool| tool["name"] == "tool_guide")
+            .unwrap();
+        let topics = &guide["inputSchema"]["properties"]["topic"]["enum"];
+        assert_eq!(topics.as_array().unwrap().len(), 8);
+        for id in ["documents", "transcribe", "vision"] {
+            assert!(topics.as_array().unwrap().iter().any(|topic| topic == id));
+            let reply = handle_line(
+                &cfg,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": "tool_guide", "arguments": { "topic": id } }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let report = &reply["result"]["structuredContent"];
+            assert_eq!(report["network_contact"], false);
+            assert_eq!(report["guides"][0]["id"], id);
+        }
         let budget = tools
             .iter()
             .find(|tool| tool["name"] == "vault_replica_budget")

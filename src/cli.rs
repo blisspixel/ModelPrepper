@@ -724,7 +724,7 @@ pub enum LocalCopiesCommand {
     },
     /// Read offline checklists for running, using or modifying local models.
     ToolGuide {
-        /// Choose run, agent, coding, modify or recover. Omit for all five.
+        /// Choose run, agent, coding, documents, transcribe, vision, modify or recover. Omit for all topics.
         topic: Option<String>,
     },
     /// Preview a verified tool set. Confirm to restore it to a new folder.
@@ -772,11 +772,11 @@ pub enum LocalCopiesCommand {
         #[arg(long)]
         remove: bool,
     },
-    /// List linked model plans and tool sets, optionally verifying files on disk.
+    /// List links and unlinked plans. Optionally verify linked files on disk.
     ToolLinks {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
-        /// Optional preserved model plan id to filter links.
+        /// Optional model or tool plan id to filter links and unlinked entries.
         #[arg(long)]
         plan: Option<String>,
         /// Hash each linked model and tool set on disk. Does not execute files.

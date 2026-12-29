@@ -55,7 +55,7 @@ fn guides(ui: &mut Ui) {
     if response.body_response.is_none() {
         note(
             ui,
-            "Running models, agents, coding, model changes and recovery",
+            "Running models, agents, coding, document search, transcription, vision, model changes and recovery",
         );
     }
 }

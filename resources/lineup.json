@@ -8,6 +8,14 @@
     "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf"
   },
   {
+    "role": "reasoning",
+    "repo": "Qwen/Qwen3-0.6B-GGUF",
+    "revision": "23749fefcc72300e3a2ad315e1317431b06b590a",
+    "estimate_mb": 650,
+    "memory_gb": 2,
+    "file": "Qwen3-0.6B-Q8_0.gguf"
+  },
+  {
     "role": "retrieval",
     "repo": "Qwen/Qwen3-Embedding-0.6B",
     "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
@@ -22,10 +30,25 @@
     "memory_gb": 4
   },
   {
+    "role": "reasoning",
+    "repo": "Qwen/Qwen3-4B-GGUF",
+    "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b",
+    "estimate_mb": 2500,
+    "memory_gb": 6,
+    "file": "Qwen3-4B-Q4_K_M.gguf"
+  },
+  {
     "role": "coding",
     "repo": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
     "revision": "2e1fd397ee46e1388853d2af2c993145b0f1098a",
     "estimate_mb": 3100,
+    "memory_gb": 6
+  },
+  {
+    "role": "reasoning",
+    "repo": "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+    "revision": "ad9f0ae0864d7fbcd1cd905e3c6c5b069cc8b562",
+    "estimate_mb": 3600,
     "memory_gb": 6
   },
   {
@@ -58,6 +81,13 @@
     "estimate_mb": 9100,
     "memory_gb": 16,
     "file": "Qwen3-14B-Q4_K_M.gguf"
+  },
+  {
+    "role": "reasoning",
+    "repo": "openai/gpt-oss-20b",
+    "revision": "6cee5e81ee83917806bbde320786a8fb61efebee",
+    "estimate_mb": 13800,
+    "memory_gb": 24
   },
   {
     "role": "chat",
