@@ -1170,28 +1170,45 @@ fn tab_until_focused(
     target_label: &str,
     max_steps: usize,
 ) -> Option<Id> {
+    tab_in_viewport(
+        app,
+        ctx,
+        target_label,
+        max_steps,
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1160., 900.))),
+            ..Default::default()
+        },
+    )
+}
+
+fn tab_in_viewport(
+    app: &mut Desktop,
+    ctx: &Context,
+    target_label: &str,
+    max_steps: usize,
+    viewport: RawInput,
+) -> Option<Id> {
     ctx.enable_accesskit();
+    let screen = viewport.screen_rect.unwrap();
     for _ in 0..max_steps {
-        let mut output = ctx.run_ui(key_input(Key::Tab), |ui| app.draw(ui));
+        let mut input = viewport.clone();
+        input.events = key_input(Key::Tab).events;
+        let mut output = ctx.run_ui(input, |ui| app.draw(ui));
         output.textures_delta.clear();
         if let Some(focused) = ctx.memory(|m| m.focused()) {
             // Frame 1 after Tab detects the new focus and schedules scroll_to_rect;
             // Frame 2 lays out ScrollArea at the updated offset.
             for _ in 0..2 {
-                let mut repaint = ctx.run_ui(
-                    RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1160., 900.))),
-                        ..Default::default()
-                    },
-                    |ui| app.draw(ui),
-                );
+                let mut repaint = ctx.run_ui(viewport.clone(), |ui| app.draw(ui));
                 repaint.textures_delta.clear();
             }
             if let Some(resp) = ctx.read_response(focused) {
                 assert!(
-                    resp.rect.top() >= 0.0 && resp.rect.bottom() <= 900.0,
-                    "focused control clipped outside viewport: {:?}",
-                    resp.rect
+                    screen.contains_rect(resp.rect),
+                    "focused control {:?} outside {screen:?} at scale {} before {target_label}",
+                    resp.rect,
+                    ctx.pixels_per_point()
                 );
             }
             if let Some(tree) = output.platform_output.accesskit_update {
@@ -1208,6 +1225,45 @@ fn tab_until_focused(
         }
     }
     None
+}
+
+#[test]
+fn narrow_high_dpi_keyboard_focus_reaches_offline_actions_without_clipping() {
+    let dir = tempfile::tempdir().unwrap();
+    for (scale, height) in [(1.25, 480.), (1.5, 420.), (2., 360.)] {
+        let ctx = Context::default();
+        install(&ctx);
+        let mut app = Desktop::new(false);
+        app.forms.config = dir.path().join("vault.toml").display().to_string();
+        let mut viewport = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(360., height))),
+            ..Default::default()
+        };
+        viewport
+            .viewports
+            .get_mut(&viewport.viewport_id)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+        for (page, label) in [
+            (Page::Start, "Preview storage"),
+            (Page::Add, "Preview offline"),
+        ] {
+            app.navigate(page);
+            app.in_vault = matches!(app.page, Page::Add);
+            let mut first = ctx.run_ui(viewport.clone(), |ui| app.draw(ui));
+            first.textures_delta.clear();
+            let id = tab_in_viewport(&mut app, &ctx, label, 35, viewport.clone())
+                .unwrap_or_else(|| panic!("{label} unreachable at scale {scale}"));
+            assert_eq!(ctx.pixels_per_point(), scale);
+            let response = ctx.read_response(id).unwrap();
+            assert_eq!(
+                response.interact_rect, response.rect,
+                "{label} clipped at scale {scale}"
+            );
+            assert!(app.pending.is_none());
+        }
+    }
+    assert!(dir.path().read_dir().unwrap().next().is_none());
 }
 
 #[test]

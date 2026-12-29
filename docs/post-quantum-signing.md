@@ -74,3 +74,12 @@ modelprepper sign verify --bundle <BUNDLE_DIR> --policy pq-required --trust-anch
 Renewal verifies the existing signature (and any prior history) before writing a v3 sidecar that retains the old signature entries inside `historical_signatures` and binds them via `historical_chain_sha256` (capped at 16 historical entries). Verification independently checks every preserved entry and fails with `signature_invalid` if history is stripped or altered. Drill receipts follow the same non-destructive rule via `modelprepper sign drill`, storing prior verified signatures inside `observation.prior_signatures` inside the newly signed body.
 
 No actual owner key rotation or deployment is performed automatically by ModelPrepper.
+
+## Example migration and offline recovery
+
+The sample cutoff `1893456000` means 2030-01-01 00:00 UTC. Choose your own dates. The sample anchor also requires a post-quantum signature immediately, even before the cutoff.
+
+1. **2029-06-01.** Inventory classical sidecars and signed drill recipes. Verify each against your existing independently trusted key while your current policy still accepts it. Keep the original files and dated verification results. Investigate any failures before signing anything.
+2. **2029-09-01.** Establish the new public key and ID from the key generation report through a separate trusted channel. Keep private keys off the recovery media. Renew bundles with `sign bundle --renew` and write each renewed receipt to a new path with `sign drill --recipe <OLD> --key <KEY> --output <NEW>`. Retain the originals.
+3. **2029-12-01.** Rehearse recovery without the original catalog or private keys. Keep the hidden `.modelprepper-bundle.sig.json` beside the manifest and payload. Verify the recovered sidecar against the separate new anchor with `sign verify`. Check the expected historical count. Rebuild from the marked volume into an empty catalog and run `verify-sealed` to check the payload separately. Check renewed receipts with `readiness --signature-policy pq-required --trust-anchor <ANCHOR>` and the matching recipe and files. A renewed receipt still describes the original task.
+4. **2030-01-01.** At and after the cutoff, an anchor with that cutoff rejects a classical-only current signature even under `allow-legacy`. Preserve old records as history. If renewal was missed, keep those records separate from copies that meet the new policy.

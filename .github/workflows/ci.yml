@@ -112,6 +112,12 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo build --locked --bin modelprepper-desktop
+      - name: Launch and close the macOS desktop application
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        env:
+          MODELPREPPER_CONFIG: ${{ runner.temp }}/desktop-smoke/config.toml
+        run: target/debug/modelprepper-desktop --smoke-test
       - name: Launch and close the native window on a virtual display
         if: runner.os == 'Linux'
         env:
