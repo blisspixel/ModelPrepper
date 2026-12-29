@@ -138,6 +138,8 @@ Preview:
                        downloaded
   discover             Search the reviewed source catalog. Nothing is downloaded
                        or approved
+  survival             Compare local recipes and simulate losing each named
+                       storage domain offline
   readiness            Read a local recipe and report offline readiness
 
 Watches:

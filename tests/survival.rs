@@ -170,3 +170,63 @@ fn find_existing_runtime_without_inflating_large_file_checks() {
         json!([])
     );
 }
+
+#[test]
+fn prior_task_evidence_tracks_the_recipe_and_each_local_copy() {
+    let dir = fixture();
+    let path = dir.path().join("local.json");
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let original = report(&dir, &[]);
+    doc["recorded_drill"] = json!({
+        "schema_version":1, "recipe_digest":original["recipes"][0]["preflight"]["recipe_digest"],
+        "result":"task_passed","capability":"text-generation",
+        "os":std::env::consts::OS,"arch":std::env::consts::ARCH,
+        "runtime_version":doc["runtime"]["version"],"network":"disabled","cache":"empty"
+    });
+    fs::write(&path, doc.to_string()).unwrap();
+    fs::remove_file(dir.path().join("b/engine")).unwrap();
+    let v = report(&dir, &["--domain", "pool", "--domain", "pool"]);
+    assert_eq!(
+        v["capabilities"]["text-generation"]["prior_task_passes"],
+        json!([1])
+    );
+    assert_eq!(v["recipes"][1]["preflight"]["offline_readiness"], "stale");
+    doc["runtime"]["version"] = json!("changed");
+    fs::write(&path, doc.to_string()).unwrap();
+    let v = report(&dir, &[]);
+    assert_eq!(
+        v["capabilities"]["text-generation"]["prior_task_passes"],
+        json!([])
+    );
+    assert_eq!(
+        v["capabilities"]["text-generation"]["complete_copies"],
+        json!([1])
+    );
+}
+
+#[test]
+fn a_pointer_is_neither_a_valid_runtime_nor_a_repair_target() {
+    let dir = fixture();
+    let path = dir.path().join("local.json");
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 4000000\n",
+        "1".repeat(64)
+    );
+    doc["runtime"]["artifact"]["size_bytes"] = json!(pointer.len());
+    doc["runtime"]["artifact"]["sha256"] = json!(modelprepper::plan::digest(pointer.as_bytes()));
+    fs::write(&path, doc.to_string()).unwrap();
+    for copy in ["a", "b"] {
+        fs::write(dir.path().join(copy).join("engine"), &pointer).unwrap();
+    }
+    let v = report(&dir, &[]);
+    assert_eq!(v["runtime_gaps"], json!([]));
+    assert_eq!(
+        v["capabilities"]["text-generation"]["blocked_copies"],
+        json!([1, 2])
+    );
+    assert_eq!(
+        v["recipes"][0]["preflight"]["diagnostics"][0]["reason"],
+        "git_lfs_pointer"
+    );
+}
