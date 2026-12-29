@@ -174,7 +174,7 @@ fn verified_update_installs_binary_and_license_and_cleans_stale_backups() {
     fs::write(&installed, b"old-binary").unwrap();
     #[cfg(windows)]
     let stale = {
-        let path = install_dir.join(".modelprepper-old-stale.exe");
+        let path = install_dir.join(format!(".modelprepper-old-{}.exe", Uuid::new_v4()));
         fs::write(&path, b"stale").unwrap();
         path
     };
@@ -307,8 +307,7 @@ fn failed_restore_preserves_and_names_the_manual_recovery_file() {
         Err(io::Error::other("cannot finish"))
     })
     .unwrap_err();
-    #[cfg(windows)]
-    cleanup_stale_backups(&root);
+    cleanup_stale_backups(&root, &installed);
     let backup = fs::read_dir(&root)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -317,6 +316,24 @@ fn failed_restore_preserves_and_names_the_manual_recovery_file() {
     assert_eq!(fs::read(&backup).unwrap(), b"previous");
     assert!(error.to_string().contains(&backup.display().to_string()));
     assert!(installed.is_dir());
+}
+
+#[test]
+fn cleanup_only_removes_generated_old_images_and_skips_the_destination() {
+    let (_dir, root) = canonical_tempdir();
+    let generated = || root.join(format!(".modelprepper-old-{}.exe", Uuid::new_v4()));
+    let old = generated();
+    let current = generated();
+    let personal = root.join(".modelprepper-old-personal.exe");
+    let other = root.join(".modelprepper-old-00000000-0000-0000-0000-000000000000.exe");
+    for file in [&old, &current, &personal, &other] {
+        fs::write(file, b"saved").unwrap();
+    }
+    cleanup_stale_backups(&root, &current);
+    assert!(!old.exists());
+    for file in [&current, &personal, &other] {
+        assert_eq!(fs::read(file).unwrap(), b"saved");
+    }
 }
 
 #[test]

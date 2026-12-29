@@ -51,7 +51,13 @@ fn documented_agent_reports_work_without_catalog_changes() {
     vault::initialize(&config).unwrap();
     let db = config.catalog_path.join("catalog.sqlite3");
     let before = fs::read(&db).unwrap();
-    for name in ["brief", "status", "alerts", "settings"] {
+    for name in [
+        "brief",
+        "status",
+        "alerts",
+        "settings",
+        "add publisher/model",
+    ] {
         let example = format!("modelprepper {name} --inspect-only --json");
         assert!(
             skill.split('`').any(|snippet| snippet == example),

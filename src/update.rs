@@ -1453,9 +1453,6 @@ fn install_verified_files(
             "executable path has no parent directory",
         )
     })?;
-    #[cfg(windows)]
-    cleanup_stale_backups(install_dir);
-
     let license_tmp = install_dir.join(format!(".modelprepper-license-{}", Uuid::new_v4()));
     if let Err(error) = copy_synced(extracted_license, &license_tmp) {
         let _ = fs::remove_file(&license_tmp);
@@ -1488,6 +1485,8 @@ fn install_verified_files(
         let _ = fs::remove_file(&license_tmp);
         return Err(Error::new("update_io_failed", error.to_string()));
     }
+    #[cfg(windows)]
+    cleanup_stale_backups(install_dir, destination);
     #[cfg(unix)]
     if let Ok(dir) = File::open(install_dir) {
         let _ = dir.sync_all();
@@ -1562,8 +1561,8 @@ fn copy_synced(source: &Path, destination: &Path) -> Result<()> {
         .map_err(|error| Error::new("update_io_failed", error.to_string()))
 }
 
-#[cfg(windows)]
-fn cleanup_stale_backups(install_dir: &Path) {
+#[cfg(any(windows, test))]
+fn cleanup_stale_backups(install_dir: &Path, destination: &Path) {
     let Ok(entries) = fs::read_dir(install_dir) else {
         return;
     };
@@ -1572,7 +1571,24 @@ fn cleanup_stale_backups(install_dir: &Path) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if name.starts_with(".modelprepper-old-") && name.ends_with(".exe") {
+        if destination
+            .file_name()
+            .is_some_and(|file| file.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        let Some(id) = name
+            .strip_prefix(".modelprepper-old-")
+            .and_then(|part| part.strip_suffix(".exe"))
+        else {
+            continue;
+        };
+        if let Ok(uuid) = Uuid::parse_str(id)
+            && uuid.get_version_num() == 4
+            && uuid.get_variant() == uuid::Variant::RFC4122
+            && uuid.to_string() == id
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
             let _ = fs::remove_file(entry.path());
         }
     }

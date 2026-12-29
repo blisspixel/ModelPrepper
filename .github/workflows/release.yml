@@ -95,14 +95,14 @@ jobs:
       - run: rustup toolchain install
       - name: Audit dependencies before packaging
         run: |
-          cargo install --locked --root "$RUNNER_TEMP/modelprepper-tools" cargo-audit --version 0.22.2
-          cargo install --locked --root "$RUNNER_TEMP/modelprepper-tools" cargo-deny --version 0.19.8
+          cargo install --locked --root "$RUNNER_TEMP/modelprepper-tools" cargo-audit --version 0.23.0
+          cargo install --locked --root "$RUNNER_TEMP/modelprepper-tools" cargo-deny --version 0.22.3
           export PATH="$RUNNER_TEMP/modelprepper-tools/bin:$PATH"
           cargo audit
-          cargo deny check
+          cargo deny --locked check -D unmatched-skip -D unnecessary-skip
           cd desktop
           cargo audit
-          cargo deny --locked check
+          cargo deny --locked check -D unmatched-skip -D unnecessary-skip
 
   package:
     name: Package (${{ matrix.os }})

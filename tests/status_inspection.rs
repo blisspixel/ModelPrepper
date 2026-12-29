@@ -61,6 +61,9 @@ fn inspection_refuses_setting_changes_before_writing() {
         assert_eq!(fs::read(&path).unwrap(), before);
         assert!(!cfg.catalog_path.exists());
     }
+    let out = inspect_report(&dir, "add", &["publisher/model", "--review"]);
+    assert_code(out, "invalid_usage");
+    assert!(!cfg.catalog_path.exists());
 }
 
 #[test]
@@ -78,6 +81,10 @@ fn inspection_never_creates_or_migrates_the_catalog() {
     drop(db);
     let before = fs::read(&path).unwrap();
     expect_error(&dir, "catalog_upgrade_required");
+    assert_code(
+        inspect_report(&dir, "add", &["publisher/model"]),
+        "catalog_upgrade_required",
+    );
     for name in REPORTS {
         assert_code(inspect_report(&dir, name, &[]), "catalog_upgrade_required");
     }
@@ -121,6 +128,10 @@ fn inspection_leaves_interrupted_volume_registration_for_a_writable_open() {
 
     let before = fs::read(&path).unwrap();
     expect_error(&dir, "volume_configuration_changed");
+    assert_code(
+        inspect_report(&dir, "add", &["publisher/model"]),
+        "volume_configuration_changed",
+    );
     for name in REPORTS {
         let out = inspect_report(&dir, name, &[]);
         if matches!(name, "alerts" | "brief") {

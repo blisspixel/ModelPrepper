@@ -32,6 +32,8 @@ Offline previews record catalog and volume paths as provided. Vault commands res
 
 `add <source>` requires an initialized vault. It accepts the same repository IDs and official model page URLs as `resolve`. The schema 1 `add_preview` response reports the requested revision (default `main`), effective file profile, requested paths, configured route type, destination, downloads folder, destination free bytes, reserve and storage ceiling. It leaves `payload_bytes` and `workspace_bytes` null and both `network_contact` and `transfer_authorized` false. No source review is saved. The preview checks the mounted destination. It cannot establish publisher availability, license terms, staging capacity or runtime fit.
 
+For a named offline preview, `add <source> --inspect-only` skips pending volume registration and refuses catalog migrations. It conflicts with `--review`, `--starter` and `--packs`. This keeps an inspection command from becoming a network review.
+
 `add --review` runs `propose` and returns its normal proposal. Both modes default to the configured file profile. Supplying `--select` requests `selected-gguf-v1`. Each invocation reads the current configuration independently. Only the saved review binds a commit and destination. Existing decisions remain in effect.
 
 ## Network routing

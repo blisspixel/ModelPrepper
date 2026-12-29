@@ -357,6 +357,9 @@ pub enum ReviewCommand {
         /// Contact Hugging Face for metadata and terms. Never approve or fetch weights.
         #[arg(long, conflicts_with = "starter")]
         review: bool,
+        /// Preview a named source offline without catalog migration or registration.
+        #[arg(long, conflicts_with_all = ["review", "starter", "packs"])]
+        inspect_only: bool,
         /// Show the dated offline starter list with local hardware and disk fit.
         #[arg(long, conflicts_with_all = ["source", "review", "select", "revision", "packs"])]
         starter: bool,
@@ -1486,6 +1489,7 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             revision,
             select,
             review,
+            inspect_only,
             starter,
             packs,
         } => {
@@ -1517,7 +1521,7 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
                     "pass a Hugging Face owner/model or --starter",
                 )
             })?;
-            let config = located_config(&config)?;
+            let config = report_config(&config, inspect_only)?;
             let choice = crate::config::FileChoice {
                 profile: (!select.is_empty())
                     .then(|| crate::config::SELECTED_GGUF_PROFILE.to_owned()),
