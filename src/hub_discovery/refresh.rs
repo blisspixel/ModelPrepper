@@ -25,6 +25,7 @@ pub(crate) struct Report {
     pub(crate) partial_scans: usize,
     monitor_enabled: bool,
     pub(crate) monitor_event_count: Option<usize>,
+    pub(crate) monitor_restriction_count: Option<usize>,
     observed_rows: usize,
     inbox_row_limit: usize,
     network_contact: bool,
@@ -116,6 +117,7 @@ pub(crate) fn prepare(directory: &Path, output: Option<&Path>) -> Result<Plan> {
             partial_scans: 0,
             monitor_enabled: false,
             monitor_event_count: None,
+            monitor_restriction_count: None,
             observed_rows: 0,
             inbox_row_limit: super::inbox::MAX_ROWS,
             network_contact: false,
@@ -223,6 +225,7 @@ impl Plan {
             let monitor = history::monitor::from_history(history)?;
             save_json(&output.join("monitor.json"), &monitor)?;
             report.monitor_event_count = Some(monitor.event_count);
+            report.monitor_restriction_count = Some(monitor.restriction_count);
         }
         if report.ok && report.observed_rows > report.inbox_row_limit {
             report.guidance = "The run exceeds the inbox row limit. Inspect smaller groups with repeated --snapshot arguments. Retain previous scans.";
@@ -270,6 +273,9 @@ pub(crate) fn render(report: &Report) -> String {
             None if report.ok => "Monitor  compare both runs after a successful refresh".into(),
             None => "Monitor  incomplete refresh, no comparison saved".into(),
         });
+    }
+    if let Some(count) = report.monitor_restriction_count {
+        lines.push(format!("New restrictions on {count} repositories"));
     }
     lines.push(report.guidance.into());
     lines.join("\n")

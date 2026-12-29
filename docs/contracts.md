@@ -471,9 +471,9 @@ modelprepper discovery-refresh --baseline baseline --monitor --check --output ru
 
 An enabled monitor compares the frozen baseline with the newly fetched observations in memory. It makes no additional publisher requests. A completed run writes `monitor.json` beside `refresh.json` before removing the incomplete marker. The monitor uses the same rules as [discovery-monitor](#discovery-monitor) with two directories. Use three or more directories offline to recognize returns. The monitor's own `network_contact` is false because it only combines observations. The refresh records its publisher contact separately.
 
-The refresh report gives `monitor_enabled` and `monitor_event_count`. The count is null in previews, when disabled or when the comparison did not finish. Zero means a completed comparison found no events. A monitored run rejects invalid author or page evidence, or scans for the same author without a strict time gap between runs.
+The refresh report gives `monitor_enabled`, `monitor_event_count` and `monitor_restriction_count`. Counts are null in previews, when disabled or when the comparison did not finish. Zero means a completed comparison found no events of that kind. Use `--monitor --check --fail-on-restriction` to alert on newly set access flags. A monitored run rejects invalid author or page evidence, or scans for the same author without a strict time gap between runs. The refresh uses any supplied configuration for networking only. To check catalog matches, replay the saved runs offline.
 
-Both `--fail-on-change` and `--fail-on-partial` require `--monitor --check`. The first alerts on any event. The second alerts when a new scan is partial. Either flag can make a successful refresh exit nonzero with `ok: false` on stdout. The saved `refresh.json` records whether collection completed independently of these alert options. Confirm that file has `ok: true`, the event count is present and `scans/.incomplete` is absent before using a monitored run. A nonzero exit alone cannot distinguish a change from a failed request. Keep previous evidence and investigate gaps before replacing a baseline.
+All three alert options require `--monitor --check`. Use `--fail-on-change` for any event or `--fail-on-partial` when a new scan is partial. Any alert option can make a successful refresh exit nonzero with `ok: false` on stdout. The saved `refresh.json` records whether collection completed independently of these alert options. Confirm that file has `ok: true`, the event count is present and `scans/.incomplete` is absent before using a monitored run. A nonzero exit alone cannot distinguish a change from a failed request. Keep previous evidence and investigate gaps before replacing a baseline.
 
 ### Discovery history
 
@@ -495,10 +495,11 @@ Even repeated gaps in complete scans cannot establish removal. Check access sepa
 
 ### Discovery monitor
 
-Use this offline check after a successful [refresh](#refresh-publisher-scans). Supply the same ordered directories as [discovery history](#discovery-history), with the same input limits. The command reads no vault, starts no timer and contacts no publisher.
+Use this offline check after a successful [refresh](#refresh-publisher-scans). Supply the same ordered directories as [discovery history](#discovery-history), with the same input limits. Only an explicit `--config` reads a vault. The command starts no timer and contacts no publisher.
 
 ```text
 modelprepper discovery-monitor --scan-dir baseline --scan-dir run-02/scans --scan-dir run-03/scans --fail-on-change --json
+modelprepper discovery-monitor --scan-dir baseline --scan-dir run-02/scans --config config.toml --fail-on-recorded-change --json
 ```
 
 The monitor combines created and modified windows by case-preserving repository ID. For each author, every scan in one run must precede every scan in the next run. Overlapping windows could reverse the apparent direction of a change. Each affected repository gets one event, sorted by ID. Moving between windows alone creates no event. A run number is one-based. Each event carries the latest observations in `current`, the last earlier sightings in `previous`, their `previous_seen_run` (null if none), and one or more reasons.
@@ -512,7 +513,22 @@ The monitor combines created and modified windows by case-preserving repository 
 | `access_changed` | The last two runs each agree internally about gated and private flags and at least one flag differs between runs. |
 | `conflicting_observations` | Latest windows disagree on known commits or access flags. The monitor chooses no winner. A missing commit blocks commit comparison without suppressing an access change. |
 
-By default a valid report exits successfully. With `--fail-on-change`, any event produces a nonzero status. With `--fail-on-partial`, a partial scan in the latest run produces a nonzero status. Combine both to check either condition. In both cases the schema-1 report remains on stdout. Check `event_count`, `latest_partial_scans` and `latest_partial_files` before raising an alert. Invalid inputs produce an error without a report. Even complete scans cannot establish removal, approve a transfer or verify custody.
+`reason_counts` counts events under each applicable reason. Absent keys mean zero. One event can have several reasons. `latest_author_partial` means at least one latest window for this author reached its page limit. `gaps_with_partial_coverage` counts gaps for those authors. Check the pin directly before drawing conclusions about a gap.
+
+`restrictions_added` and `restrictions_lifted` name the gated or private flags that switched on or off between consecutive runs with internally consistent access observations. A missing commit does not prevent comparison of the flags. A first sighting, a return after a gap or a conflict in access observations cannot establish a transition. `restriction_count` counts repositories with at least one newly set flag, even when another flag cleared. These are listing observations. They cannot establish whether a particular file is accessible.
+
+With `--config`, the monitor inspects an initialized current catalog using the [inbox](#discovery-inbox) lookup limits. Each event's `catalog` gives review and original counts at any revision and two exact match fields, `previous_pin_recorded` and `current_pin_recorded`. Each is true for a matching review or original, false for a known pin without a match, and null for an absent window, unknown commit or conflicting observations in that window. A review and its recorded original may refer to the same plan. `recorded_event_count` counts affected repositories once each, including those recorded at other revisions. Without a config both catalog fields and the count are unavailable. No catalog is initialized or upgraded.
+
+By default a valid report exits successfully. Choose any combination of these checks. A match on any one produces a nonzero exit and keeps the schema-1 report on stdout with `ok=false`.
+
+| Option | Trigger |
+| --- | --- |
+| `--fail-on-change` | Any event |
+| `--fail-on-partial` | A partial scan in the latest run |
+| `--fail-on-restriction` | A newly set gated or private flag |
+| `--fail-on-recorded-change` | An event for a repository in the supplied catalog at any revision. Requires `--config`. |
+
+Invalid inputs produce an error without a report. Even complete scans cannot establish removal, approve a transfer or verify custody.
 
 ### Discovery inbox
 
@@ -521,11 +537,18 @@ Combine chronological scans from one or more publishers with an initialized cata
 ```text
 modelprepper discovery-inbox --config config.toml --snapshot created.json --snapshot modified.json --since 2026-12-20 --json
 modelprepper discovery-inbox --config config.toml --scan-dir run-02/scans --pipeline-tag text-generation --pipeline-tag image-text-to-text --untagged --unrecorded --json
+modelprepper discovery-inbox --config config.toml --scan-dir run-02/scans --known-repos --reviewable --json
 ```
 
 The inbox reads saved schema-2 snapshots with the exact host `huggingface.co`. It groups by normalized repository name and full commit. An unknown revision stays separate and cannot match a plan. A repository seen at two commits gets two entries. Rows are sorted by repository and commit. Each observation refers to its one-based input in `sources`. Inspect `partial_snapshots`, `multiple_commits` and `access_flags_disagree` before treating a scan as representative. No observation proves access or removal.
 
 The date filter drops a row only if both creation and modification are known to precede the cutoff. Missing or invalid dates remain visible as null. Filtering uses the reported publisher dates, independent of retrieval time. `observed_rows` counts all input rows before filtering or grouping.
+
+Use `--known-repos` to keep repositories with a review or recorded original at any revision. Add `--reviewable` to find different pins worth investigating. A different revision could be older than the one on disk. Omit `--known-repos` to include entirely new repositories.
+
+`--reviewable` includes only known, unrecorded pins with one consistent commit and uniformly public flags across all supplied observations for the repository. The check includes rows outside the date or task filter. For a current shortlist use one run. Combining older and newer snapshots can exclude a repository that changed. Partial scans still limit coverage. This filter does not resolve files, confirm access, verify terms or authorize downloads.
+
+For each excluded group that passed the date, repository and task filters, `reviewable_exclusions` counts the first applicable reason in order. The categories are `unknown_commit`, `recorded`, `unknown_sibling` (another observation has no commit), `multiple_commits`, `conflicting_access` and `restricted_access`. Omit `--reviewable` to inspect these rows directly.
 
 Use up to 16 `--pipeline-tag` values to select exact, case-sensitive publisher task labels. Tags are 1 to 64 ASCII letters, digits, dots, underscores or hyphens and must start with a letter or digit. Missing or malformed labels appear as null. Use `--untagged` alone for those observations or combine it with tags to include either. With no task filter, all tasks remain visible. A task label is a publisher claim and cannot establish runtime support.
 
