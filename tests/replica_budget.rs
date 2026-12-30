@@ -306,3 +306,81 @@ fn inspection_never_initializes_or_upgrades_a_catalog() {
         11
     );
 }
+
+#[test]
+fn optional_alert_subset_fits_together_and_disappears_when_access_returns() {
+    let dir = configured();
+    let db = init(&dir);
+    for (id, size) in [
+        ("a", 11),
+        ("b", 4),
+        ("c", 4),
+        ("d", 1),
+        ("e", 1),
+        ("f", 1),
+        ("0", 1),
+    ] {
+        original(&db, id, json!([{"size_bytes":size}]));
+        if id != "d" {
+            db.execute("INSERT INTO verification_history (copy_kind,plan_id,volume_label,last_verified_at,status)
+                VALUES ('custody',?1,'primary',1,?2)",
+                params![id.repeat(64), if id == "e" {"damaged"} else {"verified"}]).unwrap();
+        }
+    }
+    db.execute(
+        "UPDATE custody SET repo_id='other/model' WHERE plan_id=?1",
+        ["0".repeat(64)],
+    )
+    .unwrap();
+    db.execute("INSERT INTO replicas SELECT plan_id,'spare',relative_dir,manifest FROM custody WHERE plan_id=?1",
+        ["f".repeat(64)]).unwrap();
+    drop(db);
+    let normal = report(&dir, Some(100));
+    assert_eq!(normal["open_alert_originals_without_backup"], 0);
+    assert_eq!(normal["suggested_plan_ids"], json!([]));
+    let db = Connection::open(dir.path().join("catalog/catalog.sqlite3")).unwrap();
+    db.execute_batch(
+        "INSERT INTO upstream_events VALUES
+        ('Example/TINY','main','access_restricted',1,1,1,NULL,'private'),
+        ('example/tiny','old','revision_missing',1,1,1,NULL,'private'),
+        ('other/model','main','repository_unavailable',1,1,1,2,'private');",
+    )
+    .unwrap();
+    drop(db);
+    let result = report(&dir, Some(8));
+    let text = String::from_utf8(run(&dir, Some(8), false).stdout).unwrap();
+    assert!(text.contains("Optional subset within allowance"));
+    assert!(text.contains(&format!("example/tiny  4 B (4 B)  {}", "b".repeat(64))));
+    assert_eq!(result["open_alert_originals_without_backup"], 5);
+    assert_eq!(result["open_alert_budget"]["required_payload_bytes"], 21);
+    assert_eq!(result["open_alert_budget"]["shortfall_bytes"], 13);
+    assert_eq!(
+        result["suggested_plan_ids"],
+        json!(["b".repeat(64), "c".repeat(64)])
+    );
+    assert_eq!(
+        report(&dir, Some(7))["suggested_plan_ids"],
+        json!(["b".repeat(64)])
+    );
+    assert_eq!(report(&dir, Some(0))["suggested_plan_ids"], json!([]));
+    assert_eq!(report(&dir, None)["suggested_plan_ids"], Value::Null);
+    assert!(!result.to_string().contains("private"));
+    let db = Connection::open(dir.path().join("catalog/catalog.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE custody SET manifest='[]' WHERE plan_id=?1",
+        ["b".repeat(64)],
+    )
+    .unwrap();
+    drop(db);
+    let unknown = report(&dir, Some(8));
+    assert_eq!(
+        unknown["open_alert_budget"]["required_payload_bytes"],
+        Value::Null
+    );
+    assert_eq!(unknown["suggested_plan_ids"], json!(["c".repeat(64)]));
+    let db = Connection::open(dir.path().join("catalog/catalog.sqlite3")).unwrap();
+    db.execute("UPDATE upstream_events SET cleared_at=3", [])
+        .unwrap();
+    drop(db);
+    assert_eq!(report(&dir, Some(100))["suggested_plan_ids"], json!([]));
+}

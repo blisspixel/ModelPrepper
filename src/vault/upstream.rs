@@ -38,6 +38,13 @@ pub struct UpstreamEvent {
     pub unreplicated_copies: u64,
 }
 
+impl UpstreamEvent {
+    /// An optional extra copy can help while access is uncertain.
+    pub fn suggest_backup(&self) -> bool {
+        self.open && self.unreplicated_copies > 0
+    }
+}
+
 /// Map a resolution error to a recorded kind. Only answers that come from the
 /// publisher itself are records. Transport, rate-limit and server errors are not.
 pub(super) fn kind_for(code: &str) -> Option<&'static str> {

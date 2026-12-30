@@ -1,4 +1,18 @@
-# Size a first replica for each original
+# Plan optional model backups
+
+One verified local original is the default. If you have room for only a few extra copies, start with models you rely on that may be difficult to download again. Keep the originals even when no backup fits.
+
+## When publisher access changes
+
+In source builds after v0.28.0, run `modelprepper replica-budget --available-bytes 8000000000` to compare options with 8 GB of spare payload space. Set aside your reserve, metadata and staging space first. Nothing is copied or reserved.
+
+- `open_alert_budget` sizes a first backup for each original without a recorded replica from a repository with an open publisher access alert. `open_alert_originals_without_backup` counts them. An alert on a watched branch can affect several local revisions. Check the specific revision you care about. An alert does not establish permanent removal.
+- `suggested_plan_ids` lists a subset that fits **together**. It includes only measured originals whose last recorded check succeeded. Smaller payloads come first, with ties broken by plan ID. A 4 GB and a 3 GB original fit together in 8 GB even if another 12 GB original does not. Choose the models most useful to you.
+- Without an allowance the list is null. An empty list means no eligible selection. Multiple alerts for one repository count each plan once. Once all alerts for that repository clear, its plans leave the suggestions. This never removes existing files.
+
+Match each plan ID to `entries` and check `open_repository_alert`, `original_status` and `payload_bytes`. Verify current files before making a copy. The alert estimate overlaps the totals below. Do not add them together.
+
+## Estimate backups for the whole vault
 
 Use the local catalog to compare two plans. The first adds a copy for each original with no recorded replica. The second also sets aside space for originals whose replicas have no successful verification on record or whose latest checks found damage. The models and backup disks can be offline.
 

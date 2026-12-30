@@ -15,6 +15,9 @@ pub(crate) struct Report {
     #[serde(flatten)]
     first_copy_budget: Estimate,
     verified_replica_budget: Estimate,
+    open_alert_originals_without_backup: usize,
+    open_alert_budget: Estimate,
+    suggested_plan_ids: Option<Vec<String>>,
     available_bytes: Option<u64>,
     entries: Vec<Entry>,
     network_contact: bool,
@@ -97,6 +100,7 @@ struct Entry {
     damaged_replicas: u32,
     unverified_replicas: u32,
     needs_first_replica: bool,
+    open_repository_alert: bool,
     payload_bytes: Option<u64>,
 }
 
@@ -158,7 +162,8 @@ pub(crate) fn build(config: &Config, available_bytes: Option<u64>) -> Result<Rep
             COALESCE(h.status, 'unverified'), COALESCE(n.copies, 0),
             COALESCE(n.verified, 0), COALESCE(n.damaged, 0), COALESCE(n.invalid, 0),
             CASE WHEN octet_length(c.manifest) <= ?1 THEN c.manifest END,
-            n.latest_volume, n.latest_at
+            n.latest_volume, n.latest_at,
+            LOWER(c.repo_id) IN (SELECT LOWER(repo_id) FROM upstream_events WHERE cleared_at IS NULL)
         FROM custody c
         LEFT JOIN volumes v ON v.label = c.volume_label
         LEFT JOIN counts n ON n.plan_id = c.plan_id
@@ -203,11 +208,32 @@ pub(crate) fn build(config: &Config, available_bytes: Option<u64>) -> Result<Rep
             damaged_replicas,
             unverified_replicas: replica_count - verified_replicas - damaged_replicas,
             needs_first_replica: replica_count == 0,
+            open_repository_alert: row.get(12).map_err(db)?,
             payload_bytes,
         });
     }
     let missing = entries.iter().filter(|e| e.needs_first_replica);
     let without_verified = entries.iter().filter(|e| e.verified_replicas == 0);
+    // Alerts are repository-wide signals. They do not establish which
+    // particular stored revisions remain available.
+    let affected = missing.clone().filter(|e| e.open_repository_alert);
+    let suggested_plan_ids = available_bytes.map(|mut left| {
+        let mut candidates: Vec<_> = affected
+            .clone()
+            .filter(|e| e.original_status == "verified")
+            .filter_map(|e| Some((e.payload_bytes?, &e.plan_id)))
+            .collect();
+        candidates.sort_unstable();
+        let mut ids = Vec::new();
+        for (bytes, id) in candidates {
+            if bytes > left {
+                break;
+            }
+            left -= bytes;
+            ids.push(id.clone());
+        }
+        ids
+    });
     Ok(Report {
         schema_version: 1,
         recorded_originals: entries.len(),
@@ -215,6 +241,9 @@ pub(crate) fn build(config: &Config, available_bytes: Option<u64>) -> Result<Rep
         originals_without_verified_replica: without_verified.clone().count(),
         first_copy_budget: Estimate::from_entries(missing, available_bytes)?,
         verified_replica_budget: Estimate::from_entries(without_verified, available_bytes)?,
+        open_alert_originals_without_backup: affected.clone().count(),
+        open_alert_budget: Estimate::from_entries(affected, available_bytes)?,
+        suggested_plan_ids,
         available_bytes,
         entries,
         network_contact: false,
@@ -223,7 +252,7 @@ pub(crate) fn build(config: &Config, available_bytes: Option<u64>) -> Result<Rep
         payloads_verified: false,
         physical_independence_checked: false,
         workspace_bytes: None,
-        guidance: "Catalog estimates only. Check damaged and unverified copies separately. Allow for metadata, staging and reserve on an independent disk.",
+        guidance: "One local copy is the default. Backups are optional. Check damaged and unverified copies separately. Allow for metadata, staging and reserve on an independent disk.",
     })
 }
 
@@ -249,6 +278,35 @@ pub(crate) fn render(report: &Report) -> String {
     if let Some(available) = report.available_bytes {
         lines.push(format!("Usable payload budget  {}", human_pair(available)));
     }
+    if report.open_alert_originals_without_backup > 0 {
+        lines.push(format!(
+            "Optional first backups for repositories with open access alerts  {} originals, {}",
+            report.open_alert_originals_without_backup,
+            report.open_alert_budget.describe(report.available_bytes)
+        ));
+        match &report.suggested_plan_ids {
+            None => lines
+                .push("Use --available-bytes to see which verified originals fit together.".into()),
+            Some(ids) if ids.is_empty() => lines.push(
+                "No verified, measured alert candidates fit this allowance. Keep the originals."
+                    .into(),
+            ),
+            Some(ids) => {
+                lines.push(
+                    "Optional subset within allowance, smallest verified originals first".into(),
+                );
+                for id in ids {
+                    // The catalog query returns entries in plan ID order.
+                    if let Ok(index) = report.entries.binary_search_by(|e| e.plan_id.cmp(id)) {
+                        let entry = &report.entries[index];
+                        if let Some(bytes) = entry.payload_bytes {
+                            lines.push(format!("  {}  {}  {id}", entry.repo_id, human_pair(bytes)));
+                        }
+                    }
+                }
+            }
+        }
+    }
     for row in &report.entries {
         let size = row
             .payload_bytes
@@ -271,6 +329,9 @@ pub(crate) fn render(report: &Report) -> String {
             &row.latest_verified_replica_at,
         ) {
             lines.push(format!("  Latest verified replica  {volume}  {time}"));
+        }
+        if row.open_repository_alert && row.needs_first_replica {
+            lines.push("  Open access alert for this repository".into());
         }
     }
     lines.push(report.guidance.into());

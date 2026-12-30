@@ -285,6 +285,7 @@ fn library_and_source_events_use_only_local_records_at_all_widths() {
                 .any(|s| s.contains("never deletes them automatically"))
         );
         assert!(labels.iter().any(|s| s == "Backup copies   1"));
+        assert!(labels.iter().any(|s| s.contains("Backups are optional")));
         assert!(
             labels.iter().any(|s| s.contains("Without backup")),
             "{labels:?}"

@@ -17,8 +17,8 @@ Setup:
                        offline
   brief                Summarize local disk conditions, reviews and alerts
                        without model names or paths
-  replica-budget       Estimate payload space for originals without a recorded
-                       replica, offline
+  replica-budget       Size optional backups offline. Give a byte allowance for
+                       suggestions when publisher access changes
   cluster              Summarize offline capability stacks and dependency gaps
                        across preserved models
   explain              Preview a read-only briefing for a trusted local Ollama

@@ -1,37 +1,37 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-30T16:20:38+00:00",
+  "captured_at": "2026-12-30T20:46:29+00:00",
   "platform": "Linux",
   "version": "modelprepper 0.28.0",
-  "source_digest": "e72e27504ddf04381a87770b11e6a2d73a606eb276001e7b8e3bd0032d89280f",
+  "source_digest": "909320473d86187b1093d5084ed6605143b3ee1f418e55a71a43ce4fd1726bfe",
   "captures": [
     {
       "command": "modelprepper --help",
       "output": "cli-help.txt",
       "image": "cli-help.png",
-      "output_sha256": "1516a1ef65d86b0c972126b4667042d9533fa7e0e0eb693e6eb76e9c22c565e5",
-      "image_sha256": "80538b00a369ab0d46250e1185f84913fd161973c2c73d9cb28567b1201545ca"
+      "output_sha256": "32e07ea97b6c85c0dc61d080aa5cfd55f6eabf9dcafe07c96cafbb5a765adc9e",
+      "image_sha256": "3f203fda2a424ed6055224539816c4b6a7064cf8d4876974a5ffccb7dd66106e"
     },
     {
       "command": "modelprepper setup --root vault --config config.toml --reserve 1GB --budget 1GB",
       "output": "cli-setup.txt",
       "image": "cli-setup.png",
-      "output_sha256": "d4e70d221402e9d04e87ebc597490df5032a211726e40ecf38833142ad36fc92",
-      "image_sha256": "a6f4ab31cc5749e4f0f3b688171384b22a58dbeea8b936f7e2c9c36052d74736"
+      "output_sha256": "8bbb968a2aacfc8975bc89d15ec99082f1c81044475e9d4706a324c0bb9be415",
+      "image_sha256": "23190e47560213e8b04704ba114db6951a222661127d39adfbdbdbe4bd3742d9"
     },
     {
       "command": "modelprepper status --config config.toml",
       "output": "cli-status.txt",
       "image": "cli-status.png",
-      "output_sha256": "a03bdf19f8cbc171ebc5b058d97e05ff518d3c821e32619bfd320113f9e05774",
-      "image_sha256": "cbe5894463d275eec29e53c5590ece2009bc03396f4b9b9a148abf1ddbea7500"
+      "output_sha256": "6cab8588fd21eae25c78af7704f0368e12c436314c3768083665d236c3c8f1ab",
+      "image_sha256": "0d1975493bf6977242cbef3b6b5ed01b569f4bd3f57d8177cfa5d5a0497b22d2"
     },
     {
       "command": "modelprepper add Qwen/Qwen2.5-0.5B-Instruct --config config.toml",
       "output": "cli-add.txt",
       "image": "cli-add.png",
-      "output_sha256": "e722011ce9f973e1dfc1b3125ef3233b6efad41f3cafbd7fbd7359f039978bd5",
-      "image_sha256": "f0b16009a806393cede97bdebf7844bda64132c862c1415b2ec71ac447a70218"
+      "output_sha256": "b2d5a85b8d4331216af2f2fdc0c34018806c4c66473a30902ce3b785bf8ab1d4",
+      "image_sha256": "f3758cea5c9a4339273e793f801189e501765face3a4317305c97eb9f8be8d4e"
     }
   ]
 }

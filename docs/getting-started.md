@@ -2,6 +2,8 @@
 
 Read [current status](implementation-status.md) before setup. This version initializes and inspects a vault. `fetch` can seal one granted revision, and `replica`, `rebuild`, and `import` can copy or record local bytes. `watch` can fetch a new commit only when that plan already has a grant. These examples do not download weights and do not run a watch.
 
+Start with one disk. A verified original can stand on its own. A catalog backup protects records and approvals separately from model files. After setup, choose a [single model or publisher preferences](keep.md) in a source build, or follow the individually reviewed workflow below. If a publisher stops serving a watched model, [check what fits on spare storage](replica-budget.md) before deciding whether to make an extra copy.
+
 ## Build and run
 
 Install Rust and let rust-toolchain.toml select the tested toolchain. Run cargo build --locked --release from the project directory.
