@@ -220,7 +220,7 @@ pub enum SetupCommand {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
     },
-    /// Estimate payload space for originals without a recorded replica, offline.
+    /// Size optional backups offline. Give a byte allowance for suggestions when publisher access changes.
     ReplicaBudget {
         /// Vault configuration file.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]

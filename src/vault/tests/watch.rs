@@ -1460,6 +1460,8 @@ fn a_publisher_loss_is_recorded_protects_copies_and_clears_only_when_served_agai
     assert!(shown.contains("last 2026-11-09, 2 observations"), "{shown}");
     assert!(shown.contains("no local copy was kept"), "{shown}");
     assert!(shown.contains("modelprepper replica --config"), "{shown}");
+    assert!(shown.contains("modelprepper replica-budget"), "{shown}");
+    assert!(shown.contains("If space allows"), "{shown}");
     assert!(
         shown.lines().all(|line| line.chars().count() <= 80),
         "{shown}"
@@ -1558,6 +1560,8 @@ fn a_url_spelled_watch_records_under_the_stored_repository_name() {
         "{shown}"
     );
     assert!(shown.contains("modelprepper replica --config"), "{shown}");
+    assert!(shown.contains("modelprepper replica-budget"), "{shown}");
+    assert!(shown.contains("If space allows"), "{shown}");
 }
 
 #[test]

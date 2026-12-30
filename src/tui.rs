@@ -150,7 +150,7 @@ fn render_overview_tab(overview: &Overview, lines: &mut Vec<String>) {
         sanitize_terminal(overview.network_route)
     ));
     lines.push(format!(
-        "Originals: {}   Protected: {}   Backups: {}   Without backup: {}   Watches: {}   Open alerts: {}   History gaps: {}",
+        "Originals: {}   Protected: {}   Optional backups: {}   Single copy: {}   Watches: {}   Open alerts: {}   History gaps: {}",
         overview.summary.originals,
         overview.summary.protected_originals,
         overview.summary.backup_copies,
@@ -240,6 +240,13 @@ fn render_alerts_tab(alerts: &Alerts, lines: &mut Vec<String>) {
             ev.observations,
             ev.local_copies
         ));
+    }
+    if alerts
+        .alerts
+        .iter()
+        .any(vault::UpstreamEvent::suggest_backup)
+    {
+        lines.push("  Optional backup if space allows. Check modelprepper replica-budget.".into());
     }
 }
 
@@ -624,6 +631,9 @@ mod tests {
         assert!(alerts_text.contains("unknown upstream history"));
         assert!(alerts_text.contains("repository_unavailable"));
         assert!(alerts_text.contains("seen 3x"));
+        assert!(alerts_text.contains("Optional backup if space allows"));
+        snap.alerts.alerts[0].open = false;
+        assert!(!render_screen(&snap, TuiTab::Alerts, "", false).contains("Optional backup"));
 
         // Protected tab: empty reason branch and completely empty list branch.
         snap.protected.protected[0].reason.clear();

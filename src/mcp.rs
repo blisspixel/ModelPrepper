@@ -691,7 +691,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "vault_replica_budget",
-            "description": "Estimate payload space for originals with no recorded replica. No copy is created or verified (same report as `modelprepper replica-budget --json`).",
+            "description": "Estimate optional backup space and suggest a subset for open repository alerts within an explicit byte allowance. No copy is created or verified (same report as `modelprepper replica-budget --json`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

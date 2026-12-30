@@ -472,7 +472,7 @@ pub(super) fn library(
     }
     note(
         ui,
-        "ModelPrepper keeps saved models even if publisher access changes. It never deletes them automatically.",
+        "One local copy is the default. Backups are optional. ModelPrepper keeps saved models even if publisher access changes. It never deletes them automatically.",
     );
     for repo in &status.unknown_upstream_history {
         warning(
@@ -1145,10 +1145,10 @@ pub(super) fn events(ui: &mut Ui, status: &vault::Status, submit: &mut Option<Jo
                     ui,
                     "No original recorded for this repository. Check other disks and backups.",
                 );
-            } else if event.unreplicated_copies > 0 {
+            } else if event.suggest_backup() {
                 note(
                     ui,
-                    "Some originals have no recorded backup. Choose Library to make a second copy.",
+                    "While access is uncertain, consider a second copy on another disk if space allows. Choose individual models in Library. Keeping one local copy is fine.",
                 );
             }
         });

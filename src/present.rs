@@ -1101,7 +1101,7 @@ pub fn render_brief(r: &crate::vault::Brief, color: bool, columns: usize) -> Str
         field(columns, "history gaps", &r.history_gaps.to_string()),
         field(
             columns,
-            "without backup",
+            "single copy",
             &r.originals_without_backup.to_string(),
         ),
         field(
@@ -1186,6 +1186,17 @@ pub fn render_alerts(report: &crate::vault::Alerts, color: bool, columns: usize)
             sanitize_terminal(repo)
         ));
     }
+    if report
+        .alerts
+        .iter()
+        .any(crate::vault::UpstreamEvent::suggest_backup)
+    {
+        lines.push(field(
+            columns,
+            "optional backup",
+            "If space allows, check modelprepper replica-budget.",
+        ));
+    }
     lines.push("  No publisher contacted. Verify copies on disk separately.".into());
     lines.join("\n")
 }
@@ -1203,7 +1214,7 @@ pub fn render_overview(report: &crate::vault::Overview, color: bool, columns: us
             columns,
             "catalog",
             &format!(
-                "{} originals, {} backups, {} without a backup",
+                "{} originals, {} optional backups, {} without a backup",
                 s.originals, s.backup_copies, s.originals_without_backup
             ),
         ),
@@ -1381,7 +1392,7 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
     let unreplicated = status
         .upstream
         .iter()
-        .any(|event| event.open && event.unreplicated_copies > 0);
+        .any(crate::vault::UpstreamEvent::suggest_backup);
     let command = if status
         .volumes
         .iter()
@@ -1389,7 +1400,17 @@ pub fn render_status(status: &crate::vault::Status, color: bool, columns: usize)
     {
         "reconnect the disk, then modelprepper status --config <file>"
     } else if unreplicated {
-        "modelprepper replica --config <file> --plan <id> --volume <label>"
+        lines.push(field(
+            columns,
+            "optional backup",
+            "If space allows, copy affected models to another disk.",
+        ));
+        lines.push(field(
+            columns,
+            "after sizing",
+            "modelprepper replica --config <file> --plan <id> --volume <label>",
+        ));
+        "modelprepper replica-budget --config <file> --available-bytes <bytes>"
     } else if status.preserved.is_empty() {
         "modelprepper add <org/model>"
     } else {

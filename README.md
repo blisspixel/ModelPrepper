@@ -6,7 +6,7 @@
 
 [Install](docs/installation.md) | [Desktop App](docs/desktop.md) | [Quick Start](#quick-start) | [Interfaces](docs/interfaces.md) | [Implementation status](docs/implementation-status.md) | [Roadmap](docs/roadmap.md)
 
-ModelPrepper is a native Rust command-line utility and desktop application for personal preservation of open-weight AI models on storage you control. It pins public Hugging Face commits, verifies license evidence and file digests, downloads in resumable segments after your explicit approval, seals self-contained folders, keeps verified replicas across separate disks, and rebuilds its SQLite catalog offline from on-disk bundles.
+ModelPrepper is a native Rust command-line utility and desktop application for personal preservation of open-weight AI models on storage you control. It pins public Hugging Face commits, verifies license evidence and file digests, downloads in resumable segments after your explicit approval, seals self-contained folders, supports optional replicas on separate disks, and rebuilds its SQLite catalog offline from on-disk bundles.
 
 There are no user accounts, no telemetry, and no required Python, Docker, GPU, or background server.
 
@@ -68,7 +68,7 @@ The [v0.28.0 prerelease](https://github.com/blisspixel/ModelPrepper/releases/tag
 2. Use [`discovery-inbox`](docs/contracts.md#discovery-inbox) offline to see which exact commits already have a review or recorded copy. Use `--known-repos --reviewable` for unrecorded pins on familiar repositories with consistent public observations. Omit `--known-repos` for wider discovery. Use [`discovery-history`](docs/contracts.md#discovery-history) to trace gaps and returns across saved runs. A missing repository may have fallen outside the page limit. Use [`discovery-monitor`](docs/contracts.md#discovery-monitor) with `--config config.toml --fail-on-recorded-change` for alerts about repositories already in the vault.
 3. Save `resolve --json` reports for the exact commits while they are accessible. A snapshot alone lacks the file inventory. Use [`compare-inventories`](docs/contracts.md#compare-pinned-inventories) to inspect changes to weights, supporting files and terms. Compare against the revision on disk and use `--select` with a GGUF shard to include its whole split set.
 4. If files move, use [`locate-weights`](docs/contracts.md#locate-weights-across-saved-inventories) offline to find matching SHA-256 and size claims across saved inventories. Check vision projectors separately with `--role projector`. [Compare saved access evidence](docs/recovery-evidence.md) against a candidate pin. Confirm access, terms and actual bytes before relying on a replacement.
-5. For several missing sources, [compare recovery candidates](docs/recovery-candidates.md) to see whether a single pin covers both weights and projectors. [Estimate replica space](docs/replica-budget.md) for originals without a recorded backup before choosing another disk.
+5. For several missing sources, [compare recovery candidates](docs/recovery-candidates.md) to see whether a single pin covers both weights and projectors. One verified local copy is the default. If space allows, [size optional backups](docs/replica-budget.md) for models affected by publisher access changes.
 
 ## Native desktop app
 

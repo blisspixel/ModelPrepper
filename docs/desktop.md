@@ -157,6 +157,8 @@ If interrupted, reconnect the same disk and reopen **Library**. If the disk is s
 
 ## Keep a second model copy
 
+One verified original is the default. If a publisher access alert stays open and you have spare space, consider a backup of the models you use most. The [CLI estimate](replica-budget.md) can suggest a subset that fits.
+
 1. Open **Library** with the original and backup volumes connected. On the preserved model choose **Check original for a second copy**. The app hashes the original before offering destinations.
 2. Check the commit, verified size and folders. Choose **Copy and verify** on the intended disk. Two folders can be on the same physical device. Use separate media to protect against a disk failure.
 3. Keep both disks connected until the receipt appears. A retry checks staged files again. The app leaves the original in place. **Verify files on this disk** on the backup entry can check the replica even when the original disk is disconnected, provided the catalog is accessible.
