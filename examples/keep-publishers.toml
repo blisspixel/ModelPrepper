@@ -1,0 +1,12 @@
+# Preview with modelprepper keep --preferences examples/keep-publishers.toml --scan-to DIR
+schema_version = 1
+max_models = 2
+max_model_bytes = 3000000000
+max_run_bytes = 4000000000
+exclude = []
+
+[[publishers]]
+author = "ibm-granite"
+prefix = "granite-embedding-"
+tasks = ["feature-extraction", "sentence-similarity"]
+limit = 10

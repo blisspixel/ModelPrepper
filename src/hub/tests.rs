@@ -47,6 +47,78 @@ fn inspect_pair(moving: &Value, pinned: &Value, bodies: Vec<Vec<u8>>) -> Result<
 }
 
 #[test]
+fn publisher_task_is_checked_on_both_metadata_reads_before_any_file() {
+    let (mut meta, config) = document();
+    let tag = "text-generation";
+    meta["pipeline_tag"] = json!(tag);
+    let reply = |row: &Value| response(200, "", &serde_json::to_vec(row).unwrap());
+    let inspect_task = |replies: Vec<Vec<u8>>| {
+        let server = Server::new(replies);
+        let resolved = resolve_with_task(
+            &Http::fixture(&server.origin),
+            &server.origin,
+            "owner/model",
+            COMMIT,
+            Some(tag),
+        );
+        let requests = server.finish();
+        if resolved.is_err() {
+            assert!(requests.iter().all(|r| r.contains(&format!(
+                "/api/models/owner/model/revision/{COMMIT}?blobs=true"
+            ))));
+        }
+        resolved
+    };
+    let resolution = inspect_task(vec![
+        reply(&meta),
+        reply(&meta),
+        response(200, "", licenses::MIT.as_bytes()),
+        response(200, "", &config),
+    ])
+    .unwrap();
+    assert_eq!(resolution.inventory.source.resolved_revision, COMMIT);
+    assert_eq!(resolution.inventory.license.status, EvidenceStatus::Matched);
+    assert!(!resolution.transfer_authorized);
+
+    let mut missing = meta.clone();
+    missing.as_object_mut().unwrap().remove("pipeline_tag");
+    missing["cardData"]["pipeline_tag"] = json!(tag);
+    assert_eq!(
+        inspect_task(vec![reply(&missing)]).unwrap_err().code,
+        "source_identity_changed"
+    );
+    for (field, value, code) in [
+        (
+            "pipeline_tag",
+            json!("Text-Generation"),
+            "source_identity_changed",
+        ),
+        ("pipeline_tag", json!(null), "source_identity_changed"),
+        ("pipeline_tag", json!([tag]), "source_identity_changed"),
+        ("sha", json!("a".repeat(40)), "source_identity_changed"),
+        ("private", json!(true), "access_restricted"),
+        ("gated", json!("auto"), "access_restricted"),
+    ] {
+        let mut changed = meta.clone();
+        changed[field] = value;
+        for replies in [vec![reply(&changed)], vec![reply(&meta), reply(&changed)]] {
+            assert_eq!(inspect_task(replies).unwrap_err().code, code);
+        }
+    }
+    assert_eq!(
+        resolve_for_task("owner/model", "main", None, tag)
+            .unwrap_err()
+            .code,
+        "invalid_hash"
+    );
+
+    // Explicit requests are not scoped by publisher task filters.
+    meta["pipeline_tag"] = json!({"unexpected": true});
+    let unscoped = inspect(&meta, vec![licenses::MIT.as_bytes().to_vec(), config]).unwrap();
+    assert_eq!(unscoped.inventory.source.resolved_revision, COMMIT);
+}
+
+#[test]
 fn public_resolution_pins_and_checks_evidence_without_downloading_weights() {
     let (mut meta, config) = document();
     meta["siblings"].as_array_mut().unwrap().extend([

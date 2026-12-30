@@ -36,8 +36,8 @@ Setup:
                        local vault state
 
 Review a source:
-  keep                 Preview one model or collection preferences. Use --apply
-                       to review, grant and fetch
+  keep                 Preview a model or collection. Apply a metadata scan or
+                       collect eligible models
   lineup               Plan a balanced offline shortlist against the connected
                        disk and remaining quota
   add                  Preview a model offline, or show the dated starter list

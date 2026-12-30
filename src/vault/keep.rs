@@ -1,5 +1,7 @@
 //! A single owner-authorized collection pass. No persistent blanket grant.
 mod discovery;
+mod inbox;
+mod store;
 use super::{Catalog, Decision, db, grant, open_catalog, restore, review, watch};
 use crate::{
     Config, Error, Result,
@@ -99,11 +101,11 @@ impl Preferences {
             publishers: vec![],
         }
     }
-    fn validate(&mut self, cfg: &Config) -> Result<()> {
+    fn validate(&mut self, cfg: &Config, queued: bool) -> Result<()> {
         // A moving branch or a rotating discovery window can strand a paused pin.
         if let Some(seconds) = self.transfer_slice_seconds
             && (seconds == 0
-                || !self.publishers.is_empty()
+                || (!queued && !self.publishers.is_empty())
                 || self.models.iter().any(|m| {
                     !m.revision
                         .as_deref()
@@ -112,7 +114,7 @@ impl Preferences {
         {
             return Err(Error::new(
                 "invalid_usage",
-                "A transfer slice needs positive seconds and only explicit models pinned to 40 lowercase hex digits.",
+                "Use a positive transfer slice with an inbox or an explicit list pinned to 40 lowercase hex digits.",
             ));
         }
         if self.schema_version != 1
@@ -168,6 +170,8 @@ pub(crate) struct Report {
     attempted_bytes: u64,
     attempted_models: usize,
     transfer_slice_reached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inbox: Option<inbox::Summary>,
     workspace_bytes: Option<u64>,
 }
 #[derive(Serialize)]
@@ -240,7 +244,24 @@ impl Report {
                     "Transfer slice  {seconds} seconds from the first request checkpoint"
                 ));
             }
-            lines.push("No publisher contacted. --apply authorizes grants and downloads for eligible matches.".into());
+            if self.inbox.as_ref().is_some_and(|s| s.scan_only) {
+                lines.push("No publisher contacted. --apply saves publisher metadata only.".into());
+            } else {
+                lines.push("No publisher contacted. --apply authorizes grants and downloads for eligible matches.".into());
+            }
+        }
+        if let Some(info) = &self.inbox {
+            lines.push(format!(
+                "Publisher inbox  {}  {} queued, {} added, {} removed leads",
+                if info.scan_only {
+                    "scan only"
+                } else {
+                    "consume"
+                },
+                info.queued,
+                info.added,
+                info.removed
+            ));
         }
         if self.transfer_slice_reached {
             lines.push("Transfer slice reached. Repeat the same pinned pass to continue.".into());
@@ -333,6 +354,7 @@ fn collect(
     report: &mut Report,
     entry: &mut Entry,
     slice: &mut TransferSlice,
+    task: Option<&str>,
 ) -> Result<&'static str> {
     let repo = &model.repo;
     if report
@@ -355,7 +377,10 @@ fn collect(
         review::destination(&c, cfg)?
     };
     report.network_contact = true;
-    let resolved = crate::hub::resolve_routed(repo, revision, cfg.proxy())?;
+    let resolved = match task {
+        Some(task) => crate::hub::resolve_for_task(repo, revision, cfg.proxy(), task)?,
+        None => crate::hub::resolve_routed(repo, revision, cfg.proxy())?,
+    };
     let source = &resolved.inventory.source;
     if !source.repo_id.eq_ignore_ascii_case(repo)
         || (revision.len() == 40
@@ -444,14 +469,19 @@ fn collect(
     Ok("sealed")
 }
 
-pub(crate) fn run(cfg: &Config, mut preferences: Preferences, apply: bool) -> Result<Report> {
-    preferences.validate(cfg)?;
+fn prepare(
+    cfg: &Config,
+    mut preferences: Preferences,
+    apply: bool,
+    queued: bool,
+) -> Result<Report> {
+    preferences.validate(cfg, queued)?;
     preferences.max_run_bytes = preferences
         .max_run_bytes
         .min(cfg.storage.max_stored_bytes)
         .min(cfg.transfer.max_transfer_bytes_per_period);
     preferences.max_model_bytes = preferences.max_model_bytes.min(preferences.max_run_bytes);
-    let mut report = Report {
+    Ok(Report {
         schema_version: 1,
         ok: true,
         apply,
@@ -463,8 +493,13 @@ pub(crate) fn run(cfg: &Config, mut preferences: Preferences, apply: bool) -> Re
         attempted_bytes: 0,
         attempted_models: 0,
         transfer_slice_reached: false,
+        inbox: None,
         workspace_bytes: None,
-    };
+    })
+}
+
+pub(crate) fn run(cfg: &Config, preferences: Preferences, apply: bool) -> Result<Report> {
+    let mut report = prepare(cfg, preferences, apply, false)?;
     if !apply {
         return Ok(report);
     }
@@ -476,11 +511,27 @@ pub(crate) fn run(cfg: &Config, mut preferences: Preferences, apply: bool) -> Re
         ));
     }
     review::destination(&open_catalog(cfg, false)?, cfg)?;
+    let (matches, _, limited) = scan(&mut report, |p, obs| {
+        discovery::discover(cfg, &p.author, p.limit, obs)
+    });
+    if limited {
+        return Ok(report);
+    }
+    let models = discovery::schedule(&report.preferences.models, matches, started);
+    process(cfg, &mut report, models, None);
+    Ok(report)
+}
+
+fn scan(
+    report: &mut Report,
+    mut list: impl FnMut(&Publisher, &mut discovery::Observations) -> Result<Vec<discovery::Lead>>,
+) -> (Vec<discovery::Lead>, discovery::Observations, bool) {
     let mut matches = Vec::new();
     let mut observations = discovery::Observations::default();
+    let mut stop = false;
     for p in &report.preferences.publishers {
         report.network_contact = true;
-        match discovery::discover(cfg, &p.author, p.limit, &mut observations) {
+        match list(p, &mut observations) {
             Ok(leads) if !leads.is_empty() => {
                 matches.extend(leads.into_iter().filter(|lead| p.matches(lead)));
             }
@@ -498,13 +549,19 @@ pub(crate) fn run(cfg: &Config, mut preferences: Preferences, apply: bool) -> Re
                 report.results.push(entry);
                 report.ok = false;
                 if limited {
-                    return Ok(report);
+                    stop = true;
+                    break;
                 }
             }
         }
     }
     matches.retain(|lead| observations.consistent(lead));
-    let models = discovery::schedule(&report.preferences.models, matches, started);
+    (matches, observations, stop)
+}
+
+pub(crate) use inbox::with_inbox;
+
+fn process(cfg: &Config, report: &mut Report, models: Vec<Model>, tasks: Option<&inbox::Tasks>) {
     let mut slice = TransferSlice {
         limit: report
             .preferences
@@ -526,7 +583,22 @@ pub(crate) fn run(cfg: &Config, mut preferences: Preferences, apply: bool) -> Re
         }
         let mut entry = Entry::new(model.repo.clone());
         entry.revision = model.revision.clone();
-        match collect(cfg, &model, &mut report, &mut entry, &mut slice) {
+        let task = match tasks {
+            Some(tasks) => match tasks.get(&(
+                model.repo.clone(),
+                model.revision.clone().unwrap_or_default(),
+            )) {
+                Some(task) => Some(task.as_str()),
+                None => {
+                    report.ok = false;
+                    entry.outcome = "missing_task";
+                    report.results.push(entry);
+                    break;
+                }
+            },
+            None => None,
+        };
+        match collect(cfg, &model, report, &mut entry, &mut slice, task) {
             Ok(outcome) => {
                 entry.outcome = outcome;
                 if !matches!(
@@ -559,7 +631,6 @@ pub(crate) fn run(cfg: &Config, mut preferences: Preferences, apply: bool) -> Re
             break;
         }
     }
-    Ok(report)
 }
 
 #[cfg(test)]
