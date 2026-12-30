@@ -892,7 +892,7 @@ pub enum LocalCopiesCommand {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
-        /// Stop before exceeding this total verified byte limit (e.g. 20GB).
+        /// Budget attempted payloads, including failed checks (e.g. 20GB). Defer large copies that do not fit.
         #[arg(long)]
         max_bytes: Option<String>,
         /// Check previously unverified and oldest-verified copies first.

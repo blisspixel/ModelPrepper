@@ -36,6 +36,9 @@ pub struct ScrubReport {
     pub verified_copies: usize,
     pub damaged_copies: usize,
     pub skipped_offline: usize,
+    pub deferred_copies: usize,
+    /// Entire declared payload of each attempted copy, even on early failure.
+    pub bytes_charged: u64,
     pub bytes_verified: u64,
     pub budget_reached: bool,
     pub max_bytes: Option<u64>,
@@ -69,7 +72,21 @@ struct CopyCandidate {
     provenance: String,
     relative_dir: String,
     manifest: String,
-    last_verified_at: Option<i64>,
+}
+
+impl CopyCandidate {
+    fn entry(self, size_bytes: u64, status: &'static str, detail: String) -> ScrubEntry {
+        ScrubEntry {
+            copy_kind: self.copy_kind,
+            plan_id: self.plan_id,
+            volume_label: self.volume_label,
+            repo_id: self.repo_id,
+            resolved_revision: self.resolved_revision,
+            size_bytes,
+            status,
+            detail,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -138,7 +155,8 @@ pub(super) fn record_verification(
 }
 
 /// Verify oldest or unverified custody and replica bundles within an optional
-/// byte budget. Never modifies or deletes damaged files.
+/// payload budget. Defer whole copies that do not fit and keep looking for
+/// smaller copies. Never modifies or deletes damaged files.
 pub fn scrub(config: &Config, max_bytes: Option<u64>, oldest_first: bool) -> Result<ScrubReport> {
     let now = unix_now()?;
     let catalog = open_catalog(config, false)?;
@@ -150,7 +168,7 @@ pub fn scrub(config: &Config, max_bytes: Option<u64>, oldest_first: bool) -> Res
     };
     let sql = format!(
         "SELECT q.copy_kind, q.plan_id, q.volume_label, q.repo_id, q.resolved_revision,
-                q.provenance, q.relative_dir, q.manifest, h.last_verified_at
+                q.provenance, q.relative_dir, q.manifest
          FROM (
              SELECT 'custody' AS copy_kind, plan_id, volume_label, repo_id, resolved_revision,
                     provenance, relative_dir, manifest
@@ -176,7 +194,6 @@ pub fn scrub(config: &Config, max_bytes: Option<u64>, oldest_first: bool) -> Res
                 provenance: r.get(5)?,
                 relative_dir: r.get(6)?,
                 manifest: r.get(7)?,
-                last_verified_at: r.get(8)?,
             })
         })
         .map_err(db)?
@@ -189,64 +206,71 @@ pub fn scrub(config: &Config, max_bytes: Option<u64>, oldest_first: bool) -> Res
     let mut verified_copies = 0usize;
     let mut damaged_copies = 0usize;
     let mut skipped_offline = 0usize;
+    let mut deferred_copies = 0usize;
+    let mut bytes_charged = 0u64;
     let mut bytes_verified = 0u64;
-    let mut budget_reached = false;
 
     for row in rows {
-        let _ = row.last_verified_at;
-        let size = crate::collection::measured_total(&row.manifest).unwrap_or(0);
+        let measured = crate::collection::measured_total(&row.manifest);
         let Some(vol) = status.volumes.iter().find(|v| v.label == row.volume_label) else {
             skipped_offline += 1;
-            entries.push(ScrubEntry {
-                copy_kind: row.copy_kind,
-                plan_id: row.plan_id,
-                volume_label: row.volume_label,
-                repo_id: row.repo_id,
-                resolved_revision: row.resolved_revision,
-                size_bytes: size,
-                status: "skipped_offline",
-                detail: "volume is not configured".into(),
-            });
+            entries.push(row.entry(
+                measured.unwrap_or(0),
+                "skipped_offline",
+                "volume is not configured".into(),
+            ));
             continue;
         };
         if vol.state != "mounted" {
             skipped_offline += 1;
-            entries.push(ScrubEntry {
-                copy_kind: row.copy_kind,
-                plan_id: row.plan_id,
-                volume_label: row.volume_label,
-                repo_id: row.repo_id,
-                resolved_revision: row.resolved_revision,
-                size_bytes: size,
-                status: "skipped_offline",
-                detail: format!("volume state is {}", vol.state),
-            });
+            entries.push(row.entry(
+                measured.unwrap_or(0),
+                "skipped_offline",
+                format!("volume state is {}", vol.state),
+            ));
             continue;
         }
-        if let Some(limit) = max_bytes
-            && bytes_verified.saturating_add(size) > limit
+        if let (Some(limit), Some(size)) = (max_bytes, measured)
+            && size > limit - bytes_charged
         {
-            budget_reached = true;
-            break;
+            deferred_copies += 1;
+            entries.push(row.entry(
+                size,
+                "deferred_budget",
+                format!("needs {size} bytes, {} bytes remain", limit - bytes_charged),
+            ));
+            continue;
         }
-        let result = validated_bundle_dir(
-            &vol.path,
-            &row.repo_id,
-            &row.resolved_revision,
-            &row.relative_dir,
-        )
-        .and_then(|copy_dir| {
-            verify_copy_dir_with_manifest(
-                &copy_dir,
-                &row.plan_id,
-                &row.repo_id,
-                &row.resolved_revision,
-                &row.copy_kind,
-                &row.provenance,
-                Some(&row.manifest),
-                false,
-            )
-        });
+        // A damaged last byte can cost as much as a successful verification.
+        // An invalid or overflowing total must never authorize a free read.
+        let result = measured
+            .ok_or_else(|| {
+                Error::new(
+                    "invalid_manifest",
+                    "catalog payload size is invalid or overflows",
+                )
+            })
+            .and_then(|size| {
+                bytes_charged = bytes_charged.saturating_add(size);
+                validated_bundle_dir(
+                    &vol.path,
+                    &row.repo_id,
+                    &row.resolved_revision,
+                    &row.relative_dir,
+                )
+            })
+            .and_then(|copy_dir| {
+                verify_copy_dir_with_manifest(
+                    &copy_dir,
+                    &row.plan_id,
+                    &row.repo_id,
+                    &row.resolved_revision,
+                    &row.copy_kind,
+                    &row.provenance,
+                    Some(&row.manifest),
+                    false,
+                )
+            });
         checked_copies += 1;
         match result {
             Ok(verified_len) => {
@@ -263,16 +287,11 @@ pub fn scrub(config: &Config, max_bytes: Option<u64>, oldest_first: bool) -> Res
                         now,
                     )?;
                 }
-                entries.push(ScrubEntry {
-                    copy_kind: row.copy_kind,
-                    plan_id: row.plan_id,
-                    volume_label: row.volume_label,
-                    repo_id: row.repo_id,
-                    resolved_revision: row.resolved_revision,
-                    size_bytes: verified_len,
-                    status: "verified",
-                    detail: "all bundle digests matched".into(),
-                });
+                entries.push(row.entry(
+                    verified_len,
+                    "verified",
+                    "all bundle digests matched".into(),
+                ));
             }
             Err(error) => {
                 damaged_copies += 1;
@@ -287,28 +306,28 @@ pub fn scrub(config: &Config, max_bytes: Option<u64>, oldest_first: bool) -> Res
                         now,
                     )?;
                 }
-                entries.push(ScrubEntry {
-                    copy_kind: row.copy_kind,
-                    plan_id: row.plan_id,
-                    volume_label: row.volume_label,
-                    repo_id: row.repo_id,
-                    resolved_revision: row.resolved_revision,
-                    size_bytes: size,
-                    status: "damaged",
-                    detail: error.message,
-                });
+                entries.push(row.entry(measured.unwrap_or(0), "damaged", error.message));
             }
         }
     }
     let ok = damaged_copies == 0;
+    let budget_reached = deferred_copies != 0;
     Ok(ScrubReport {
         schema_version: 1,
         ok,
-        status: if ok { "scrubbed" } else { "damage_detected" },
+        status: if !ok {
+            "damage_detected"
+        } else if budget_reached || skipped_offline != 0 {
+            "partial"
+        } else {
+            "scrubbed"
+        },
         checked_copies,
         verified_copies,
         damaged_copies,
         skipped_offline,
+        deferred_copies,
+        bytes_charged,
         bytes_verified,
         budget_reached,
         max_bytes,
@@ -852,6 +871,126 @@ mod tests {
         .unwrap();
         crate::vault::replica(&config, &imported.plan_id, "backup").unwrap();
         (dir, config, imported.plan_id, primary, backup)
+    }
+
+    #[test]
+    fn scrub_defers_oversized_copies_without_advancing_their_history() {
+        let (dir, config, large, _, _) = sealed_pair();
+        let src = fs::canonicalize(dir.path()).unwrap().join("small");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("weights.bin"), b"tiny").unwrap();
+        let small = crate::vault::import_baseline(
+            &config,
+            &src,
+            "example/small",
+            "0123456789abcdef0123456789abcdef01234567",
+            "primary",
+        )
+        .unwrap();
+        let catalog = open_catalog(&config, false).unwrap();
+        record_verification(&catalog, "custody", &large, "primary", "verified", "", 1).unwrap();
+        record_verification(&catalog, "replica", &large, "backup", "verified", "", 1).unwrap();
+        record_verification(
+            &catalog,
+            "custody",
+            &small.plan_id,
+            "primary",
+            "verified",
+            "",
+            2,
+        )
+        .unwrap();
+        drop(catalog);
+
+        let pass = scrub(&config, Some(4), true).unwrap();
+        assert!(pass.ok && pass.budget_reached);
+        assert_eq!(pass.status, "partial");
+        assert_eq!((pass.checked_copies, pass.verified_copies), (1, 1));
+        assert_eq!((pass.bytes_charged, pass.bytes_verified), (4, 4));
+        assert_eq!(pass.deferred_copies, 2);
+        assert_eq!(pass.entries.len(), 3);
+        for entry in &pass.entries[..2] {
+            assert_eq!(entry.plan_id, large);
+            assert_eq!(entry.status, "deferred_budget");
+            assert_eq!(entry.size_bytes, 16);
+            assert_eq!(entry.detail, "needs 16 bytes, 4 bytes remain");
+        }
+        assert_eq!(pass.entries[2].plan_id, small.plan_id);
+        assert_eq!(pass.entries[2].status, "verified");
+        assert!(crate::present::render_scrub(&pass, 80).contains("deferred_budget"));
+        let catalog = open_catalog(&config, false).unwrap();
+        let unchanged: i64 = catalog
+            .db
+            .query_row(
+                "SELECT count(*) FROM verification_history WHERE plan_id=?1 AND last_verified_at=1",
+                [&large],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(unchanged, 2);
+        drop(catalog);
+
+        let next = scrub(&config, Some(32), true).unwrap();
+        assert_eq!(next.verified_copies, 2);
+        assert_eq!(next.entries[2].status, "deferred_budget");
+        assert_eq!(next.entries[2].plan_id, small.plan_id);
+        assert_eq!(next.bytes_charged, 32);
+    }
+
+    #[test]
+    fn scrub_charges_failed_copy_and_still_reports_offline_volumes() {
+        let (_dir, config, plan, primary, backup) = sealed_pair();
+        let catalog = open_catalog(&config, false).unwrap();
+        let rel: String = catalog
+            .db
+            .query_row(
+                "SELECT relative_dir FROM custody WHERE plan_id=?1",
+                [&plan],
+                |r| r.get(0),
+            )
+            .unwrap();
+        drop(catalog);
+        let file = primary.join(rel).join("model.bin");
+        fs::write(&file, b"0123456789abcdeX").unwrap();
+        let pass = scrub(&config, Some(16), false).unwrap();
+        assert!(!pass.ok && pass.budget_reached);
+        assert_eq!(pass.status, "damage_detected");
+        assert_eq!((pass.bytes_charged, pass.bytes_verified), (16, 0));
+        assert_eq!((pass.damaged_copies, pass.deferred_copies), (1, 1));
+        assert_eq!(pass.entries[1].status, "deferred_budget");
+        assert_eq!(fs::read(file).unwrap(), b"0123456789abcdeX");
+
+        fs::rename(&backup, backup.with_extension("off")).unwrap();
+        let paused = scrub(&config, Some(0), false).unwrap();
+        assert_eq!(paused.status, "partial");
+        assert_eq!((paused.checked_copies, paused.bytes_charged), (0, 0));
+        assert_eq!((paused.deferred_copies, paused.skipped_offline), (1, 1));
+        assert_eq!(paused.entries[1].status, "skipped_offline");
+    }
+
+    #[test]
+    fn scrub_rejects_overflow_before_hashing_and_checks_the_next_copy() {
+        let (_dir, config, plan, _, _) = sealed_pair();
+        let catalog = open_catalog(&config, false).unwrap();
+        let manifest = serde_json::json!([
+            {"path":"a","sha256":"0".repeat(64),"size_bytes":u64::MAX},
+            {"path":"b","sha256":"1".repeat(64),"size_bytes":1},
+        ]);
+        catalog
+            .db
+            .execute(
+                "UPDATE custody SET manifest=?1 WHERE plan_id=?2",
+                params![manifest.to_string(), plan],
+            )
+            .unwrap();
+        drop(catalog);
+        let pass = scrub(&config, Some(16), false).unwrap();
+        assert_eq!(pass.damaged_copies, 1);
+        assert_eq!(pass.entries[0].status, "damaged");
+        assert!(pass.entries[0].detail.contains("overflows"));
+        assert_eq!(pass.entries[1].status, "verified");
+        assert_eq!(pass.bytes_charged, 16);
+        assert!(!pass.budget_reached);
     }
 
     #[test]

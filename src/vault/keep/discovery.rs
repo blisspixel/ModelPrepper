@@ -1,27 +1,108 @@
 //! Two in-memory publisher windows. A lead is only an input for a pinned review.
+use super::Model;
 use crate::{
     Config, Error, Result,
     http::Http,
     hub_discovery::{DiscoveryQuery, DiscoverySort, chronological_window},
     validation::normalize_repo,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use url::Url;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Lead {
     pub repo: String,
     pub revision: String,
     pub task: Option<String>,
 }
 
-pub(super) fn discover(config: &Config, author: &str, limit: u32) -> Result<Vec<Lead>> {
-    let origin = Url::parse("https://huggingface.co")
-        .map_err(|err| Error::new("invalid_url", err.to_string()))?;
-    discover_at(&Http::routed(config.proxy())?, &origin, author, limit)
+// Preserve first appearance. Restricted or conflicting sightings veto the
+// repository, including disagreements between matches from overlapping rules.
+#[derive(Default)]
+pub(super) struct Observations {
+    positions: BTreeMap<String, usize>,
+    leads: Vec<Option<Lead>>,
 }
 
-fn discover_at(http: &Http, origin: &Url, author: &str, limit: u32) -> Result<Vec<Lead>> {
+impl Observations {
+    pub(super) fn consistent(&self, lead: &Lead) -> bool {
+        self.positions
+            .get(&lead.repo.to_ascii_lowercase())
+            .is_some_and(|&index| self.leads[index].as_ref() == Some(lead))
+    }
+
+    fn observe(&mut self, key: String, lead: Option<Lead>) {
+        let index = *self.positions.entry(key).or_insert(self.leads.len());
+        if index == self.leads.len() {
+            self.leads.push(lead);
+        } else if self.leads[index] != lead {
+            self.leads[index] = None;
+        }
+    }
+}
+
+pub(super) fn schedule(explicit: &[Model], matches: Vec<Lead>, started: u64) -> Vec<Model> {
+    let mut observations = Observations::default();
+    for lead in matches {
+        observations.observe(lead.repo.to_ascii_lowercase(), Some(lead));
+    }
+    // An author gets one turn even when several rules match its models.
+    let mut authors = BTreeMap::new();
+    let mut queues = Vec::<VecDeque<Model>>::new();
+    for lead in observations.leads.into_iter().flatten() {
+        if explicit
+            .iter()
+            .any(|m| m.repo.eq_ignore_ascii_case(&lead.repo))
+        {
+            continue;
+        }
+        let Some((author, _)) = lead.repo.split_once('/') else {
+            continue;
+        };
+        let slot = authors
+            .entry(author.to_ascii_lowercase())
+            .or_insert_with(|| {
+                queues.push(VecDeque::new());
+                queues.len() - 1
+            });
+        queues[*slot].push_back(Model {
+            repo: lead.repo,
+            revision: Some(lead.revision),
+            select: None,
+        });
+    }
+
+    let mut models = explicit.to_vec();
+    if !queues.is_empty() {
+        // Rotate by UTC day so even a daily one-attempt pass changes hands.
+        let first = (started / 86_400 % queues.len() as u64) as usize;
+        queues.rotate_left(first);
+        while !queues.is_empty() {
+            models.extend(queues.iter_mut().filter_map(VecDeque::pop_front));
+            queues.retain(|queue| !queue.is_empty());
+        }
+    }
+    models
+}
+
+pub(super) fn discover(
+    config: &Config,
+    author: &str,
+    limit: u32,
+    pass: &mut Observations,
+) -> Result<Vec<Lead>> {
+    let origin = Url::parse("https://huggingface.co")
+        .map_err(|err| Error::new("invalid_url", err.to_string()))?;
+    discover_at(&Http::routed(config.proxy())?, &origin, author, limit, pass)
+}
+
+fn discover_at(
+    http: &Http,
+    origin: &Url,
+    author: &str,
+    limit: u32,
+    pass: &mut Observations,
+) -> Result<Vec<Lead>> {
     let probe = format!("{author}/model");
     if normalize_repo(&probe).as_deref().ok() != Some(probe.as_str()) {
         return Err(Error::new(
@@ -36,10 +117,7 @@ fn discover_at(http: &Http, origin: &Url, author: &str, limit: u32) -> Result<Ve
         limit,
         max_pages: 1,
     };
-    // Preserve first appearance, including within a page. A restricted or
-    // ambiguous observation vetoes all other sightings of that repository.
-    let mut positions = BTreeMap::new();
-    let mut leads = Vec::new();
+    let mut observations = Observations::default();
     for sort in [DiscoverySort::Created, DiscoverySort::Modified] {
         for row in chronological_window(http, origin, &query, sort)? {
             let key = row.repo_id.to_ascii_lowercase();
@@ -54,15 +132,13 @@ fn discover_at(http: &Http, origin: &Url, author: &str, limit: u32) -> Result<Ve
                 revision,
                 task: row.pipeline_tag,
             });
-            let index = *positions.entry(key).or_insert(leads.len());
-            if index == leads.len() {
-                leads.push(lead);
-            } else if leads[index] != lead {
-                leads[index] = None;
-            }
+            // Keep vetoes even if a later page fails or a rule's task filter
+            // would discard the contradictory observation.
+            pass.observe(key.clone(), lead.clone());
+            observations.observe(key, lead);
         }
     }
-    Ok(leads.into_iter().flatten().collect())
+    Ok(observations.leads.into_iter().flatten().collect())
 }
 
 #[cfg(test)]
@@ -70,6 +146,70 @@ mod tests {
     use super::*;
     use crate::fixture::{Server, response};
     use serde_json::{Value, json};
+
+    fn candidate(repo: &str) -> Lead {
+        Lead {
+            repo: repo.into(),
+            revision: "a".repeat(40),
+            task: Some("text-generation".into()),
+        }
+    }
+
+    #[test]
+    fn each_author_gets_a_turn_before_another_round_and_the_start_rotates_daily() {
+        let names = |time| {
+            let leads = ["Z/a", "Z/b", "Z/c", "Y/d", "Z/b", "Z/e", "X/f", "X/g"].map(candidate);
+            schedule(&[], leads.into(), time)
+                .into_iter()
+                .map(|m| m.repo)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(0), ["Z/a", "Y/d", "X/f", "Z/b", "X/g", "Z/c", "Z/e"]);
+        assert_eq!(names(86_399), names(0));
+        assert_eq!(
+            names(86_400),
+            ["Y/d", "X/f", "Z/a", "X/g", "Z/b", "Z/c", "Z/e"]
+        );
+        assert_eq!(names(2 * 86_400)[0], "X/f");
+        assert_eq!(names(3 * 86_400), names(0));
+    }
+
+    #[test]
+    fn explicit_selections_win_and_conflicting_matches_never_compete() {
+        let explicit = [
+            Model {
+                repo: "Owner/one".into(),
+                revision: None,
+                select: Some("small.gguf".into()),
+            },
+            Model {
+                repo: "Owner/two".into(),
+                revision: Some("b".repeat(40)),
+                select: None,
+            },
+        ];
+        let mut leads = [
+            "owner/One",
+            "Owner/two",
+            "A/chat",
+            "B/new",
+            "A/chat",
+            "A/chat",
+        ]
+        .map(candidate);
+        leads[4].revision = "b".repeat(40);
+        let models = schedule(&explicit, leads.into(), 86_400);
+        assert_eq!(
+            models.iter().map(|m| m.repo.as_str()).collect::<Vec<_>>(),
+            ["Owner/one", "Owner/two", "B/new"]
+        );
+        assert_eq!(models[0].select.as_deref(), Some("small.gguf"));
+        assert_eq!(models[0].revision, None);
+        assert_eq!(models[1].revision, Some("b".repeat(40)));
+        assert_eq!(models[2].revision, Some("a".repeat(40)));
+        assert!(models[2].select.is_none());
+        assert_eq!(schedule(&explicit, vec![], u64::MAX).len(), 2);
+    }
 
     fn row(repo: &str) -> Value {
         json!({
@@ -89,11 +229,32 @@ mod tests {
         )
     }
 
+    #[test]
+    fn later_rules_cannot_hide_a_restriction_even_when_their_second_page_fails() {
+        let public = row("Owner/chat");
+        let mut restricted = public.clone();
+        restricted["gated"] = json!(true);
+        let server = Server::new(vec![
+            page(std::slice::from_ref(&public)),
+            page(&[public]),
+            page(&[restricted]),
+            response(403, "", b"denied"),
+        ]);
+        let http = Http::fixture(&server.origin);
+        let origin = Url::parse(&server.origin).unwrap();
+        let mut pass = Observations::default();
+        let first = discover_at(&http, &origin, "Owner", 1, &mut pass).unwrap();
+        assert!(pass.consistent(&first[0]));
+        assert!(discover_at(&http, &origin, "Owner", 2, &mut pass).is_err());
+        assert!(!pass.consistent(&first[0]));
+        assert_eq!(server.finish().len(), 4);
+    }
+
     fn scan(replies: Vec<Vec<u8>>, limit: u32) -> (Result<Vec<Lead>>, Vec<String>) {
         let server = Server::new(replies);
         let http = Http::fixture(&server.origin);
         let origin = Url::parse(&server.origin).unwrap();
-        let result = discover_at(&http, &origin, "Owner", limit);
+        let result = discover_at(&http, &origin, "Owner", limit, &mut Observations::default());
         (result, server.finish())
     }
 
@@ -183,7 +344,9 @@ mod tests {
             ("Owner", 101),
         ] {
             assert_eq!(
-                discover_at(&http, &origin, author, limit).unwrap_err().code,
+                discover_at(&http, &origin, author, limit, &mut Observations::default())
+                    .unwrap_err()
+                    .code,
                 "invalid_discovery_query"
             );
         }
