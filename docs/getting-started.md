@@ -28,6 +28,8 @@ Keep the same `--root`, `--reserve` and `--config` options you used for the prev
 
 `add --starter` offers three introductory text models. For an initialized vault, `lineup` compares a wider dated list with the remaining quota, available disk, reserve, weekly allowance and saved reviews. It works offline.
 
+For multiple vaults, pass an absolute `--config FILE` to `add --starter` or `add --packs`. The [review suggestions](contracts.md) then include the selected path. Keep those reports private.
+
 ```text
 modelprepper lineup --budget 20GB --memory 24GB
 modelprepper lineup --memory 128GB --include-community

@@ -9,7 +9,7 @@ These changes require newer source files than the published preview. Standalone 
 | Task | Available in source | Evidence still needed |
 | --- | --- | --- |
 | Archive selected kits | [Opt-in local encryption and external upload](optional-archive.md) with example AWS and Azure templates. | Local transport drill only. Provider deployment, retrieval and cost remain unqualified. |
-| Keep preferred models | [Keep one source or follow explicit publisher filters](keep.md) with per-model and per-pass limits. | Measure long-running coverage and test interrupted upgrades during hub outages. |
+| Keep preferred models | [Keep one source or follow explicit publisher filters](keep.md) with daily publisher rotation, optional pinned transfer slices and protection at publication. | Measure long-running coverage and test interrupted upgrades during hub outages. |
 | Check local survival | [Compare recipes](survival.md), point out shared runtime dependencies and [size verified replica gaps](replica-budget.md). | Verify physical independence and run a disconnected restore drill on the target. |
 | Check news coverage | [Review publication dates](news-check.md) and spot quiet or unavailable feeds. | Check original publisher evidence before treating a story as a change in access. |
 | Inspect catalog state without upgrading | The [presence widget](../plugins/omarchy-presence/README.md) uses `status --inspect-only` for polling and inspection. | Exercise the panel and shell lifecycle with owner approval in [#19](https://github.com/blisspixel/ModelPrepper/issues/19). |

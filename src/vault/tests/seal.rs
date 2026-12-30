@@ -1330,7 +1330,16 @@ fn window_closes_before_admission_and_between_requests_without_losing_progress()
     let http = crate::http::Http::fixture(&origin);
     let io = fetch_io(&http, &origin, kernel(), None).unwrap();
     let closed = || Ok(6 * 3600);
-    let denied = fetch_with_clock(&config, plan, &stage, &io, |_, _| true, closed).unwrap_err();
+    let denied = fetch_with_clock(
+        &config,
+        plan,
+        &stage,
+        &io,
+        |_, _| true,
+        closed,
+        Publication::Ordinary,
+    )
+    .unwrap_err();
     assert_eq!(denied.code, "download_window_closed");
     assert!(!stage.join(plan).exists());
     let catalog = open_catalog(&config, false).unwrap();
@@ -1348,13 +1357,23 @@ fn window_closes_before_admission_and_between_requests_without_losing_progress()
         &io,
         |_, _| true,
         || Ok(times.next().unwrap()),
+        Publication::Ordinary,
     )
     .unwrap_err();
     assert_eq!(paused.code, "download_window_closed");
     let session = RevisionStage::open(&stage.join(plan), &source(), &files()).unwrap();
     assert_eq!(session.committed_bytes().unwrap(), LICENSE.len() as u64);
     drop(session);
-    fetch_with_clock(&config, plan, &stage, &io, |_, _| true, || Ok(22 * 3600)).unwrap();
+    fetch_with_clock(
+        &config,
+        plan,
+        &stage,
+        &io,
+        |_, _| true,
+        || Ok(22 * 3600),
+        Publication::Ordinary,
+    )
+    .unwrap();
     assert_eq!(server.finish().len(), bodies().len());
     assert_eq!(custody_count(&config), 1);
 }
@@ -1868,4 +1887,141 @@ fn copy_verified_preserves_independent_stage_inode_and_rejects_size_mismatch() {
         "hash_mismatch"
     );
     assert!(!bad_to.exists());
+}
+
+#[test]
+fn keep_publishes_its_pin_before_catalog_and_rebuilds_offline() {
+    let (_dir, config, stage) = setup();
+    let plan = granted(&config).plan_id;
+    let server = Server::new(bodies().iter().map(|(_, body, _)| ranged(body)).collect());
+    let http = crate::http::Http::fixture(&server.origin);
+    let io = fetch_io(
+        &http,
+        &server.origin,
+        kernel(),
+        Some(SealStop::BeforeCatalog),
+    )
+    .unwrap();
+    let interrupted = fetch_with_clock(
+        &config,
+        &plan,
+        &stage,
+        &io,
+        |_, _| true,
+        watch::unix_now,
+        Publication::Keep,
+    );
+    assert_eq!(interrupted.unwrap_err().code, "seal_interrupted");
+    assert_eq!(server.finish().len(), bodies().len());
+    assert_eq!(custody_count(&config), 0);
+    let folder = published(&config);
+    let sidecar = protect::read_sidecar(&folder, &plan).unwrap().unwrap();
+    assert_eq!(sidecar.plan_id, plan);
+    assert_eq!(sidecar.reason, "");
+    fs::remove_file(config.catalog_path.join("catalog.sqlite3")).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(config.catalog_path.join(format!("catalog.sqlite3{suffix}")));
+    }
+    crate::vault::rebuild(&config).unwrap();
+    assert_eq!(custody_count(&config), 1);
+    let pins = protect::protected_plans(&config).unwrap().protected;
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].plan_id, plan);
+}
+
+#[test]
+fn keep_pin_and_custody_rollback_together_and_owner_unpin_wins() {
+    let (_dir, config, stage) = setup();
+    let plan = granted(&config).plan_id;
+    fs::create_dir_all(&stage).unwrap();
+    let session = stage_all(&stage.join(&plan), &files());
+    let publish = |mode| copy_and_publish(&config, &plan, kernel(), &session, None, mode);
+    let sql = |statement| {
+        open_catalog(&config, false)
+            .unwrap()
+            .db
+            .execute_batch(statement)
+            .unwrap();
+    };
+    sql(
+        "CREATE TRIGGER interrupt_pin BEFORE INSERT ON protected_plans
+        BEGIN SELECT RAISE(ABORT, 'interrupted pin'); END;",
+    );
+    assert!(publish(Publication::Keep).is_err());
+    assert_eq!(custody_count(&config), 0);
+    assert!(
+        protect::protected_plans(&config)
+            .unwrap()
+            .protected
+            .is_empty()
+    );
+    let folder = published(&config);
+    let original = protect::read_sidecar(&folder, &plan).unwrap().unwrap();
+    sql("DROP TRIGGER interrupt_pin;");
+    // A manual retry recovers the pin of a completed publication.
+    publish(Publication::Ordinary).unwrap();
+    assert_eq!(custody_count(&config), 1);
+    let recorded = protect::load_sidecar_for(&open_catalog(&config, false).unwrap().db, &plan)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recorded, original);
+    protect::unprotect_plan(&config, &plan).unwrap();
+    assert_eq!(
+        publish(Publication::Keep).unwrap_err().code,
+        "already_preserved"
+    );
+    publish(Publication::Ordinary).unwrap();
+    assert!(
+        protect::protected_plans(&config)
+            .unwrap()
+            .protected
+            .is_empty()
+    );
+    assert!(protect::read_sidecar(&folder, &plan).unwrap().is_none());
+}
+
+#[test]
+fn keep_retry_only_accepts_matching_staged_pin_in_automatic_mode() {
+    let (_dir, config, stage) = setup();
+    let plan = granted(&config).plan_id;
+    fs::create_dir_all(&stage).unwrap();
+    let session = stage_all(&stage.join(&plan), &files());
+    let publish = |mode, stop| copy_and_publish(&config, &plan, kernel(), &session, stop, mode);
+    let prepared = prepare(&config, &plan, kernel()).unwrap();
+    let scratch = prepared.copy_root.parent().unwrap();
+    fs::create_dir_all(scratch).unwrap();
+    let temporary = format!(".modelprepper-protected.tmp-{}", uuid::Uuid::new_v4());
+    let residue = scratch.join(&temporary);
+    fs::write(&residue, b"interrupted").unwrap();
+    assert_eq!(
+        publish(Publication::Keep, Some(SealStop::BeforeRename))
+            .unwrap_err()
+            .code,
+        "seal_interrupted"
+    );
+    let pin = prepared.copy_root.join(protect::SIDECAR_NAME);
+    let saved = fs::read(&pin).unwrap();
+    assert_eq!(
+        publish(Publication::Ordinary, None).unwrap_err().code,
+        "unexpected_staging_file"
+    );
+    fs::write(&pin, b"invalid").unwrap();
+    assert_eq!(
+        publish(Publication::Keep, None).unwrap_err().code,
+        "unexpected_staging_file"
+    );
+    assert_eq!(fs::read(&pin).unwrap(), b"invalid");
+    assert_eq!(custody_count(&config), 0);
+    fs::write(&pin, &saved).unwrap();
+    let seal = publish(Publication::Keep, None).unwrap();
+    assert_eq!(fs::read(residue).unwrap(), b"interrupted");
+    assert!(!seal.path.join(temporary).exists());
+    assert_eq!(
+        fs::read(seal.path.join(protect::SIDECAR_NAME)).unwrap(),
+        saved
+    );
+    assert_eq!(
+        protect::protected_plans(&config).unwrap().protected.len(),
+        1
+    );
 }

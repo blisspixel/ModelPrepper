@@ -566,7 +566,11 @@ pub(crate) fn render_scrub(r: &crate::vault::ScrubReport, columns: usize) -> Str
         verdict(
             false,
             columns,
-            if r.ok { GREEN } else { YELLOW },
+            if r.ok && r.deferred_copies == 0 && r.skipped_offline == 0 {
+                GREEN
+            } else {
+                YELLOW
+            },
             r.status,
             "  Offline fixity check (damaged files are kept)",
         ),
@@ -574,6 +578,8 @@ pub(crate) fn render_scrub(r: &crate::vault::ScrubReport, columns: usize) -> Str
         field(columns, "verified", &r.verified_copies.to_string()),
         field(columns, "damaged", &r.damaged_copies.to_string()),
         field(columns, "skipped offline", &r.skipped_offline.to_string()),
+        field(columns, "deferred", &r.deferred_copies.to_string()),
+        field(columns, "bytes charged", &human_pair(r.bytes_charged)),
         field(columns, "bytes verified", &human_pair(r.bytes_verified)),
         field(
             columns,

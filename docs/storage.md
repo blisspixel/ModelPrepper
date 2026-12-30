@@ -144,6 +144,12 @@ Upstream-verified local adoption is narrower and already available. `verify-loca
 
 A second copy on the same physical disk does not satisfy a separate-media target. Ask the user to label failure domains; filesystem paths alone cannot establish that two disks are independent.
 
+## Offline verification
+
+Run `modelprepper scrub --max-bytes 20GB` to check copies locally. This allowance counts each attempted copy at its declared payload size, including failures. It does not measure physical disk I/O. A large copy that cannot fit receives `deferred_budget`. Smaller copies can still be checked. The report distinguishes `bytes_charged` from `bytes_verified` and counts `deferred_copies` separately from offline ones.
+
+A `partial` result can have `ok: true` when no damage was found among checked copies. Damage takes precedence over partial status. Review individual entries for omissions. Remount offline volumes and run with enough budget for deferred copies, or omit the budget for a complete pass over mounted copies. Repeated small budgets cannot verify an oversized copy.
+
 ## Repair and deletion
 
 Prefer a verified replica when repairing corruption. Source repair remains pinned to the original revision. If both are absent, retain the damaged record and report unrecoverable files.

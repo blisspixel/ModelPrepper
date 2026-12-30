@@ -1,6 +1,6 @@
 //! Publish one approved revision inside its current grant. A directory rename
 //! without `modelprepper-bundle.json` is not a seal.
-use super::{adoption, check_path, grant, open_catalog, report, review, watch};
+use super::{adoption, check_path, grant, open_catalog, protect, report, review, watch};
 use crate::{
     Config, Error, Result,
     inventory::{Source, SourceFile, UpstreamHash},
@@ -32,6 +32,12 @@ pub const PROVENANCE_RANGED_HTTPS: &str = "upstream-verified (ranged https)";
 pub enum SealStop {
     BeforeRename,
     BeforeCatalog,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Publication {
+    Ordinary,
+    Keep,
 }
 
 fn is_zero_usize(v: &usize) -> bool {
@@ -190,6 +196,28 @@ pub fn fetch_with_progress(
     fetch_in_period_with_progress(config, plan_id, stage, &io, progress)
 }
 
+/// Publish new keep selections with protection already in the directory at
+/// rename time, and commit their catalog pin together with custody.
+pub(super) fn fetch_protected_with_progress(
+    config: &Config,
+    plan_id: &str,
+    stage: &Path,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> Result<Seal> {
+    let kernel = measure_kernel_socket_buffers()?;
+    let http = crate::http::Http::routed(config.proxy())?;
+    let io = fetch_io(&http, "https://huggingface.co", kernel, None)?;
+    fetch_with_clock(
+        config,
+        plan_id,
+        stage,
+        &io,
+        progress,
+        watch::unix_now,
+        Publication::Keep,
+    )
+}
+
 fn fetch_io<'a>(
     http: &'a crate::http::Http,
     base: &'a str,
@@ -241,7 +269,15 @@ fn fetch_in_period_with_progress(
     io: &watch::WatchIo<'_>,
     progress: impl FnMut(u64, u64) -> bool,
 ) -> Result<Seal> {
-    fetch_with_clock(config, plan_id, stage, io, progress, watch::unix_now)
+    fetch_with_clock(
+        config,
+        plan_id,
+        stage,
+        io,
+        progress,
+        watch::unix_now,
+        Publication::Ordinary,
+    )
 }
 
 fn fetch_with_clock(
@@ -251,6 +287,7 @@ fn fetch_with_clock(
     io: &watch::WatchIo<'_>,
     mut progress: impl FnMut(u64, u64) -> bool,
     mut clock: impl FnMut() -> Result<u64>,
+    publication: Publication,
 ) -> Result<Seal> {
     let window = &config.schedule.download_window_utc;
     let mut check_window = |offset_secs: u64| {
@@ -279,7 +316,7 @@ fn fetch_with_clock(
     let stage_root = checked_stage(config, stage)?;
     let plan_stage = stage_root.join(plan_id);
     check_path(&plan_stage)?;
-    if let Some(seal) = recover(&prepared, &catalog)? {
+    if let Some(seal) = recover(&prepared, &catalog, publication)? {
         remove_dir_if_present(&plan_stage)?;
         return Ok(seal);
     }
@@ -440,7 +477,7 @@ fn fetch_with_clock(
             Err(error) => return Err(error),
         }
     }
-    let mut seal = copy_and_publish(config, plan_id, kernel, &session, stop)?;
+    let mut seal = copy_and_publish(config, plan_id, kernel, &session, stop, publication)?;
     seal.seeded_files = seeded_files;
     seal.seeded_bytes = seeded_bytes;
     drop(session);
@@ -466,7 +503,7 @@ pub(crate) fn seal_staged_with(
     kernel: KernelSocketBuffers,
     stop: Option<SealStop>,
 ) -> Result<Seal> {
-    copy_and_publish(config, plan_id, kernel, stage, stop)
+    copy_and_publish(config, plan_id, kernel, stage, stop, Publication::Ordinary)
 }
 
 /// Check stage and destination space before opening a payload socket.
@@ -696,7 +733,21 @@ fn check_disk(prepared: &Prepared) -> Result<()> {
     Ok(())
 }
 
-fn recover(prepared: &Prepared, catalog: &super::Catalog) -> Result<Option<Seal>> {
+fn recover(
+    prepared: &Prepared,
+    catalog: &super::Catalog,
+    publication: Publication,
+) -> Result<Option<Seal>> {
+    // Another writer may have finished the plan (and the owner may have
+    // unpinned it) while we were downloading. Never change recorded custody.
+    if publication == Publication::Keep
+        && adoption::recorded_manifest(catalog, &prepared.plan_id)?.is_some()
+    {
+        return Err(Error::new(
+            "already_preserved",
+            "This plan already has a recorded copy. Its protection was not changed.",
+        ));
+    }
     if directory_exists(&prepared.published)? {
         let bundle_path = prepared.published.join(BUNDLE_NAME);
         if read_bundle(&bundle_path)?.is_none() {
@@ -708,7 +759,13 @@ fn recover(prepared: &Prepared, catalog: &super::Catalog) -> Result<Option<Seal>
         let (manifest, hashes) =
             verify_and_manifest_selected(&prepared.published, &prepared.selected)?;
         bundle_agrees(&bundle_path, prepared, &hashes)?;
-        finish_catalog_with(catalog, prepared, &manifest, &hashes, &prepared.relative)?;
+        finish_catalog_with(
+            catalog,
+            prepared,
+            &manifest,
+            publication,
+            &prepared.relative,
+        )?;
         return Ok(Some(view(prepared, prepared.published.clone())));
     }
     if directory_exists(&prepared.legacy_published)? {
@@ -720,7 +777,7 @@ fn recover(prepared: &Prepared, catalog: &super::Catalog) -> Result<Option<Seal>
                 verify_and_manifest_selected(&prepared.legacy_published, &prepared.selected)?;
             bundle_agrees(&legacy_bundle, prepared, &hashes)?;
             let legacy_relative = adoption::relative_dir(&prepared.repo, &prepared.revision);
-            finish_catalog_with(catalog, prepared, &manifest, &hashes, &legacy_relative)?;
+            finish_catalog_with(catalog, prepared, &manifest, publication, &legacy_relative)?;
             return Ok(Some(view(prepared, prepared.legacy_published.clone())));
         }
     }
@@ -733,10 +790,11 @@ fn copy_and_publish(
     kernel: KernelSocketBuffers,
     stage: &RevisionStage,
     stop: Option<SealStop>,
+    publication: Publication,
 ) -> Result<Seal> {
     let catalog = open_catalog(config, false)?;
     let prepared = prepare_locked(&catalog, config, plan_id, kernel)?;
-    if let Some(seal) = recover(&prepared, &catalog)? {
+    if let Some(seal) = recover(&prepared, &catalog, publication)? {
         return Ok(seal);
     }
     check_storage_ceiling(&catalog, config, &prepared)?;
@@ -774,9 +832,6 @@ fn copy_and_publish(
         hashes.push((file.path.clone(), file.size_bytes, sha256, sha512));
     }
     write_bundle(&prepared, &prepared.copy_root, &hashes)?;
-    if stop == Some(SealStop::BeforeRename) {
-        return Err(Error::new("seal_interrupted", "stopped before publication"));
-    }
     if let Some(parent) = prepared.published.parent() {
         super::create_dir_all_synced(&prepared.volume_path, parent)?;
     }
@@ -786,6 +841,13 @@ fn copy_and_publish(
         .iter()
         .map(|file| file.path.as_str())
         .collect();
+    // A previous keep attempt may have stopped after syncing its pin.
+    // Manual publication never accepts a stray staging sidecar.
+    if publication == Publication::Keep
+        && protect::read_sidecar(&prepared.copy_root, plan_id)?.is_some()
+    {
+        expected.push(protect::SIDECAR_NAME);
+    }
     expected.sort_unstable();
     if super::restore::collect_files(&prepared.copy_root)? != expected {
         return Err(Error::new(
@@ -795,6 +857,12 @@ fn copy_and_publish(
                 prepared.plan_id
             ),
         ));
+    }
+    if publication == Publication::Keep {
+        ensure_keep_sidecar(&prepared.copy_root, &prepared)?;
+    }
+    if stop == Some(SealStop::BeforeRename) {
+        return Err(Error::new("seal_interrupted", "stopped before publication"));
     }
     check_disk(&prepared)?;
     // Recheck the grant right before moving the sealed directory into preserved/.
@@ -821,8 +889,36 @@ fn copy_and_publish(
         &prepared.published,
         &prepared.relative,
         &hashes,
+        publication,
     )?;
     Ok(view(&prepared, prepared.published.clone()))
+}
+
+fn ensure_keep_sidecar(directory: &Path, prepared: &Prepared) -> Result<protect::Sidecar> {
+    let plan_id = &prepared.plan_id;
+    if let Some(sidecar) = protect::read_sidecar(directory, plan_id)? {
+        adoption::sync_dir(directory)?;
+        return Ok(sidecar);
+    }
+    let path = directory.join(protect::SIDECAR_NAME);
+    check_path(&path)?;
+    if path.try_exists().map_err(super::io)? {
+        return Err(conflict());
+    }
+    let sidecar = protect::Sidecar {
+        schema_version: 1,
+        plan_id: plan_id.to_owned(),
+        reason: String::new(),
+        protected_at: i64::try_from(watch::unix_now()?)
+            .map_err(|_| Error::new("invalid_clock", "timestamp exceeds catalog range"))?,
+    };
+    // Never put a temporary pin inside the staged payload. A process
+    // killed during write can leave the private scratch file behind, but
+    // it cannot be mistaken for a model file or block the next attempt.
+    let scratch = prepared.copy_root.parent().ok_or_else(conflict)?;
+    super::create_dir_all_synced(&prepared.volume_path, scratch)?;
+    protect::write_sidecar_from(directory, &sidecar, scratch)?;
+    Ok(sidecar)
 }
 
 fn finish_catalog(
@@ -831,19 +927,20 @@ fn finish_catalog(
     published: &Path,
     relative: &str,
     hashes: &[(String, u64, String, String)],
+    publication: Publication,
 ) -> Result<()> {
     let (manifest, fresh) = verify_and_manifest_selected(published, &prepared.selected)?;
     if fresh != hashes {
         return Err(conflict());
     }
-    finish_catalog_with(catalog, prepared, &manifest, hashes, relative)
+    finish_catalog_with(catalog, prepared, &manifest, publication, relative)
 }
 
 fn finish_catalog_with(
     catalog: &super::Catalog,
     prepared: &Prepared,
     manifest: &str,
-    _hashes: &[(String, u64, String, String)],
+    publication: Publication,
     relative: &str,
 ) -> Result<()> {
     check_disk(prepared)?;
@@ -851,6 +948,17 @@ fn finish_catalog_with(
         Some(stored) if stored != manifest => return Err(conflict()),
         Some(_) => {}
         None => {
+            // Only a newly verified, unrecorded publication can recover its
+            // pin from disk. A manual retry can finish an interrupted keep.
+            let directory = prepared.volume_path.join(relative);
+            let pin = match publication {
+                Publication::Keep => {
+                    check_bundle_paths(prepared.selected.iter().map(|file| file.path.as_str()))?;
+                    Some(ensure_keep_sidecar(&directory, prepared)?)
+                }
+                Publication::Ordinary => protect::read_sidecar(&directory, &prepared.plan_id)?,
+            };
+            let tx = catalog.db.unchecked_transaction().map_err(super::db)?;
             adoption::record_custody(
                 catalog,
                 &adoption::CustodyRecord {
@@ -863,6 +971,16 @@ fn finish_catalog_with(
                     manifest,
                 },
             )?;
+            if let Some(pin) = pin {
+                protect::restore_record(&tx, &pin)?;
+                if protect::load_sidecar_for(&tx, &prepared.plan_id)? != Some(pin) {
+                    return Err(Error::new(
+                        "invalid_catalog",
+                        "published pin differs from the catalog record",
+                    ));
+                }
+            }
+            tx.commit().map_err(super::db)?;
         }
     }
     remove_file_if_present(&prepared.reservation)?;

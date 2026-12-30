@@ -10,6 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +19,8 @@ pub(crate) struct Preferences {
     max_models: usize,
     max_model_bytes: u64,
     max_run_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_slice_seconds: Option<u64>,
     #[serde(default)]
     exclude: Vec<String>,
     #[serde(default)]
@@ -86,6 +89,7 @@ impl Preferences {
             max_models: 1,
             max_model_bytes: u64::MAX,
             max_run_bytes: u64::MAX,
+            transfer_slice_seconds: None,
             exclude: vec![],
             models: vec![Model {
                 repo,
@@ -96,6 +100,21 @@ impl Preferences {
         }
     }
     fn validate(&mut self, cfg: &Config) -> Result<()> {
+        // A moving branch or a rotating discovery window can strand a paused pin.
+        if let Some(seconds) = self.transfer_slice_seconds
+            && (seconds == 0
+                || !self.publishers.is_empty()
+                || self.models.iter().any(|m| {
+                    !m.revision
+                        .as_deref()
+                        .is_some_and(|r| crate::validation::validate_hex(r, 40).is_ok())
+                }))
+        {
+            return Err(Error::new(
+                "invalid_usage",
+                "A transfer slice needs positive seconds and only explicit models pinned to 40 lowercase hex digits.",
+            ));
+        }
         if self.schema_version != 1
             || !(1..=128).contains(&self.max_models)
             || self.max_model_bytes == 0
@@ -148,6 +167,7 @@ pub(crate) struct Report {
     sealed_models: usize,
     attempted_bytes: u64,
     attempted_models: usize,
+    transfer_slice_reached: bool,
     workspace_bytes: Option<u64>,
 }
 #[derive(Serialize)]
@@ -159,6 +179,8 @@ struct Entry {
     payload_bytes: Option<u64>,
     protection_recorded: bool,
     protection_sidecar_synced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    staged_bytes: Option<u64>,
     error: Option<Error>,
     blockers: Vec<Blocker>,
 }
@@ -172,6 +194,7 @@ impl Entry {
             payload_bytes: None,
             protection_recorded: false,
             protection_sidecar_synced: false,
+            staged_bytes: None,
             error: None,
             blockers: vec![],
         }
@@ -212,7 +235,15 @@ impl Report {
                 lines.push(format!("  Exclude {repo}"));
             }
             lines.push(format!("Limits  {} attempts, {} bytes per model, {} bytes per pass. Vault limits also apply.", self.preferences.max_models,self.preferences.max_model_bytes,self.preferences.max_run_bytes));
+            if let Some(seconds) = self.preferences.transfer_slice_seconds {
+                lines.push(format!(
+                    "Transfer slice  {seconds} seconds from the first request checkpoint"
+                ));
+            }
             lines.push("No publisher contacted. --apply authorizes grants and downloads for eligible matches.".into());
+        }
+        if self.transfer_slice_reached {
+            lines.push("Transfer slice reached. Repeat the same pinned pass to continue.".into());
         }
         for e in &self.results {
             lines.push(format!(
@@ -276,11 +307,32 @@ fn eligible(report: &Report, proposal: &review::Proposal) -> Option<&'static str
     None
 }
 
+// Start the clock after opening and reconciling existing staging. Even a slow
+// restart can then commit a segment. Never delay publication of a complete set.
+struct TransferSlice {
+    limit: Option<Duration>,
+    started: Option<Instant>,
+}
+
+impl TransferSlice {
+    fn expired(&self, now: Instant) -> bool {
+        self.started
+            .zip(self.limit)
+            .is_some_and(|(start, limit)| now.duration_since(start) >= limit)
+    }
+
+    fn proceed(&mut self, committed: u64, total: u64, now: Instant) -> bool {
+        self.started.get_or_insert(now);
+        committed == total || !self.expired(now)
+    }
+}
+
 fn collect(
     cfg: &Config,
     model: &Model,
     report: &mut Report,
     entry: &mut Entry,
+    slice: &mut TransferSlice,
 ) -> Result<&'static str> {
     let repo = &model.repo;
     if report
@@ -352,6 +404,11 @@ fn collect(
     {
         return Ok("weekly_limit");
     }
+    // Resolving the next pin can take longer than the rest of the slice.
+    // Do not grant or reserve another payload after that delay.
+    if slice.expired(Instant::now()) {
+        return Ok("deferred_slice");
+    }
     if proposal.decision == Decision::Pending {
         grant::record_in(
             &catalog,
@@ -363,17 +420,27 @@ fn collect(
     drop(catalog);
     report.attempted_models += 1;
     report.attempted_bytes += bytes;
-    let seal = super::fetch(cfg, &proposal.plan_id, &cfg.stage_dir())?;
+    let seal = match super::seal::fetch_protected_with_progress(
+        cfg,
+        &proposal.plan_id,
+        &cfg.stage_dir(),
+        |committed, total| {
+            if slice.proceed(committed, total, Instant::now()) {
+                return true;
+            }
+            entry.staged_bytes = Some(committed);
+            false
+        },
+    ) {
+        Err(e) if e.code == "transfer_paused" && entry.staged_bytes.is_some() => {
+            return Ok("paused");
+        }
+        result => result?,
+    };
     report.sealed_bytes += seal.size_bytes;
     report.sealed_models += 1;
-    // Sealing is already durable. Never undo it on a protection failure.
-    // Passing no reason preserves any pin text already supplied by the owner.
-    let protection = super::protect_plan(cfg, &seal.plan_id, None)?;
     entry.protection_recorded = true;
-    entry.protection_sidecar_synced = protection.sidecar_synced;
-    if !protection.sidecar_synced {
-        return Ok("sealed_pin_sync_needed");
-    }
+    entry.protection_sidecar_synced = true;
     Ok("sealed")
 }
 
@@ -395,38 +462,27 @@ pub(crate) fn run(cfg: &Config, mut preferences: Preferences, apply: bool) -> Re
         sealed_models: 0,
         attempted_bytes: 0,
         attempted_models: 0,
+        transfer_slice_reached: false,
         workspace_bytes: None,
     };
     if !apply {
         return Ok(report);
     }
-    if !crate::download_window::allows(&cfg.schedule.download_window_utc, watch::unix_now()?)? {
+    let started = watch::unix_now()?;
+    if !crate::download_window::allows(&cfg.schedule.download_window_utc, started)? {
         return Err(Error::new(
             "download_window_closed",
             "Retry keep within the configured download window.",
         ));
     }
     review::destination(&open_catalog(cfg, false)?, cfg)?;
-    let mut models = report.preferences.models.clone();
+    let mut matches = Vec::new();
+    let mut observations = discovery::Observations::default();
     for p in &report.preferences.publishers {
         report.network_contact = true;
-        match discovery::discover(cfg, &p.author, p.limit) {
+        match discovery::discover(cfg, &p.author, p.limit, &mut observations) {
             Ok(leads) if !leads.is_empty() => {
-                for lead in leads.into_iter().filter(|lead| p.matches(lead)) {
-                    if report
-                        .preferences
-                        .models
-                        .iter()
-                        .any(|m| m.repo.eq_ignore_ascii_case(&lead.repo))
-                    {
-                        continue;
-                    }
-                    models.push(Model {
-                        repo: lead.repo,
-                        revision: Some(lead.revision),
-                        select: None,
-                    });
-                }
+                matches.extend(leads.into_iter().filter(|lead| p.matches(lead)));
             }
             result => {
                 let mut entry = Entry::new(p.author.clone());
@@ -447,6 +503,15 @@ pub(crate) fn run(cfg: &Config, mut preferences: Preferences, apply: bool) -> Re
             }
         }
     }
+    matches.retain(|lead| observations.consistent(lead));
+    let models = discovery::schedule(&report.preferences.models, matches, started);
+    let mut slice = TransferSlice {
+        limit: report
+            .preferences
+            .transfer_slice_seconds
+            .map(Duration::from_secs),
+        started: None,
+    };
     let mut seen = BTreeSet::new();
     for model in models {
         if report.full() {
@@ -461,10 +526,13 @@ pub(crate) fn run(cfg: &Config, mut preferences: Preferences, apply: bool) -> Re
         }
         let mut entry = Entry::new(model.repo.clone());
         entry.revision = model.revision.clone();
-        match collect(cfg, &model, &mut report, &mut entry) {
+        match collect(cfg, &model, &mut report, &mut entry, &mut slice) {
             Ok(outcome) => {
                 entry.outcome = outcome;
-                if !matches!(outcome, "sealed" | "revision_recorded" | "excluded") {
+                if !matches!(
+                    outcome,
+                    "sealed" | "revision_recorded" | "excluded" | "paused" | "deferred_slice"
+                ) {
                     report.ok = false;
                 }
             }
@@ -486,7 +554,8 @@ pub(crate) fn run(cfg: &Config, mut preferences: Preferences, apply: bool) -> Re
                 )
         });
         report.results.push(entry);
-        if stop {
+        report.transfer_slice_reached = slice.expired(Instant::now());
+        if stop || report.transfer_slice_reached {
             break;
         }
     }
@@ -502,6 +571,24 @@ mod tests {
         plan::digest,
         vault::initialize,
     };
+
+    #[test]
+    fn slice_starts_at_the_first_checkpoint_and_allows_publication() {
+        let now = Instant::now();
+        let limit = Duration::from_secs(60);
+        let mut slice = TransferSlice {
+            limit: Some(limit),
+            started: None,
+        };
+        assert!(!slice.expired(now));
+        assert!(slice.proceed(128, 512, now));
+        assert!(slice.proceed(256, 512, now + Duration::from_secs(59)));
+        assert!(!slice.proceed(384, 512, now + limit));
+        assert!(slice.proceed(512, 512, now + limit));
+        assert!(slice.expired(now + limit));
+        slice.limit = None;
+        assert!(slice.proceed(384, 512, now + limit));
+    }
 
     #[test]
     fn only_a_matching_publisher_prefix_and_task_can_select_a_pin() {

@@ -139,3 +139,33 @@ fn blocked_route_leaves_the_previous_copy_and_evidence_verifiable() {
     let verified: Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_eq!(verified["matched"], true);
 }
+
+#[test]
+fn transfer_slices_are_opt_in_and_require_repeatable_pins() {
+    let dir = fixture();
+    let run = |seconds: u64, revision: &str, publishers: &str| {
+        fs::write(
+            dir.path().join("sliced.toml"),
+            format!("schema_version=1\nmax_models=3\nmax_model_bytes=500\nmax_run_bytes=600\ntransfer_slice_seconds={seconds}\n[[models]]\nrepo='org/name'\nrevision='{revision}'\n{publishers}"),
+        ).unwrap();
+        cli(&dir, &["keep", "--preferences", "sliced.toml"])
+    };
+    let revision = "a".repeat(40);
+    let preview = run(1800, &revision, "");
+    assert!(preview.status.success(), "{preview:?}");
+    let report: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(report["preferences"]["transfer_slice_seconds"], 1800);
+    assert_eq!(report["transfer_slice_reached"], false);
+    assert_eq!(report["network_contact"], false);
+    let publisher =
+        "[[publishers]]\nauthor='org'\nprefix='chat'\ntasks=['text-generation']\nlimit=2";
+    for invalid in [
+        run(0, &revision, ""),
+        run(1800, "main", ""),
+        run(1800, &revision, publisher),
+    ] {
+        assert!(!invalid.status.success());
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid_usage"));
+    }
+    assert!(!dir.path().join("catalog").exists());
+}

@@ -88,7 +88,7 @@ fn reject_control_chars(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn posix_quote(value: &str) -> String {
+pub(crate) fn posix_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('\'');
     for ch in value.chars() {

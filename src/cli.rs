@@ -368,9 +368,9 @@ pub enum ReviewCommand {
         /// Hugging Face owner/model or official model page URL.
         #[arg(required_unless_present_any = ["starter", "packs"])]
         source: Option<String>,
-        /// Existing vault configuration file.
-        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
-        config: PathBuf,
+        /// Existing vault configuration file. Starter and pack suggestions repeat this argument.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Branch, tag, or commit to inspect.
         #[arg(long, default_value = "main")]
         revision: String,
@@ -892,7 +892,7 @@ pub enum LocalCopiesCommand {
         /// Vault configuration file. Defaults to the standard location; see `settings`.
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
         config: PathBuf,
-        /// Stop before exceeding this total verified byte limit (e.g. 20GB).
+        /// Budget attempted payloads, including failed checks (e.g. 20GB). Defer large copies that do not fit.
         #[arg(long)]
         max_bytes: Option<String>,
         /// Check previously unverified and oldest-verified copies first.
@@ -1516,6 +1516,71 @@ pub(crate) fn execute_with(
     }
 }
 
+// Only echo paths explicitly supplied to this CLI invocation. Never expose
+// inferred home paths or add private command arguments to the MCP reports.
+fn scope_review(command: &mut String, repo: &str, path: &Path) -> Result<Vec<String>> {
+    let path = path
+        .to_str()
+        .filter(|s| !s.is_empty() && crate::present::sanitize_terminal(s) == *s)
+        .ok_or_else(|| {
+            Error::new(
+                "unsafe_path",
+                "Use a printable UTF-8 configuration path for review suggestions.",
+            )
+        })?;
+    // A value originally passed as --config=-name must still be parsed as
+    // a filename when handed off as two separate arguments.
+    let relative;
+    let path = if path.starts_with('-') {
+        relative = format!("./{path}");
+        &relative
+    } else {
+        path
+    };
+    let args = ["add", repo, "--review", "--config", path]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    #[cfg(not(windows))]
+    let quoted = crate::runner::posix_quote(path);
+    #[cfg(windows)]
+    let quoted = {
+        // PowerShell treats typographic quotes as delimiters too.
+        if path.contains([
+            '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}', '\u{201c}', '\u{201d}', '\u{201e}',
+            '\u{201f}',
+        ]) {
+            return Err(Error::new(
+                "unsafe_path",
+                "Use a configuration path without typographic quotes for PowerShell review suggestions.",
+            ));
+        }
+        format!("'{}'", path.replace('\'', "''"))
+    };
+    command.push_str(" --config ");
+    command.push_str(&quoted);
+    Ok(args)
+}
+
+#[test]
+fn scoped_review_quotes_only_the_display_and_keeps_argument_boundaries() {
+    let mut command = String::from("modelprepper add org/model --review");
+    let input = "two words/it's $vault.toml";
+    let args = scope_review(&mut command, "org/model", Path::new(input)).unwrap();
+    assert_eq!(args, ["add", "org/model", "--review", "--config", input]);
+    #[cfg(not(windows))]
+    assert!(command.ends_with(r"--config 'two words/it'\''s $vault.toml'"));
+    #[cfg(windows)]
+    assert!(command.ends_with("--config 'two words/it''s $vault.toml'"));
+    assert_eq!(
+        scope_review(&mut String::new(), "org/model", Path::new("-x")).unwrap()[4],
+        "./-x"
+    );
+    for bad in ["a\nb", "a\u{202e}b"] {
+        assert!(scope_review(&mut String::new(), "org/model", Path::new(bad)).is_err());
+    }
+}
+
 #[inline(never)]
 fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<CommandOutput> {
     match cmd {
@@ -1564,24 +1629,42 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             starter,
             packs,
         } => {
-            if packs {
-                let located = if config.exists() {
-                    Some(located_config(&config)?)
+            let selected = config
+                .clone()
+                .unwrap_or_else(crate::settings::default_config_path);
+            if starter || packs {
+                let located = if selected.exists() {
+                    Some(located_config(&selected)?)
                 } else {
                     None
                 };
-                let report = crate::fit::capability_packs(located.as_ref())?;
-                return show(&view, &report, true, |report| {
-                    crate::present::render_capability_packs(report, view.columns)
-                });
-            }
-            if starter {
-                let located = if config.exists() {
-                    Some(located_config(&config)?)
-                } else {
-                    None
-                };
-                let report = crate::fit::starter_report(located.as_ref())?;
+                if packs {
+                    let mut report = crate::fit::capability_packs(located.as_ref())?;
+                    if let Some(path) = &config {
+                        for pack in &mut report.packs {
+                            pack.review_args = Some(
+                                pack.review_commands
+                                    .iter_mut()
+                                    .zip(&pack.models)
+                                    .map(|(command, repo)| scope_review(command, repo, path))
+                                    .collect::<Result<_>>()?,
+                            );
+                        }
+                    }
+                    return show(&view, &report, true, |report| {
+                        crate::present::render_capability_packs(report, view.columns)
+                    });
+                }
+                let mut report = crate::fit::starter_report(located.as_ref())?;
+                if let Some(path) = &config {
+                    for entry in &mut report.entries {
+                        entry.review_args = Some(scope_review(
+                            &mut entry.review_command,
+                            entry.repo_id,
+                            path,
+                        )?);
+                    }
+                }
                 return show(&view, &report, true, |report| {
                     crate::present::render_starter(report, view.color, view.columns)
                 });
@@ -1592,7 +1675,7 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
                     "pass a Hugging Face owner/model or --starter",
                 )
             })?;
-            let config = report_config(&config, inspect_only)?;
+            let config = report_config(&selected, inspect_only)?;
             let choice = crate::config::FileChoice {
                 profile: (!select.is_empty())
                     .then(|| crate::config::SELECTED_GGUF_PROFILE.to_owned()),

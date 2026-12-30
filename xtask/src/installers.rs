@@ -243,6 +243,97 @@ fn installed_cli_runs_a_first_offline_vault_plan(case: &Case) -> Result<()> {
     Ok(())
 }
 
+fn installed_starter_handoffs_keep_the_selected_vault(case: &Case) -> Result<()> {
+    case.installed()?;
+    let selected = case.root.join("vault \u{03b1} settings.toml");
+    let selected = selected.to_str().ok_or("non-UTF-8 test directory")?;
+    for (config, folder, budget) in [
+        ("default.toml", "default vault", "10MB"),
+        (selected, "chosen vault", "20MB"),
+    ] {
+        case.cli(&[
+            "setup",
+            "--config",
+            config,
+            "--root",
+            folder,
+            "--budget",
+            budget,
+            "--reserve",
+            "1MB",
+            "--yes",
+        ])?;
+    }
+    let run = |args: &[&str]| -> Result<Value> {
+        let output = crate::run::capture(
+            Command::new(&case.executable)
+                .arg("--json")
+                .args(args)
+                .current_dir(&case.root)
+                .env("MODELPREPPER_CONFIG", case.root.join("default.toml")),
+            Duration::from_secs(30),
+        )?;
+        ensure!(output.ok(), "{args:?}: {}", output.stderr);
+        let result: Value = serde_json::from_str(&output.stdout).map_err(|e| e.to_string())?;
+        ensure!(
+            result["network_contact"] == false && result["transfer_authorized"] == false,
+            "{result}"
+        );
+        Ok(result)
+    };
+    let preview = |args: &Value, repo: &Value| -> Result<()> {
+        let mut argv = args
+            .as_array()
+            .ok_or("missing review_args")?
+            .iter()
+            .map(|arg| arg.as_str().ok_or("non-string review argument"))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let repo = repo.as_str().ok_or("missing repository")?;
+        ensure!(
+            argv == ["add", repo, "--review", "--config", selected],
+            "{args}"
+        );
+        // Exercise the actual handoff without contacting a publisher.
+        argv[2] = "--inspect-only";
+        let result = run(&argv)?;
+        ensure!(
+            result["repo_id"] == repo && result["storage_limit_bytes"] == 20_000_000,
+            "{result}"
+        );
+        Ok(())
+    };
+    for (option, field) in [("--starter", "entries"), ("--packs", "packs")] {
+        let default = run(&["add", option])?;
+        if field == "entries" {
+            ensure!(default["storage_limit_bytes"] == 10_000_000, "{default}");
+        }
+        for row in default[field].as_array().ok_or("missing default rows")? {
+            ensure!(row.get("review_args").is_none(), "{row}");
+        }
+        let report = run(&["add", option, "--config", selected])?;
+        let rows = report[field].as_array().ok_or("missing scoped rows")?;
+        ensure!(!rows.is_empty(), "{report}");
+        for row in rows {
+            if field == "entries" {
+                preview(&row["review_args"], &row["repo_id"])?;
+            } else {
+                let models = row["models"].as_array().ok_or("missing pack models")?;
+                let commands = row["review_args"]
+                    .as_array()
+                    .ok_or("missing pack arguments")?;
+                ensure!(
+                    !models.is_empty() && models.len() == commands.len(),
+                    "{row}"
+                );
+                for (args, repo) in commands.iter().zip(models) {
+                    preview(args, repo)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn installed_cli_adds_a_disk_to_an_initialized_vault(case: &Case) -> Result<()> {
     case.installed()?;
     let config = "vault.toml";
@@ -983,7 +1074,11 @@ fn release_provenance_before_install(case: &Case) -> Result<()> {
 
 type Test = fn(&Case) -> Result<()>;
 
-const TESTS: [(&str, Test); 17] = [
+const TESTS: [(&str, Test); 18] = [
+    (
+        "installed_starter_handoffs_keep_the_selected_vault",
+        installed_starter_handoffs_keep_the_selected_vault,
+    ),
     (
         "failed_replacement_restores_previous_license_state",
         failed_replacement_restores_previous_license_state,

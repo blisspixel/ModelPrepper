@@ -107,7 +107,18 @@ pub(super) fn read_sidecar(bundle_dir: &Path, expected_plan_id: &str) -> Result<
 }
 
 pub(super) fn write_sidecar(bundle_dir: &Path, sidecar: &Sidecar) -> Result<()> {
+    write_sidecar_from(bundle_dir, sidecar, bundle_dir)
+}
+
+/// Use a scratch location on the same volume when an interrupted write
+/// must leave no temporary file inside the directory being published.
+pub(super) fn write_sidecar_from(
+    bundle_dir: &Path,
+    sidecar: &Sidecar,
+    scratch: &Path,
+) -> Result<()> {
     check_path(bundle_dir)?;
+    check_path(scratch)?;
     let target = bundle_dir.join(SIDECAR_NAME);
     if let Ok(meta) = fs::symlink_metadata(&target)
         && is_link_or_reparse(&meta)
@@ -119,7 +130,7 @@ pub(super) fn write_sidecar(bundle_dir: &Path, sidecar: &Sidecar) -> Result<()> 
     }
     let body = serde_json::to_vec(sidecar)
         .map_err(|error| Error::new("output_failed", error.to_string()))?;
-    let temp = bundle_dir.join(format!(
+    let temp = scratch.join(format!(
         ".modelprepper-protected.tmp-{}",
         uuid::Uuid::new_v4()
     ));
@@ -138,7 +149,11 @@ pub(super) fn write_sidecar(bundle_dir: &Path, sidecar: &Sidecar) -> Result<()> 
         let _ = fs::remove_file(&temp);
         return Err(io(error));
     }
-    super::adoption::sync_dir(bundle_dir)
+    super::adoption::sync_dir(bundle_dir)?;
+    if scratch != bundle_dir {
+        super::adoption::sync_dir(scratch)?;
+    }
+    Ok(())
 }
 
 fn remove_sidecar(bundle_dir: &Path) -> Result<()> {
