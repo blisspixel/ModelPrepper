@@ -1,6 +1,7 @@
 //! Offline hardware fit probe and dated starter list for first-copy onboarding.
 //! Never contacts a publisher, never approves a transfer, and never discloses
-//! private paths or proxy credentials.
+//! private paths or proxy credentials. The CLI can subsequently bind its
+//! caller-supplied --config argument to local review suggestions.
 use crate::{Config, Result};
 use serde::Serialize;
 
@@ -46,6 +47,8 @@ pub struct StarterAssessment {
     pub custody_status: &'static str,
     pub offline_task: &'static str,
     pub review_command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_args: Option<Vec<String>>,
     pub license_checked: bool,
     pub availability_checked: bool,
     pub transfer_authorized: bool,
@@ -269,6 +272,7 @@ pub fn assess_entry(
         custody_status: "vault_not_checked",
         offline_task: "untested",
         review_command: format!("modelprepper add {} --review", entry.repo_id),
+        review_args: None,
         license_checked: false,
         availability_checked: false,
         transfer_authorized: false,
@@ -341,6 +345,8 @@ pub struct CapabilityPack {
     pub memory_fit: &'static str,
     pub recommended_for_hardware: bool,
     pub review_commands: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_args: Option<Vec<Vec<String>>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -459,6 +465,7 @@ pub fn capability_packs_with(
                 disk_fit: assessed.disk_fit,
                 memory_fit: assessed.memory_fit,
                 recommended_for_hardware: recommended_pack_id == Some(def.id),
+                review_args: None,
                 review_commands: def
                     .models
                     .iter()

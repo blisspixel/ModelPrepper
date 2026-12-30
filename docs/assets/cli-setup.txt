@@ -1,8 +1,8 @@
 preview  no files written
-  models  /tmp/modelprepper-demo-xSw5Te/vault/models
-  catalog  /tmp/modelprepper-demo-xSw5Te/vault/catalog
-  downloads  /tmp/modelprepper-demo-xSw5Te/vault/modelprepper-stage
-  config  /tmp/modelprepper-demo-xSw5Te/config.toml
+  models  /tmp/modelprepper-demo-WP1wF2/vault/models
+  catalog  /tmp/modelprepper-demo-WP1wF2/vault/catalog
+  downloads  /tmp/modelprepper-demo-WP1wF2/vault/modelprepper-stage
+  config  /tmp/modelprepper-demo-WP1wF2/config.toml
   disk free  31.3 GB (29.2 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
