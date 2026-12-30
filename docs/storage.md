@@ -1,5 +1,7 @@
 # Storage
 
+For an optional off-site copy, see [encrypted archive export](optional-archive.md). No cloud account or second disk is required.
+
 ## Privacy on disk
 
 Use encrypted storage for the catalog, the downloads folder, every models disk and each backup. ModelPrepper works with ordinary mounted files and never needs encryption keys. Check the protection of external drives separately. Keep recovery keys somewhere you can reach without the computer or an internet connection. See [FileVault on macOS](https://support.apple.com/guide/mac-help/mh11785/mac), [BitLocker on Windows](https://support.microsoft.com/en-us/windows/bitlocker-drive-encryption-76b92ac9-1040-48d6-9f5f-d14b3c5fa178) and [disk encryption on Ubuntu](https://documentation.ubuntu.com/security/security-features/storage/encryption-full-disk/).
