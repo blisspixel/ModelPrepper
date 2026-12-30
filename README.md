@@ -6,7 +6,9 @@
 
 [Install](docs/installation.md) | [Desktop App](docs/desktop.md) | [Quick Start](#quick-start) | [Interfaces](docs/interfaces.md) | [Implementation status](docs/implementation-status.md) | [Roadmap](docs/roadmap.md)
 
-ModelPrepper is a native Rust command-line utility and desktop application for personal preservation of open-weight AI models on storage you control. It pins public Hugging Face commits, verifies license evidence and file digests, downloads in resumable segments after your explicit approval, seals self-contained folders, supports optional replicas on separate disks, and rebuilds its SQLite catalog offline from on-disk bundles.
+ModelPrepper is a native Rust CLI and desktop application for preserving open-weight AI models on storage you control. It pins public Hugging Face commits, checks license evidence and file digests, resumes interrupted transfers and seals self-contained folders. You can rebuild the catalog offline from those folders.
+
+**One verified local copy is the default.** Losing publisher access never triggers deletion. If space allows, consider a second copy of the models you would find hardest to replace. [Estimate what fits](docs/replica-budget.md) before committing disk space.
 
 There are no user accounts, no telemetry, and no required Python, Docker, GPU, or background server.
 
@@ -18,10 +20,12 @@ There are no user accounts, no telemetry, and no required Python, Docker, GPU, o
 
 Approving a saved review grants permission to transfer its exact files. Run `fetch` or a configured `watch` pass to use that grant.
 
-Source builds after v0.28.0 also offer [keep](docs/keep.md). Preview one model page or a preferences file offline. Add `--apply` to authorize an entire pass within your limits. Each eligible transfer still gets an exact grant. New seals from `keep` get a protection pin.
+Source builds after v0.28.0 also offer [keep](docs/keep.md). Preview one model page or a preferences file offline. Add `--apply` to authorize one collection pass within your limits. Each eligible transfer gets an exact grant without a separate prompt. New seals from `keep` get a protection pin.
+
+For long downloads, [schedule discovery separately](docs/keep.md#scan-while-a-download-is-running). `keep --scan-to` with `--apply` saves only publisher metadata. A later `keep --from-inbox` pass with `--apply` rechecks queued commits before transferring eligible files. Both commands run once. Your host controls how often they repeat.
 
 ```text
-  preview (offline) ---> review (metadata + terms) ---> decide --decision approve ---> fetch / watch ---> verify-sealed / replica
+  preview (offline) ---> review (metadata + terms) ---> decide --decision approve ---> fetch / watch ---> verify-sealed
 ```
 
 Already have the files? [Verify an existing folder](docs/getting-started.md#verify-a-copy-you-already-have) against a saved review offline. `adopt` records the matched files as `upstream-verified (local source)`. Use `import` for a `local-baseline` when publisher proof is unavailable.
@@ -68,7 +72,7 @@ The [v0.28.0 prerelease](https://github.com/blisspixel/ModelPrepper/releases/tag
 2. Use [`discovery-inbox`](docs/contracts.md#discovery-inbox) offline to see which exact commits already have a review or recorded copy. Use `--known-repos --reviewable` for unrecorded pins on familiar repositories with consistent public observations. Omit `--known-repos` for wider discovery. Use [`discovery-history`](docs/contracts.md#discovery-history) to trace gaps and returns across saved runs. A missing repository may have fallen outside the page limit. Use [`discovery-monitor`](docs/contracts.md#discovery-monitor) with `--config config.toml --fail-on-recorded-change` for alerts about repositories already in the vault.
 3. Save `resolve --json` reports for the exact commits while they are accessible. A snapshot alone lacks the file inventory. Use [`compare-inventories`](docs/contracts.md#compare-pinned-inventories) to inspect changes to weights, supporting files and terms. Compare against the revision on disk and use `--select` with a GGUF shard to include its whole split set.
 4. If files move, use [`locate-weights`](docs/contracts.md#locate-weights-across-saved-inventories) offline to find matching SHA-256 and size claims across saved inventories. Check vision projectors separately with `--role projector`. [Compare saved access evidence](docs/recovery-evidence.md) against a candidate pin. Confirm access, terms and actual bytes before relying on a replacement.
-5. For several missing sources, [compare recovery candidates](docs/recovery-candidates.md) to see whether a single pin covers both weights and projectors. One verified local copy is the default. If space allows, [size optional backups](docs/replica-budget.md) for models affected by publisher access changes.
+5. For several missing sources, [compare recovery candidates](docs/recovery-candidates.md) to see whether a single pin covers both weights and projectors. For open watch alerts, [estimate a subset](docs/replica-budget.md) that fits your spare capacity.
 
 ## Native desktop app
 

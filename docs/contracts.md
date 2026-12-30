@@ -305,6 +305,10 @@ An install failure attempts to restore previous timer file contents or remove ne
 
 ## Local overview
 
+One verified original is a normal state. `originals_without_backup` is informational. Damage and verification status are reported separately. The absence of a replica alone does not change a ready vault's health.
+
+The [optional replica estimate](replica-budget.md) joins unresolved access events to custody by case-insensitive repository ID. All revisions of an affected repository qualify for the alert estimate if they have no replica row. Each plan counts once. With an explicit allowance, suggestions consider only those originals with a recorded successful last check and a known payload size. History gaps and missing rows in a discovery page do not trigger this suggestion. Estimating space never authorizes a copy.
+
 `status --json` keeps the existing status fields and adds `summary`. Counts use catalog rows. An original lacks a backup when no replica row has its plan ID. A replica record is no assurance that the disk is present or the bytes still match. The default volume's recorded payload bytes can be null if measurement fails. The storage limit is per volume.
 
 `open_alerts` counts unresolved access events. `download_window_utc`, `watch_count` and `check_frequency` describe configuration. `timer_installed` and `next_run` stay null because this local overview does not query the host scheduler. `automatic_expiration` is false. The report opens no model files and grants no transfer. Desktop changes to a reviewed setting compare configuration bytes and vault identity before replacing the file under the writer lock.
