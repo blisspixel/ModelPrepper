@@ -57,6 +57,8 @@ A consumer removes sealed, previously recorded, declined and excluded leads. Pau
 
 The inbox holds at most 4096 pins or 4 MiB. An oversized update leaves the previous snapshot intact. Drain the backlog before retrying. Keep the directory owner-controlled and dedicated to this command. Changing publisher rules or their order requires a separate inbox. Byte limits, exclusions and slice settings may change between runs. Neither job guarantees complete coverage or preservation before a takedown.
 
+The text preview includes the exact commit so you can distinguish revisions of the same repository. For a blocked review, inspect `results[].blocked_review` in JSON. It reports the license evidence status, missing file roles in the selection, the count of uncaptured terms files and whether the review still matches current policy. A missing role describes the selected files, even if the publisher has other formats. Use the plan ID to inspect the review before changing preferences. These details grant no permission to transfer.
+
 ## Run unattended
 
 Use your host scheduler to repeat the applied command with absolute paths. For example, run it daily after mounting the data disk, as the vault account. Set the working directory and executable path explicitly. Keep one instance per vault, allow enough time for the largest payload and retain private logs. The command itself runs once. The existing `schedule` command manages `watch` jobs only.

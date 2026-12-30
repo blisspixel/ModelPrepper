@@ -149,6 +149,36 @@ pub struct GuideReport {
     pub guides: &'static [Guide],
 }
 
+// This bibliographic record is deliberately outside GUIDES. Only an explicit
+// CLI request can select it, including when a client bypasses the MCP schema.
+const SECURITY_RESEARCH: Guide = Guide {
+    id: "security-research",
+    title: "Optional security research record: Decepticon v2.2.2 (data only)",
+    files: &[
+        "BitterSecurity/Decepticon v2.2.2. Unsigned annotated tag 0776f78ef2f01f8bdff5574b28061fd0a6ac346f points to commit d839e0ab97f554c7b8ad0b16173def499bd24d5f.",
+        "Root LICENSE: Apache-2.0. SHA-256 of LICENSE only: 74a1b4f3a7a3eaf7d284275c223cfc7d16a08a03e0775351daf0a246a6a4791d.",
+        "For a separate custody receipt record the source URL, tag, commit, license, byte count, SHA-256 and SHA-512 of the exact archive. Keep the original bytes inert and outside automatic discovery paths.",
+        "This reference contains no software and proves no custody. External services, containers, model routes and platform compatibility remain untested.",
+    ],
+    test: "Verify the sealed copy and compare a separate readback with the receipt without extracting or executing anything.",
+    fallback: "If identity, permission, space or readback is uncertain, leave custody unconfirmed and retain any existing copy.",
+    sources: &[
+        "https://api.github.com/repos/BitterSecurity/Decepticon/git/tags/0776f78ef2f01f8bdff5574b28061fd0a6ac346f",
+        "https://github.com/BitterSecurity/Decepticon/blob/d839e0ab97f554c7b8ad0b16173def499bd24d5f/LICENSE",
+    ],
+};
+
+pub(crate) fn cli_report(topic: Option<&str>) -> crate::Result<GuideReport> {
+    if topic == Some(SECURITY_RESEARCH.id) {
+        return Ok(GuideReport {
+            schema_version: 1,
+            network_contact: false,
+            guides: std::slice::from_ref(&SECURITY_RESEARCH),
+        });
+    }
+    report(topic)
+}
+
 pub fn report(topic: Option<&str>) -> crate::Result<GuideReport> {
     let guides = match topic {
         None => GUIDES,

@@ -156,6 +156,12 @@ fn scan_and_consume_previews_neither_contact_publishers_nor_write() {
     assert!(!drain.network_contact);
     assert_eq!(drain.results[0].outcome, "queued");
     assert_eq!(drain.results[0].revision, Some("a".repeat(40)));
+    assert!(drain.render().contains(&"a".repeat(40)));
+    assert!(
+        serde_json::to_value(&drain).unwrap()["results"][0]
+            .get("blocked_review")
+            .is_none()
+    );
     assert_eq!(store::read(&cfg, &dir).unwrap().unwrap(), before);
     assert!(!cfg.catalog_path.exists());
 }

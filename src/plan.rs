@@ -113,6 +113,19 @@ pub fn build_plan_selecting(
     build_safetensors_plan(config, inventory, available_bytes)
 }
 
+pub(crate) fn missing_roles(files: &[SourceFile], gguf: bool) -> Vec<Role> {
+    let required: &[Role] = if gguf {
+        &[Role::Weight]
+    } else {
+        &[Role::Weight, Role::Config, Role::Tokenizer, Role::License]
+    };
+    required
+        .iter()
+        .copied()
+        .filter(|role| !files.iter().any(|file| file.role == *role))
+        .collect()
+}
+
 fn build_safetensors_plan(
     config: &Config,
     inventory: &Inventory,
@@ -161,10 +174,8 @@ fn build_safetensors_plan(
             excluded_files.push(file.path.clone());
         }
     }
-    for role in [Role::Weight, Role::Config, Role::Tokenizer, Role::License] {
-        if !selected_files.iter().any(|file| file.role == role) {
-            blockers.push(Blocker::MissingRequiredRole);
-        }
+    if !missing_roles(&selected_files, false).is_empty() {
+        blockers.push(Blocker::MissingRequiredRole);
     }
     selected_files.sort_by(|a, b| a.path.cmp(&b.path));
     excluded_files.sort();
@@ -273,7 +284,7 @@ fn build_selected_gguf(
     let resolved = resolve_gguf_selection(inventory, &requested);
     let selection_ok = resolved.blockers.is_empty();
     blockers.extend(resolved.blockers);
-    if !requested.is_empty() && !resolved.files.iter().any(|file| file.role == Role::Weight) {
+    if !requested.is_empty() && !missing_roles(&resolved.files, true).is_empty() {
         blockers.push(Blocker::MissingRequiredRole);
     }
     let mut selected_files = resolved.files;

@@ -1877,6 +1877,23 @@ fn tool_guides_work_without_a_vault_and_tool_restore_requires_its_own_preview() 
         }
     }
     assert!(!binary(&["tool-guide", "unknown"]).status.success());
+    let optional = json(&["tool-guide", "security-research", "--json"]);
+    assert_eq!(optional["network_contact"], false);
+    assert_eq!(optional["guides"].as_array().unwrap().len(), 1);
+    assert_eq!(optional["guides"][0]["id"], "security-research");
+    assert!(!all.to_string().contains("Decepticon"));
+    let rendered = text(&["tool-guide", "security-research"]);
+    for value in [
+        "data only",
+        "Unsigned annotated tag 0776f78ef2f01f8bdff5574b28061fd0a6ac346f",
+        "d839e0ab97f554c7b8ad0b16173def499bd24d5f",
+        "Apache-2.0",
+        "74a1b4f3a7a3eaf7d284275c223cfc7d16a08a03e0775351daf0a246a6a4791d",
+        "proves no custody",
+    ] {
+        assert!(rendered.contains(value));
+        assert!(optional.to_string().contains(value));
+    }
     let source = root.join("runtime");
     let parent = root.join("restored files");
     fs::create_dir(&source).unwrap();

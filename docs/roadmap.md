@@ -8,6 +8,7 @@ These changes require newer source files than the published preview. Standalone 
 
 | Task | Available in source | Evidence still needed |
 | --- | --- | --- |
+| Check a security research reference | [Optional offline record](offline-tools.md#optional-security-research-record) for an unsigned tag and license, available by explicit CLI topic only. | [#287](https://github.com/blisspixel/ModelPrepper/issues/287) tracks separate private archive evidence. A reference alone establishes no custody. |
 | Archive selected kits | [Opt-in local encryption and external upload](optional-archive.md) with example AWS and Azure templates. | Local transport drill only. Provider deployment, retrieval and cost remain unqualified. |
 | Keep preferred models | [Keep one source or follow explicit publisher filters](keep.md) with a separate metadata inbox, daily publisher rotation, optional pinned transfer slices and protection at publication. | Measure long-running coverage and test interrupted upgrades during hub outages. |
 | Check local survival | [Compare recipes](survival.md), point out shared runtime dependencies and [size verified replica gaps](replica-budget.md). | Verify physical independence and run a disconnected restore drill on the target. |
