@@ -6,7 +6,7 @@ use super::{Catalog, Decision, db, grant, open_catalog, restore, review, watch};
 use crate::{
     Config, Error, Result,
     config::{FileChoice, SAFETENSORS_PROFILE, SELECTED_GGUF_PROFILE},
-    inventory::EvidenceStatus,
+    inventory::{EvidenceStatus, Role},
     plan::Blocker,
     validation::{normalize_repo, validate_revision},
 };
@@ -187,6 +187,32 @@ struct Entry {
     staged_bytes: Option<u64>,
     error: Option<Error>,
     blockers: Vec<Blocker>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked_review: Option<BlockedReview>,
+}
+
+#[derive(Serialize)]
+struct BlockedReview {
+    license_status: EvidenceStatus,
+    missing_roles: Vec<Role>,
+    uncaptured_terms: usize,
+    policy_current: bool,
+}
+
+impl BlockedReview {
+    fn from_proposal(p: &review::Proposal) -> Self {
+        let review = &p.review;
+        Self {
+            license_status: review.inventory.license.status,
+            missing_roles: if review.blockers.contains(&Blocker::MissingRequiredRole) {
+                crate::plan::missing_roles(&review.selected_files, !review.selection.is_empty())
+            } else {
+                vec![]
+            },
+            uncaptured_terms: review.terms_not_captured.len(),
+            policy_current: p.policy_current,
+        }
+    }
 }
 impl Entry {
     fn new(repo: String) -> Self {
@@ -201,6 +227,7 @@ impl Entry {
             staged_bytes: None,
             error: None,
             blockers: vec![],
+            blocked_review: None,
         }
     }
 }
@@ -268,12 +295,49 @@ impl Report {
         }
         for e in &self.results {
             lines.push(format!(
-                "  {}  {}  {}  {}",
+                "  {}  {}  {}  {}  {}",
                 e.repo,
                 e.outcome,
+                e.revision.as_deref().unwrap_or(""),
                 e.plan_id.as_deref().unwrap_or(""),
                 e.error.as_ref().map_or("", |err| err.code)
             ));
+            if let Some(details) = &e.blocked_review {
+                let reasons: Vec<_> = e
+                    .blockers
+                    .iter()
+                    .copied()
+                    .filter(|b| *b != Blocker::TransferBackendUnqualified)
+                    .collect();
+                if !reasons.is_empty() {
+                    lines.push(format!(
+                        "    Blockers  {}",
+                        crate::present::blocker_names(&reasons)
+                    ));
+                }
+                lines.push(format!(
+                    "    License evidence  {}",
+                    crate::present::evidence_name(details.license_status)
+                ));
+                if !details.missing_roles.is_empty() {
+                    let roles = details
+                        .missing_roles
+                        .iter()
+                        .copied()
+                        .map(crate::present::role_word)
+                        .collect::<Vec<_>>();
+                    lines.push(format!("    Missing from selection  {}", roles.join(", ")));
+                }
+                if details.uncaptured_terms != 0 {
+                    lines.push(format!(
+                        "    Terms files not captured  {}",
+                        details.uncaptured_terms
+                    ));
+                }
+                if !details.policy_current {
+                    lines.push("    Review policy has changed".into());
+                }
+            }
         }
         lines
             .iter()
@@ -410,6 +474,9 @@ fn collect(
     entry.payload_bytes = Some(bytes);
     entry.blockers = proposal.review.blockers.clone();
     if let Some(reason) = eligible(report, &proposal) {
+        if reason == "blocked" {
+            entry.blocked_review = Some(BlockedReview::from_proposal(&proposal));
+        }
         return Ok(reason);
     }
     let used = restore::volume_usage(&catalog, &cfg.storage.default_volume, None)?;
@@ -732,6 +799,31 @@ mod tests {
         report.preferences.max_model_bytes = bytes;
         proposal.review.inventory.license.status = EvidenceStatus::Unreviewed;
         assert_eq!(eligible(&report, &proposal), Some("blocked"));
+        let saved = std::mem::take(&mut proposal.review.selected_files);
+        proposal.review.blockers.push(Blocker::MissingRequiredRole);
+        let mut entry = Entry::new("example/model".into());
+        entry.outcome = "blocked";
+        entry.blockers = proposal.review.blockers.clone();
+        entry.blocked_review = Some(BlockedReview::from_proposal(&proposal));
+        report.results.push(entry);
+        let text = report.render();
+        assert!(text.contains("Missing from selection  weight, config, tokenizer, license"));
+        assert!(text.contains("License evidence  unreviewed"));
+        assert!(text.contains("missing_required_role"));
+        assert!(!text.contains("transfer_backend_unqualified"));
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            json["results"][0]["blocked_review"]["missing_roles"],
+            serde_json::json!(["weight", "config", "tokenizer", "license"])
+        );
+        proposal.review.selection.push("model.gguf".into());
+        assert_eq!(
+            BlockedReview::from_proposal(&proposal).missing_roles,
+            [Role::Weight]
+        );
+        proposal.review.selection.clear();
+        proposal.review.blockers.pop();
+        proposal.review.selected_files = saved;
         proposal.review.inventory.license.status = EvidenceStatus::Matched;
         proposal
             .review

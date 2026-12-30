@@ -3781,9 +3781,8 @@ pub fn render_proposals(page: &crate::vault::ProposalPage, color: bool, columns:
     lines.join("\n")
 }
 
-pub fn render_plan(plan: &crate::plan::Plan, color: bool, columns: usize) -> String {
-    let blockers = plan
-        .blockers
+pub(crate) fn blocker_names(blockers: &[crate::plan::Blocker]) -> String {
+    blockers
         .iter()
         .map(|blocker| {
             serde_json::to_value(blocker)
@@ -3792,7 +3791,11 @@ pub fn render_plan(plan: &crate::plan::Plan, color: bool, columns: usize) -> Str
                 .unwrap_or_else(|| "blocker".into())
         })
         .collect::<Vec<_>>()
-        .join(", ");
+        .join(", ")
+}
+
+pub fn render_plan(plan: &crate::plan::Plan, color: bool, columns: usize) -> String {
+    let blockers = blocker_names(&plan.blockers);
     let mut lines = vec![
         verdict(color, columns, YELLOW, "preview", "  untrusted"),
         field(
@@ -4341,7 +4344,7 @@ impl<W: Write> Drop for ProgressLine<W> {
     }
 }
 
-fn evidence_name(status: crate::inventory::EvidenceStatus) -> &'static str {
+pub(crate) fn evidence_name(status: crate::inventory::EvidenceStatus) -> &'static str {
     match status {
         crate::inventory::EvidenceStatus::Matched => "matched",
         crate::inventory::EvidenceStatus::Unreviewed => "unreviewed",
