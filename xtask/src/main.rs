@@ -5,6 +5,7 @@
 
 mod archive;
 mod captures;
+mod cold_storage;
 mod container;
 mod coverage;
 mod desktop;
@@ -79,6 +80,13 @@ enum Command {
         #[arg(long)]
         image: String,
     },
+    /// Exercise encrypted BagIt export and recovery offline with a local rclone binary.
+    TestColdStorage {
+        #[arg(long)]
+        binary: PathBuf,
+        #[arg(long)]
+        rclone: PathBuf,
+    },
     /// Run the native installer against freshly packaged archives, offline.
     TestInstallers {
         #[arg(long)]
@@ -125,6 +133,7 @@ fn main() -> ExitCode {
         Command::CheckUnits { binary } => units::main(&binary),
         Command::CheckElf { binary, max_glibc } => elf::main(&binary, &max_glibc),
         Command::TestContainer { image } => container::main(&image),
+        Command::TestColdStorage { binary, rclone } => cold_storage::drill(&binary, &rclone),
         Command::TestInstallers { binary } => installers::main(&binary),
         Command::Package {
             binary,
