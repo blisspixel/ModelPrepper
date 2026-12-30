@@ -223,7 +223,17 @@ mod tests {
         }
         assert!(read(&cfg, Path::new("relative")).is_err());
         assert!(read(&cfg, &dir.join("missing")).is_err());
-        assert!(read(&cfg, &dir.join("../queue")).is_err());
+        // PathBuf::join can normalize away ".." on Windows verbatim paths.
+        // Preserve the literal input that the validator must reject.
+        let mut raw = dir.as_os_str().to_owned();
+        raw.push(std::path::MAIN_SEPARATOR_STR);
+        raw.push("..");
+        raw.push(std::path::MAIN_SEPARATOR_STR);
+        raw.push("queue");
+        assert_eq!(
+            read(&cfg, Path::new(&raw)).unwrap_err().code,
+            "unsafe_vault_path"
+        );
         fs::write(dir.join("unrelated"), b"private").unwrap();
         assert!(update(&cfg, &dir, |_| panic!("unrelated file")).is_err());
         assert!(!dir.join(LOCK).exists());

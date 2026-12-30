@@ -1,8 +1,8 @@
 preview  no files written
-  models  /tmp/modelprepper-demo-CB4Zl9/vault/models
-  catalog  /tmp/modelprepper-demo-CB4Zl9/vault/catalog
-  downloads  /tmp/modelprepper-demo-CB4Zl9/vault/modelprepper-stage
-  config  /tmp/modelprepper-demo-CB4Zl9/config.toml
+  models  /tmp/modelprepper-demo-pWCptU/vault/models
+  catalog  /tmp/modelprepper-demo-pWCptU/vault/catalog
+  downloads  /tmp/modelprepper-demo-pWCptU/vault/modelprepper-stage
+  config  /tmp/modelprepper-demo-pWCptU/config.toml
   disk free  31.1 GB (28.9 GiB)
   keep free  1.0 GB (953.7 MiB)
   storage limit  1.0 GB (953.7 MiB)
