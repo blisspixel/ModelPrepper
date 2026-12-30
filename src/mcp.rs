@@ -1085,6 +1085,7 @@ mod tests {
             .unwrap();
         let topics = &guide["inputSchema"]["properties"]["topic"]["enum"];
         assert_eq!(topics.as_array().unwrap().len(), 8);
+        assert!(call_tool_guide(Some("security-research")).is_err());
         for id in ["documents", "transcribe", "vision"] {
             assert!(topics.as_array().unwrap().iter().any(|topic| topic == id));
             let reply = handle_line(

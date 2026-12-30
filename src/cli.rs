@@ -759,7 +759,7 @@ pub enum LocalCopiesCommand {
     },
     /// Read offline checklists for running, using or modifying local models.
     ToolGuide {
-        /// Choose run, agent, coding, documents, transcribe, vision, modify or recover. Omit for all topics.
+        /// Omit for eight task guides. Choose run, agent, coding, documents, transcribe, vision, modify or recover. Use security-research for an optional data-only record.
         topic: Option<String>,
     },
     /// Preview a verified tool set. Confirm to restore it to a new folder.
@@ -2334,7 +2334,7 @@ fn execute_local_copies(cmd: LocalCopiesCommand, quiet: bool, view: View) -> Res
             path,
         } => verify_local(&view, quiet, config, plan, repo, revision, path),
         LocalCopiesCommand::ToolGuide { topic } => {
-            let report = crate::tool_guide::report(topic.as_deref())?;
+            let report = crate::tool_guide::cli_report(topic.as_deref())?;
             show(&view, &report, true, crate::present::render_tool_guide)
         }
         LocalCopiesCommand::RestoreTools {

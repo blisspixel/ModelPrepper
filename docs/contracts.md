@@ -179,7 +179,7 @@ The receipt contains `saved`, `preview`, `files`, `source`, `destination`, `size
 
 ### Restoring a tool set
 
-`tool-guide [run|agent|coding|documents|transcribe|vision|modify|recover]` reads embedded checklists. It opens no catalog or network connection. Its schema 1 JSON lists files to gather, a test, a fallback and reference addresses. It does not inspect installed software. The MCP `tool_guide` topic list uses the same IDs. Each `tool_guides` entry in `add --packs --json` can be passed directly to `tool-guide`.
+`tool-guide [run|agent|coding|documents|transcribe|vision|modify|recover]` reads embedded checklists. It opens no catalog or network connection. Its schema 1 JSON lists files to gather, a test, a fallback and reference addresses. It does not inspect installed software. The MCP `tool_guide` topic list uses the same eight IDs. Only the CLI accepts an explicit `tool-guide security-research` request for a [data-only record](offline-tools.md#optional-security-research-record). It is omitted from the default list. Each `tool_guides` entry in `add --packs --json` can be passed directly to `tool-guide`.
 
 `restore-tools --plan PLAN_ID --parent DIRECTORY` verifies the recorded original, bundle, tool revision and file hashes. It never silently substitutes a replica. Choose an existing absolute parent on a supported payload filesystem outside the catalog, staging and managed volumes. Use a private location without concurrent writers. A preview creates no output. A separate `--confirm DIGEST` binds the vault, source, plan, file identities, destination path, parent identity and applicable reserve. Current free space is checked again. The configured reserve applies when sharing a filesystem with a present vault volume.
 

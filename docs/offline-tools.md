@@ -6,6 +6,14 @@ Open **Keep tools offline** and expand **What should I save?** or use `modelprep
 
 In source builds after v0.28.0, use `modelprepper tool-guide documents`, `modelprepper tool-guide transcribe` or `modelprepper tool-guide vision` to prepare a task-specific drill. The `tool_guides` field in `modelprepper add --packs --json` also provides topic IDs for each hardware tier.
 
+## Optional security research record
+
+In source builds after v0.28.0, `modelprepper tool-guide security-research --json` displays a data-only reference for Decepticon v2.2.2. It works offline without a vault. It is separate from the eight default checklists, desktop, hardware packs and MCP. The command contains no software from the project and makes no acquisition, installation or execution request.
+
+The [annotated tag record](https://api.github.com/repos/BitterSecurity/Decepticon/git/tags/0776f78ef2f01f8bdff5574b28061fd0a6ac346f) identifies the commit but lacks a signature. The pinned [root license](https://github.com/BitterSecurity/Decepticon/blob/d839e0ab97f554c7b8ad0b16173def499bd24d5f/LICENSE) matches the [Apache 2.0 text](https://www.apache.org/licenses/LICENSE-2.0.txt) after whitespace normalization and filling the copyright example. Its digest covers that file alone.
+
+Keep reference records separate from archive receipts. A receipt needs the exact archive byte count, SHA-256 and SHA-512, origin, version, commit and license. Confirm custody only after verifying the seal and comparing a separate readback with the original. Never infer runtime readiness, service availability or model compatibility from a source record.
+
 ## Check for missing links
 
 Run `modelprepper tool-links --json` with your vault configuration. Source builds after v0.28.0 list `unlinked_models` and `unlinked_tool_sets` even when no pairs exist. A standalone recovery tool may need no link. For each model without tools, identify the runtime you would restore and check its exact plan ID before linking. Use `--plan PLAN_ID` to focus on either side. `--verify` hashes linked files only. A link alone says nothing about whether a task will work offline.
