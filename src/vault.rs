@@ -68,6 +68,7 @@ pub use backup::{
 };
 pub use measurement::PayloadReads;
 mod grant;
+pub(crate) mod keep;
 pub(crate) mod lineup;
 #[cfg(all(test, unix))]
 #[path = "vault/tests/ownership.rs"]

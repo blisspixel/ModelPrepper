@@ -323,6 +323,29 @@ pub enum SetupCommand {
 #[derive(Debug, Subcommand)]
 #[command(term_width = 80)]
 pub enum ReviewCommand {
+    /// Preview one model or collection preferences. Use --apply to review, grant and fetch.
+    Keep {
+        /// Public owner/model or official Hugging Face model page URL.
+        #[arg(
+            required_unless_present = "preferences",
+            conflicts_with = "preferences"
+        )]
+        source: Option<String>,
+        #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
+        config: PathBuf,
+        /// Branch, tag or commit for one model. Defaults to main.
+        #[arg(long, requires = "source")]
+        revision: Option<String>,
+        /// Exact GGUF filename for one model. Otherwise use publisher Safetensors.
+        #[arg(long, requires = "source")]
+        select: Option<String>,
+        /// Owner-controlled TOML with explicit models or publisher filters and limits.
+        #[arg(long)]
+        preferences: Option<PathBuf>,
+        /// Authorize this pass to approve and fetch eligible matches within vault limits.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Plan a balanced offline shortlist against the connected disk and remaining quota.
     Lineup {
         #[arg(long, default_value_os_t = crate::settings::default_config_path(), hide_default_value = true)]
@@ -1496,6 +1519,22 @@ pub(crate) fn execute_with(
 #[inline(never)]
 fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<CommandOutput> {
     match cmd {
+        ReviewCommand::Keep {
+            config,
+            source,
+            revision,
+            select,
+            preferences,
+            apply,
+        } => {
+            use crate::vault::keep;
+            let rules = match preferences {
+                Some(path) => keep::Preferences::parse(&read_text(&path)?)?,
+                None => keep::Preferences::one(source.unwrap_or_default(), revision, select),
+            };
+            let result = keep::run(&report_config(&config, !apply)?, rules, apply)?;
+            show(&view, &result, result.ok, keep::Report::render)
+        }
         ReviewCommand::Lineup {
             config,
             memory,

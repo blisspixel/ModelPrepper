@@ -213,14 +213,7 @@ fn scan(
     scan_with_policy(http, origin, network_route, query, sort, false)
 }
 
-fn scan_with_policy(
-    http: &Http,
-    origin: &Url,
-    network_route: &str,
-    query: &DiscoveryQuery,
-    sort: Option<DiscoverySort>,
-    batch: bool,
-) -> Result<DiscoverySnapshot> {
+fn initial_url(origin: &Url, query: &DiscoveryQuery, sort: Option<DiscoverySort>) -> Result<Url> {
     query.validate()?;
     let mut url = origin
         .join("/api/models")
@@ -270,6 +263,31 @@ fn scan_with_policy(
         }
     }
 
+    Ok(url)
+}
+
+/// One bounded author window. Keep duplicate observations for conflict checks
+/// before any caller picks a revision. Never follow pagination links here.
+pub(crate) fn chronological_window(
+    http: &Http,
+    origin: &Url,
+    query: &DiscoveryQuery,
+    sort: DiscoverySort,
+) -> Result<Vec<DiscoveryCandidate>> {
+    let url = initial_url(origin, query, Some(sort))?;
+    let (body, _) = http.get_with_link(&url, MAX_PAGE_BYTES, true)?;
+    parse_page_bounded(&body, true, query.limit as usize)
+}
+
+fn scan_with_policy(
+    http: &Http,
+    origin: &Url,
+    network_route: &str,
+    query: &DiscoveryQuery,
+    sort: Option<DiscoverySort>,
+    batch: bool,
+) -> Result<DiscoverySnapshot> {
+    let url = initial_url(origin, query, sort)?;
     let expected_origin = origin.origin().ascii_serialization();
     let publisher_host = origin.host_str().unwrap_or("huggingface.co").to_owned();
     let mut candidates = Vec::new();
@@ -680,6 +698,14 @@ fn valid_timestamp(value: &str) -> bool {
 }
 
 fn parse_page(bytes: &[u8], ordered: bool) -> Result<Vec<DiscoveryCandidate>> {
+    parse_page_bounded(bytes, ordered, usize::MAX)
+}
+
+fn parse_page_bounded(
+    bytes: &[u8],
+    ordered: bool,
+    limit: usize,
+) -> Result<Vec<DiscoveryCandidate>> {
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| {
         Error::new(
             "invalid_discovery_response",
@@ -692,6 +718,12 @@ fn parse_page(bytes: &[u8], ordered: bool) -> Result<Vec<DiscoveryCandidate>> {
             "discovery page must be a JSON array",
         )
     })?;
+    if arr.len() > limit {
+        return Err(Error::new(
+            "invalid_discovery_response",
+            "publisher exceeded the requested page size",
+        ));
+    }
     let mut out = Vec::with_capacity(arr.len().min(MAX_TOTAL_CANDIDATES));
     for entry in arr {
         let Some(obj) = entry.as_object() else {

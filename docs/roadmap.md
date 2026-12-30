@@ -4,10 +4,11 @@ The latest published preview is [v0.28.0](https://github.com/blisspixel/ModelPre
 
 ## Source changes after v0.28.0
 
-These changes require newer source files than the published preview. The discovery and comparison steps below never approve a transfer.
+These changes require newer source files than the published preview. Standalone discovery and comparison never approve a transfer. The separate `keep --apply` path has explicit transfer authority.
 
 | Task | Available in source | Evidence still needed |
 | --- | --- | --- |
+| Keep preferred models | [Keep one source or follow explicit publisher filters](keep.md) with per-model and per-pass limits. | Measure long-running coverage and retest recovery on independent storage. |
 | Check local survival | [Compare recipes](survival.md), point out shared runtime dependencies and [size verified replica gaps](replica-budget.md). | Verify physical independence and run a disconnected restore drill on the target. |
 | Check news coverage | [Review publication dates](news-check.md) and spot quiet or unavailable feeds. | Check original publisher evidence before treating a story as a change in access. |
 | Inspect catalog state without upgrading | The [presence widget](../plugins/omarchy-presence/README.md) uses `status --inspect-only` for polling and inspection. | Exercise the panel and shell lifecycle with owner approval in [#19](https://github.com/blisspixel/ModelPrepper/issues/19). |
