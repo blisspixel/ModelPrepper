@@ -9,7 +9,8 @@ use crate::{
 use std::collections::{BTreeMap, VecDeque};
 use url::Url;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Lead {
     pub repo: String,
     pub revision: String,
@@ -25,6 +26,11 @@ pub(super) struct Observations {
 }
 
 impl Observations {
+    pub(super) fn vetoed(&self, repo: &str) -> bool {
+        self.positions
+            .get(&repo.to_ascii_lowercase())
+            .is_some_and(|&i| self.leads[i].is_none())
+    }
     pub(super) fn consistent(&self, lead: &Lead) -> bool {
         self.positions
             .get(&lead.repo.to_ascii_lowercase())
@@ -46,10 +52,19 @@ pub(super) fn schedule(explicit: &[Model], matches: Vec<Lead>, started: u64) -> 
     for lead in matches {
         observations.observe(lead.repo.to_ascii_lowercase(), Some(lead));
     }
+    interleave(explicit, observations.leads.into_iter().flatten(), started)
+}
+
+// Queued pins from different dates may legitimately name different revisions.
+pub(super) fn interleave(
+    explicit: &[Model],
+    leads: impl Iterator<Item = Lead>,
+    started: u64,
+) -> Vec<Model> {
     // An author gets one turn even when several rules match its models.
     let mut authors = BTreeMap::new();
     let mut queues = Vec::<VecDeque<Model>>::new();
-    for lead in observations.leads.into_iter().flatten() {
+    for lead in leads {
         if explicit
             .iter()
             .any(|m| m.repo.eq_ignore_ascii_case(&lead.repo))
@@ -96,7 +111,7 @@ pub(super) fn discover(
     discover_at(&Http::routed(config.proxy())?, &origin, author, limit, pass)
 }
 
-fn discover_at(
+pub(super) fn discover_at(
     http: &Http,
     origin: &Url,
     author: &str,

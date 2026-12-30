@@ -4,12 +4,12 @@ The latest published preview is [v0.28.0](https://github.com/blisspixel/ModelPre
 
 ## Source changes after v0.28.0
 
-These changes require newer source files than the published preview. Standalone discovery and comparison never approve a transfer. The separate `keep --apply` path has explicit transfer authority.
+These changes require newer source files than the published preview. Standalone discovery and comparison never approve a transfer. The separate `keep --apply` path authorizes transfers unless used with `--scan-to`.
 
 | Task | Available in source | Evidence still needed |
 | --- | --- | --- |
 | Archive selected kits | [Opt-in local encryption and external upload](optional-archive.md) with example AWS and Azure templates. | Local transport drill only. Provider deployment, retrieval and cost remain unqualified. |
-| Keep preferred models | [Keep one source or follow explicit publisher filters](keep.md) with daily publisher rotation, optional pinned transfer slices and protection at publication. | Measure long-running coverage and test interrupted upgrades during hub outages. |
+| Keep preferred models | [Keep one source or follow explicit publisher filters](keep.md) with a separate metadata inbox, daily publisher rotation, optional pinned transfer slices and protection at publication. | Measure long-running coverage and test interrupted upgrades during hub outages. |
 | Check local survival | [Compare recipes](survival.md), point out shared runtime dependencies and [size verified replica gaps](replica-budget.md). | Verify physical independence and run a disconnected restore drill on the target. |
 | Check news coverage | [Review publication dates](news-check.md) and spot quiet or unavailable feeds. | Check original publisher evidence before treating a story as a change in access. |
 | Inspect catalog state without upgrading | The [presence widget](../plugins/omarchy-presence/README.md) uses `status --inspect-only` for polling and inspection. | Exercise the panel and shell lifecycle with owner approval in [#19](https://github.com/blisspixel/ModelPrepper/issues/19). |
@@ -217,7 +217,7 @@ The [offline first steps](start.md) are drafts, and the compiled 50-language off
 
 ## Optional model news and recommendations
 
-Use the [source build review commands](#source-changes-after-v0280) to compare dated observations and pinned file identities. Next, group related variants for review while keeping each repository, commit and file selection visible. Distinguish changed terms, changed weights and documentation-only edits. Flag incomplete shard sets for another check. Scheduled discovery and optional local classification remain future work.
+Use the [source build review commands](#source-changes-after-v0280) to compare dated observations and pinned file identities. Next, group related variants for review while keeping each repository, commit and file selection visible. Distinguish changed terms, changed weights and documentation-only edits. Flag incomplete shard sets for another check. A host scheduler can run publisher inbox scans. Built-in scheduling of these scans and optional local classification remain future work.
 
 The [news skill](agent-skills.md) supports a manual research pass in an external host. Keep built-in news separate from access alerts. Start with opt-in sources, dated citations and deduplicated reports. Show the original publisher announcement, release files and independent reporting separately. Treat external text as untrusted data. A headline cannot establish that a model was removed.
 

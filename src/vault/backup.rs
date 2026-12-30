@@ -691,7 +691,7 @@ pub(super) fn canonical_managed_path(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn managed_overlap(candidate: &Path, config: &Config) -> Result<bool> {
+pub(super) fn managed_overlap(candidate: &Path, config: &Config) -> Result<bool> {
     let candidate = canonical_managed_path(candidate)?;
     if paths_overlap(&candidate, &canonical_managed_path(&config.catalog_path)?)
         || paths_overlap(&candidate, &canonical_managed_path(&config.stage_dir())?)

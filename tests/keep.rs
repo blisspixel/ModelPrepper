@@ -169,3 +169,122 @@ fn transfer_slices_are_opt_in_and_require_repeatable_pins() {
     }
     assert!(!dir.path().join("catalog").exists());
 }
+
+const PUBLISHER_RULES: &str = r#"
+schema_version = 1
+max_models = 3
+max_model_bytes = 500
+max_run_bytes = 600
+transfer_slice_seconds = 60
+
+[[publishers]]
+author = "org"
+prefix = "chat"
+tasks = ["text-generation"]
+limit = 2
+"#;
+
+#[test]
+fn inbox_preview_is_offline_and_requires_a_saved_scan_to_drain() {
+    let dir = fixture();
+    let queue = dir.path().canonicalize().unwrap().join("queue");
+    fs::write(dir.path().join("publisher.toml"), PUBLISHER_RULES).unwrap();
+    let preview = |mode| {
+        cli(
+            &dir,
+            &[
+                "keep",
+                "--preferences",
+                "publisher.toml",
+                mode,
+                queue.to_str().unwrap(),
+            ],
+        )
+    };
+    let missing = preview("--scan-to");
+    assert!(!missing.status.success());
+    assert!(!queue.exists());
+    fs::create_dir(&queue).unwrap();
+    let scan = preview("--scan-to");
+    assert!(scan.status.success(), "{scan:?}");
+    let report: Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(report["network_contact"], false);
+    assert_eq!(report["apply"], false);
+    assert_eq!(report["inbox"]["scan_only"], true);
+    assert_eq!(report["inbox"]["queued"], 0);
+    assert_eq!(report["attempted_models"], 0);
+    assert_eq!(report["preferences"]["transfer_slice_seconds"], 60);
+    let drain = preview("--from-inbox");
+    assert!(!drain.status.success());
+    assert!(
+        String::from_utf8_lossy(&drain.stderr).contains("No saved publisher scan"),
+        "{drain:?}"
+    );
+    assert_eq!(fs::read_dir(&queue).unwrap().count(), 0);
+    assert!(!dir.path().join("catalog").exists());
+    assert!(!dir.path().join("models").exists());
+}
+
+#[test]
+fn inbox_refuses_conflicting_modes_mixed_models_and_vault_paths() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let queue = root.join("queue");
+    fs::create_dir(&queue).unwrap();
+    let path = queue.to_str().unwrap();
+    fs::write(root.join("publisher.toml"), PUBLISHER_RULES).unwrap();
+    for args in [
+        &["keep", "--scan-to", path][..],
+        &["keep", "--from-inbox", path],
+        &["keep", "org/name", "--scan-to", path],
+        &["keep", "org/name", "--from-inbox", path],
+        &[
+            "keep",
+            "--preferences",
+            "publisher.toml",
+            "--scan-to",
+            path,
+            "--from-inbox",
+            path,
+        ],
+    ] {
+        let out = cli(&dir, args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "invalid_usage");
+    }
+    for name in ["catalog", "models"] {
+        let managed = root.join(name);
+        fs::create_dir(&managed).unwrap();
+        let out = cli(
+            &dir,
+            &[
+                "keep",
+                "--preferences",
+                "publisher.toml",
+                "--scan-to",
+                managed.to_str().unwrap(),
+            ],
+        );
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("overlapping_vault_paths"),
+            "{out:?}"
+        );
+        assert_eq!(fs::read_dir(managed).unwrap().count(), 0);
+    }
+    let mixed = format!(
+        "{PUBLISHER_RULES}\n[[models]]\nrepo='org/name'\nrevision='{}'",
+        "a".repeat(40)
+    );
+    fs::write(root.join("mixed.toml"), mixed).unwrap();
+    for mode in ["--scan-to", "--from-inbox"] {
+        let out = cli(&dir, &["keep", "--preferences", "mixed.toml", mode, path]);
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("publisher-only"),
+            "{out:?}"
+        );
+    }
+    assert_eq!(fs::read_dir(queue).unwrap().count(), 0);
+}

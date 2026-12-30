@@ -323,7 +323,7 @@ pub enum SetupCommand {
 #[derive(Debug, Subcommand)]
 #[command(term_width = 80)]
 pub enum ReviewCommand {
-    /// Preview one model or collection preferences. Use --apply to review, grant and fetch.
+    /// Preview a model or collection. Apply a metadata scan or collect eligible models.
     Keep {
         /// Public owner/model or official Hugging Face model page URL.
         #[arg(
@@ -342,7 +342,13 @@ pub enum ReviewCommand {
         /// Owner-controlled TOML with explicit models or publisher filters and limits.
         #[arg(long)]
         preferences: Option<PathBuf>,
-        /// Authorize this pass to approve and fetch eligible matches within vault limits.
+        /// Scan publisher metadata into a private directory without opening the vault. Requires --apply to write.
+        #[arg(long, requires = "preferences", conflicts_with_all = ["source", "from_inbox"])]
+        scan_to: Option<PathBuf>,
+        /// Use queued publisher pins instead of listing the hub. Recheck each pin before granting.
+        #[arg(long, requires = "preferences", conflicts_with = "source")]
+        from_inbox: Option<PathBuf>,
+        /// Run this pass. With --scan-to, save metadata only. Otherwise approve and fetch eligible matches within vault limits.
         #[arg(long)]
         apply: bool,
     },
@@ -1590,6 +1596,8 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
             revision,
             select,
             preferences,
+            scan_to,
+            from_inbox,
             apply,
         } => {
             use crate::vault::keep;
@@ -1597,7 +1605,14 @@ fn execute_review(cmd: ReviewCommand, _quiet: bool, view: View) -> Result<Comman
                 Some(path) => keep::Preferences::parse(&read_text(&path)?)?,
                 None => keep::Preferences::one(source.unwrap_or_default(), revision, select),
             };
-            let result = keep::run(&report_config(&config, !apply)?, rules, apply)?;
+            let cfg = report_config(&config, !apply || scan_to.is_some())?;
+            let result = if let Some(dir) = scan_to {
+                keep::with_inbox(&cfg, rules, apply, &dir, true)?
+            } else if let Some(dir) = from_inbox {
+                keep::with_inbox(&cfg, rules, apply, &dir, false)?
+            } else {
+                keep::run(&cfg, rules, apply)?
+            };
             show(&view, &result, result.ok, keep::Report::render)
         }
         ReviewCommand::Lineup {

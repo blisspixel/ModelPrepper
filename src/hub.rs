@@ -109,6 +109,23 @@ pub(crate) fn resolve_routed(
     )
 }
 
+/// Publisher leads must still match the selected task at the exact commit
+/// before any files are requested. A saved listing is not transfer evidence.
+pub(crate) fn resolve_for_task(
+    repo: &str,
+    revision: &str,
+    proxy: Option<&str>,
+    expected_task: &str,
+) -> Result<Resolution> {
+    resolve_with_task(
+        &Http::routed(proxy)?,
+        "https://huggingface.co",
+        repo,
+        revision,
+        Some(expected_task),
+    )
+}
+
 fn endpoint(base: &str, segments: &[&str]) -> Result<Url> {
     let mut url =
         Url::parse(base).map_err(|_| Error::new("invalid_source", "invalid source origin"))?;
@@ -118,7 +135,13 @@ fn endpoint(base: &str, segments: &[&str]) -> Result<Url> {
     Ok(url)
 }
 
-fn metadata(http: &Http, base: &str, repo: &str, revision: &str) -> Result<Metadata> {
+fn metadata(
+    http: &Http,
+    base: &str,
+    repo: &str,
+    revision: &str,
+    expected_task: Option<&str>,
+) -> Result<Metadata> {
     let mut url = endpoint(base, &["api", "models", repo, "revision", revision])?;
     // Repository owner/name are distinct path segments; ref slashes stay encoded.
     let (owner, name) = repo.split_once('/').expect("validated repository");
@@ -137,15 +160,13 @@ fn metadata(http: &Http, base: &str, repo: &str, revision: &str) -> Result<Metad
             crate::http::parse_retry_after_seconds(response.headers()),
         ));
     }
-    let value: Metadata =
-        serde_json::from_slice(&crate::http::read_body(&mut response, METADATA_LIMIT)?).map_err(
-            |_| {
-                Error::new(
-                    "invalid_source_metadata",
-                    "source lacks complete file sizes and identities",
-                )
-            },
-        )?;
+    let body = crate::http::read_body(&mut response, METADATA_LIMIT)?;
+    let value: Metadata = serde_json::from_slice(&body).map_err(|_| {
+        Error::new(
+            "invalid_source_metadata",
+            "source lacks complete file sizes and identities",
+        )
+    })?;
     if let Some(alg) = value.hash_algorithm.as_deref()
         && !alg.eq_ignore_ascii_case("sha1")
     {
@@ -169,6 +190,23 @@ fn metadata(http: &Http, base: &str, repo: &str, revision: &str) -> Result<Metad
             "access_restricted",
             "only public, ungated repositories are supported",
         ));
+    }
+    if let Some(task) = expected_task {
+        // Parse only for publisher rules. Ordinary review ignores this
+        // optional metadata even when publishers supply a non-string value.
+        #[derive(Deserialize)]
+        struct Task {
+            pipeline_tag: String,
+        }
+        if value.sha != revision
+            || task.is_empty()
+            || !serde_json::from_slice::<Task>(&body).is_ok_and(|tag| tag.pipeline_tag == task)
+        {
+            return Err(Error::new(
+                "source_identity_changed",
+                "publisher revision or task differs from the selected lead",
+            ));
+        }
     }
     Ok(value)
 }
@@ -199,10 +237,23 @@ pub(crate) fn resolve_with(
     repo: &str,
     revision: &str,
 ) -> Result<Resolution> {
+    resolve_with_task(http, base, repo, revision, None)
+}
+
+fn resolve_with_task(
+    http: &Http,
+    base: &str,
+    repo: &str,
+    revision: &str,
+    expected_task: Option<&str>,
+) -> Result<Resolution> {
     let repo = normalize_repo(repo)?;
     validate_revision(revision)?;
-    let moving = metadata(http, base, &repo, revision)?;
-    let pinned = metadata(http, base, &repo, &moving.sha)?;
+    if expected_task.is_some() {
+        validate_hex(revision, 40)?;
+    }
+    let moving = metadata(http, base, &repo, revision, expected_task)?;
+    let pinned = metadata(http, base, &repo, &moving.sha, expected_task)?;
     if pinned.sha != moving.sha {
         return Err(Error::new(
             "source_identity_changed",
